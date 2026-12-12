@@ -4,6 +4,8 @@ A design for peer-to-peer inference on Apple Silicon. Each peer can serve a whol
 
 Open [the architecture scene](docs/architecture.excalidraw) in [Excalidraw](https://excalidraw.com/). Use **Main menu → Open** to load the file. The canvas has three frames for the peer mesh, the inference request, and peer lifecycle and recovery.
 
+The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recreates the shared-gateway diagram, including its model catalog, cluster manifests, model slots, and operational notes.
+
 ## How a request moves
 
 - **Membership.** SWIM probes peers and spreads membership changes. Scuttlebutt reconciles versioned metadata such as endpoints and capacity hints.
