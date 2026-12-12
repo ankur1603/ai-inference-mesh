@@ -49,14 +49,16 @@ go run ./cmd/mesh -python .venv/bin/python \
 
 The daemon reads the number of stages from `bundle-manifest.json`. It starts one process per contiguous layer range and verifies each worker's runtime shards before opening the API. The staged daemon uses the same requests as whole-model mode at `http://127.0.0.1:8081/v1`.
 
-The workers exchange activations over the local MLX ring, which uses consecutive loopback ports starting at 32323. Use `-stage-port` to choose another starting port for a second staged daemon. A worker failure interrupts the stream and stops that daemon. Cluster discovery, QUIC worker routing, and KV checkpoint recovery are later milestones.
+The workers exchange activations over the local MLX ring, which uses consecutive loopback ports starting at 32323. Use `-stage-port` to choose another starting port for a second staged daemon. After prefill, each stage saves its own KV cache in the requesting daemon's private temporary directory. If a stage fails after all snapshots are saved, the daemon rebuilds the local ring once, reloads the checkpoint, and replays emitted token IDs without sending them twice. The same API stream stays open during the attempt. If there is no complete checkpoint or recovery fails, the stream ends with an error.
+
+Checkpoint files are isolated per request. The daemon removes them after completion or cancellation, and expires idle files after five minutes by default (`-checkpoint-ttl 5m`). Workers still keep their active KV cache in memory. Reducing live cache memory requires a separate cache paging design. Cluster discovery and QUIC worker routing are later milestones.
 
 ## How a request moves
 
 - **Membership.** SWIM probes peers and spreads membership changes within trusted groups. Scuttlebutt is optional for reconciling slow-changing placement hints. Each worker decides whether it can take a request when the coordinator asks for a reservation.
 - **Discovery.** Kademlia returns provider candidates for a whole-model revision or for each stage in a compatible bundle. Peers publish signed, expiring records after loading their weights. The receiving peer verifies the candidate and reserves capacity before starting prefill.
 - **Execution.** A whole-model peer can run inference locally. For a partitioned model, the selected MLX peers pass hidden-state activations directly over QUIC. Each stage holds its own session KV cache. The last stage samples each token and sends its ID to the first stage for the next decode step and to the receiving peer for client streaming.
-- **Recovery.** A stale or busy provider can be replaced before prefill. Losing an active stage ends the session. A fresh attempt assembles another complete pipeline and starts with prefill.
+- **Recovery.** A stale or busy provider can be replaced before prefill. The local staged runtime can restore a complete post-prefill checkpoint once after worker loss. A fresh request starts with prefill when a checkpoint is unavailable or recovery fails.
 
 Start with manually placed model bundles and interchangeable bootstrap peers. Public internet connectivity can use QUIC with distributed relay peers where direct connections are unavailable.
 

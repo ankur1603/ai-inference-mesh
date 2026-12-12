@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -30,6 +29,7 @@ func main() {
 func run() error {
 	model := flag.String("model", "", "local MLX model directory")
 	stageRoot := flag.String("stage-root", "", "local model-partitioner Safetensors bundle directory")
+	checkpointTTL := flag.Duration("checkpoint-ttl", 5*time.Minute, "idle expiry for requestor KV checkpoints")
 	stagePort := flag.Int("stage-port", 32323, "first loopback port used by the local MLX ring")
 	modelID := flag.String("model-id", "", "identifier exposed through the local API")
 	address := flag.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
@@ -64,46 +64,32 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	workerCtx, stopWorker := context.WithCancel(context.Background())
-	defer stopWorker()
-
-	command := exec.CommandContext(workerCtx, *python, append(args, "--socket", socket)...)
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error {
-		// The staged launcher has child processes. Stop the worker group together.
-		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+	checkpointRoot := ""
+	if *stageRoot != "" {
+		if *checkpointTTL <= 0 {
+			return errors.New("-checkpoint-ttl must be positive")
+		}
+		checkpointRoot = filepath.Join(dir, "checkpoints")
+		if err := os.Mkdir(checkpointRoot, 0700); err != nil {
+			return err
+		}
+		args = append(args, "--checkpoint-root", checkpointRoot)
 	}
-	command.Stdout, command.Stderr = os.Stderr, os.Stderr
-	if err := command.Start(); err != nil {
-		return fmt.Errorf("start MLX worker: %w", err)
-	}
-	workerDone := make(chan struct{})
-	var workerError error
-	go func() {
-		workerError = command.Wait()
-		close(workerDone)
-	}()
-	defer func() {
-		stopWorker()
-		<-workerDone
-	}()
-
-	readyCtx, cancelReady := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancelReady()
-	if err := waitForSocket(readyCtx, socket, workerDone); err != nil {
+	workers := localworker.NewProcess(*python, args, socket)
+	defer workers.Close()
+	if err := workers.Ensure(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
-		select {
-		case <-workerDone:
-			return fmt.Errorf("MLX worker stopped during startup: %w", workerExit(workerError))
-		default:
-			return fmt.Errorf("wait for MLX worker: %w", err)
-		}
+		return err
+	}
+	var workerDone <-chan struct{}
+	if *stageRoot == "" {
+		workerDone = workers.Done()
 	}
 
 	server := &http.Server{
-		Handler:           localapi.New(*modelID, localworker.New(socket)),
+		Handler:           localapi.New(*modelID, localworker.New(socket, workers, checkpointRoot, *checkpointTTL)),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -120,17 +106,10 @@ func run() error {
 		defer cancel()
 		return server.Shutdown(shutdownCtx)
 	case <-workerDone:
-		return fmt.Errorf("MLX worker stopped: %w", workerExit(workerError))
+		return errors.New("MLX worker stopped")
 	case err := <-httpDone:
 		return err
 	}
-}
-
-func workerExit(err error) error {
-	if err == nil {
-		return errors.New("process exited unexpectedly")
-	}
-	return err
 }
 
 func workerArgs(python, script, model, stageRoot string, stagePort int) ([]string, error) {
@@ -166,21 +145,4 @@ func workerArgs(python, script, model, stageRoot string, stagePort int) ([]strin
 		"-p", strconv.Itoa(stagePort),
 		python, script, "--stage-root", stageRoot,
 	}, nil
-}
-
-func waitForSocket(ctx context.Context, socket string, workerDone <-chan struct{}) error {
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-workerDone:
-			return errors.New("worker stopped")
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			if info, err := os.Stat(socket); err == nil && info.Mode()&os.ModeSocket != 0 {
-				return nil
-			}
-		}
-	}
 }

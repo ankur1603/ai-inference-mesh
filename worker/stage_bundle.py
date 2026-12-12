@@ -1,6 +1,6 @@
 """Load one Qwen3 Safetensors stage from a model-partitioner bundle."""
 
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 
 import mlx.core as mx
@@ -85,4 +85,7 @@ def load_stage(root, rank, size):
         raise ValueError(f"stage {rank} parameters do not match its runtime tensors")
 
     mx.eval(model.parameters())
-    return model, config, stage_dir, start, end
+    identity = sha256()
+    for path in (root / "bundle-manifest.json", stage_dir / "partition.json", stage_dir / "config.json"):
+        identity.update(path.read_bytes())
+    return model, config, stage_dir, start, end, identity.hexdigest()

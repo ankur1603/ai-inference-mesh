@@ -80,12 +80,13 @@ def main():
     source.add_argument("--model", type=Path)
     source.add_argument("--stage-root", type=Path)
     parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--checkpoint-root", type=Path)
     args = parser.parse_args()
 
     if args.stage_root:
         from staged_model import StagedModel
 
-        model = StagedModel(args.stage_root.resolve())
+        model = StagedModel(args.stage_root.resolve(), args.checkpoint_root)
         if model.rank != 0:
             model.serve_stage()
             return
