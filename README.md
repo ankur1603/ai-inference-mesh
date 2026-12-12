@@ -17,6 +17,8 @@ The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recrea
 
 Start with manually placed model bundles and interchangeable bootstrap peers. Public internet connectivity can use QUIC with distributed relay peers where direct connections are unavailable.
 
+See the [build breakdown](docs/build-breakdown.md) for component contracts, reuse points, and milestone acceptance checks.
+
 ## Implementation principles
 
 - **Give each component one job.** Cluster policy controls admission and approves models. Discovery returns candidate peer IDs. The session coordinator reserves and releases a route. The MLX worker owns capacity and execution. Keep these as modules in one peer daemon with a local MLX worker.
