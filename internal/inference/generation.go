@@ -16,6 +16,7 @@ type Request struct {
 }
 
 type Event struct {
+	TokenID          *int   `json:"token_id,omitempty"`
 	Text             string `json:"text"`
 	FinishReason     string `json:"finish_reason"`
 	PromptTokens     int    `json:"prompt_tokens"`

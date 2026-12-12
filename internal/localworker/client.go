@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"mlx-inference-mesh/internal/checkpoint"
 	"mlx-inference-mesh/internal/inference"
 )
 
@@ -41,7 +42,6 @@ type workerRequest struct {
 type workerEvent struct {
 	inference.Event
 	CheckpointReady bool `json:"checkpoint_ready"`
-	TokenID         *int `json:"token_id"`
 }
 
 var errWorkerConnection = errors.New("MLX worker connection lost")
@@ -62,7 +62,7 @@ func (c *Client) Generate(ctx context.Context, request inference.Request, handle
 	}
 
 	wire := workerRequest{Request: request}
-	var lease *checkpointLease
+	var lease *checkpoint.Lease
 	if c.checkpointRoot != "" {
 		c.nextCheckpoint++
 		dir := filepath.Join(c.checkpointRoot, strconv.Itoa(c.nextCheckpoint))
@@ -70,15 +70,15 @@ func (c *Client) Generate(ctx context.Context, request inference.Request, handle
 			log.Printf("could not create KV checkpoint directory: %v", err)
 		} else {
 			wire.CheckpointID = c.nextCheckpoint
-			lease = newCheckpointLease(dir, c.checkpointTTL)
-			defer lease.close()
+			lease = checkpoint.NewLease(dir, c.checkpointTTL)
+			defer lease.Close()
 		}
 	}
 	ready := false
 	var delivered []int
 	emit := func(event workerEvent) error {
 		if event.CheckpointReady {
-			ready = lease != nil && lease.touch()
+			ready = lease != nil && lease.Touch()
 			return nil
 		}
 		if wire.CheckpointID != 0 && event.TokenID == nil {
@@ -88,7 +88,7 @@ func (c *Client) Generate(ctx context.Context, request inference.Request, handle
 			return err
 		}
 		if ready {
-			ready = lease.touch()
+			ready = lease.Touch()
 		}
 		if event.TokenID != nil && ready {
 			delivered = append(delivered, *event.TokenID)
@@ -96,7 +96,7 @@ func (c *Client) Generate(ctx context.Context, request inference.Request, handle
 		return nil
 	}
 	err := c.stream(ctx, wire, emit)
-	if !ready || !errors.Is(err, errWorkerConnection) || ctx.Err() != nil || !lease.touch() {
+	if !ready || !errors.Is(err, errWorkerConnection) || ctx.Err() != nil || !lease.Touch() {
 		return err
 	}
 

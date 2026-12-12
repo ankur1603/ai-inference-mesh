@@ -35,6 +35,7 @@ func (p *Process) Ensure(ctx context.Context) error {
 	if p.active != nil {
 		select {
 		case <-p.active.done:
+			p.stop()
 		default:
 			return nil
 		}
@@ -65,12 +66,13 @@ func (p *Process) stop() {
 	if p.active == nil {
 		return
 	}
-	select {
-	case <-p.active.done:
-	default:
-		// The MLX launcher and all of its ranks share this process group.
-		_ = syscall.Kill(-p.active.cmd.Process.Pid, syscall.SIGKILL)
-		<-p.active.done
+	// The launcher can exit before its ranks have released the ring ports.
+	group := -p.active.cmd.Process.Pid
+	_ = syscall.Kill(group, syscall.SIGKILL)
+	<-p.active.done
+	deadline := time.Now().Add(2 * time.Second)
+	for syscall.Kill(group, 0) == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 	p.active = nil
 }

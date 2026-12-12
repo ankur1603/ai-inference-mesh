@@ -12,7 +12,7 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def load_stage(root, rank, size):
+def load_stage(root, rank, size, *, isolated=False):
     bundle = read_json(root / "bundle-manifest.json")
     if bundle.get("format", "safetensors") != "safetensors":
         raise ValueError("staged MLX requires a Safetensors bundle")
@@ -41,7 +41,7 @@ def load_stage(root, rank, size):
     if config["num_hidden_layers"] != boundary:
         raise ValueError("model config has an incompatible layer count")
     for index in range(size):
-        if index != rank and read_json(root / f"stage-{index:03d}" / "config.json") != config:
+        if not isolated and index != rank and read_json(root / f"stage-{index:03d}" / "config.json") != config:
             raise ValueError("all stages must use the same MLX model config")
 
     runtime = read_json(stage_dir / "runtime.safetensors.index.json")["weight_map"]

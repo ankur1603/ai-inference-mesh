@@ -81,8 +81,16 @@ def main():
     source.add_argument("--stage-root", type=Path)
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--checkpoint-root", type=Path)
+    parser.add_argument("--stage-index", type=int)
     args = parser.parse_args()
 
+    if args.stage_index is not None:
+        if not args.stage_root:
+            parser.error("--stage-index requires --stage-root")
+        from peer_stage import serve
+
+        serve(args.stage_root, args.stage_index, args.socket)
+        return
     if args.stage_root:
         from staged_model import StagedModel
 

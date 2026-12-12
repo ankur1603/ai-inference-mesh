@@ -1,4 +1,4 @@
-package localworker
+package checkpoint
 
 import (
 	"errors"
@@ -16,13 +16,13 @@ func TestCheckpointExpiresAfterInactivity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "stage-000.safetensors"), []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	lease := newCheckpointLease(dir, 20*time.Millisecond)
-	defer lease.close()
+	lease := NewLease(dir, 20*time.Millisecond)
+	defer lease.Close()
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-			if lease.touch() {
+			if lease.Touch() {
 				t.Fatal("expired checkpoint was renewed")
 			}
 			return

@@ -1,4 +1,4 @@
-package localworker
+package checkpoint
 
 import (
 	"os"
@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// checkpointLease removes an abandoned checkpoint even while its request is blocked.
-type checkpointLease struct {
+// Lease removes an abandoned checkpoint even while its request is blocked.
+type Lease struct {
 	dir      string
 	ttl      time.Duration
 	mu       sync.Mutex
@@ -16,15 +16,15 @@ type checkpointLease struct {
 	closed   bool
 }
 
-func newCheckpointLease(dir string, ttl time.Duration) *checkpointLease {
-	lease := &checkpointLease{dir: dir, ttl: ttl, deadline: time.Now().Add(ttl)}
+func NewLease(dir string, ttl time.Duration) *Lease {
+	lease := &Lease{dir: dir, ttl: ttl, deadline: time.Now().Add(ttl)}
 	lease.mu.Lock()
 	lease.timer = time.AfterFunc(ttl, lease.expire)
 	lease.mu.Unlock()
 	return lease
 }
 
-func (lease *checkpointLease) touch() bool {
+func (lease *Lease) Touch() bool {
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	now := time.Now()
@@ -36,7 +36,7 @@ func (lease *checkpointLease) touch() bool {
 	return true
 }
 
-func (lease *checkpointLease) expire() {
+func (lease *Lease) expire() {
 	lease.mu.Lock()
 	if lease.closed {
 		lease.mu.Unlock()
@@ -52,7 +52,7 @@ func (lease *checkpointLease) expire() {
 	_ = os.RemoveAll(lease.dir)
 }
 
-func (lease *checkpointLease) close() {
+func (lease *Lease) Close() {
 	lease.mu.Lock()
 	lease.closed = true
 	lease.timer.Stop()

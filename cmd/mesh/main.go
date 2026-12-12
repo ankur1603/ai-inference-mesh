@@ -13,11 +13,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"mlx-inference-mesh/internal/localapi"
 	"mlx-inference-mesh/internal/localworker"
+	"mlx-inference-mesh/internal/peerstage"
 )
 
 func main() {
@@ -30,6 +32,12 @@ func run() error {
 	model := flag.String("model", "", "local MLX model directory")
 	stageRoot := flag.String("stage-root", "", "local model-partitioner Safetensors bundle directory")
 	checkpointTTL := flag.Duration("checkpoint-ttl", 5*time.Minute, "idle expiry for requestor KV checkpoints")
+	stageIndex := flag.Int("stage-index", -1, "layer stage to serve as an independent QUIC peer")
+	peerListen := flag.String("peer-listen", "", "QUIC bind address for this stage")
+	peers := flag.String("peers", "", "ordered comma-separated stage slots (use | between replicas)")
+	peerCA := flag.String("peer-ca", "", "trusted PEM CA for peer connections")
+	peerCert := flag.String("peer-cert", "", "PEM certificate for this daemon")
+	peerKey := flag.String("peer-key", "", "PEM private key for this daemon")
 	stagePort := flag.Int("stage-port", 32323, "first loopback port used by the local MLX ring")
 	modelID := flag.String("model-id", "", "identifier exposed through the local API")
 	address := flag.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
@@ -37,23 +45,56 @@ func run() error {
 	script := flag.String("worker", "worker/mlx_worker.py", "MLX worker script path")
 	flag.Parse()
 
-	if (*model == "") == (*stageRoot == "") || *modelID == "" {
-		return errors.New("choose exactly one of -model or -stage-root, and supply -model-id")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *modelID == "" {
+		return errors.New("-model-id is required")
 	}
-	args, err := workerArgs(*python, *script, *model, *stageRoot, *stagePort)
-	if err != nil {
-		return err
+	var credentials peerstage.Credentials
+	if *peers != "" || *peerListen != "" {
+		var err error
+		credentials, err = peerstage.LoadCredentials(*peerCA, *peerCert, *peerKey)
+		if err != nil {
+			return err
+		}
 	}
-	host, _, err := net.SplitHostPort(*address)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
+	if *peers != "" {
+		if *model != "" || *stageRoot != "" || *peerListen != "" || *stageIndex != -1 {
+			return errors.New("-peers configures a requestor without a local worker")
+		}
+		if *checkpointTTL <= 0 {
+			return errors.New("-checkpoint-ttl must be positive")
+		}
+		checkpoints, err := os.MkdirTemp("/tmp", "mlx-quic-checkpoints-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(checkpoints)
+		router, err := peerstage.NewRouter(*modelID, strings.Split(*peers, ","), credentials, checkpoints, *checkpointTTL)
+		if err != nil {
+			return err
+		}
+		return serveHTTP(ctx, *address, *modelID, router, nil)
 	}
-
-	listener, err := net.Listen("tcp", *address)
-	if err != nil {
-		return err
+	if (*model == "") == (*stageRoot == "") {
+		return errors.New("choose exactly one of -model, -stage-root, or -peers")
 	}
-	defer listener.Close()
+	var args []string
+	if *peerListen != "" {
+		if *stageIndex < 0 || *stageRoot == "" {
+			return errors.New("-peer-listen requires -stage-root and a non-negative -stage-index")
+		}
+		args = []string{*script, "--stage-root", *stageRoot, "--stage-index", strconv.Itoa(*stageIndex)}
+	} else {
+		if *stageIndex != -1 {
+			return errors.New("-stage-index requires -peer-listen")
+		}
+		var err error
+		args, err = workerArgs(*python, *script, *model, *stageRoot, *stagePort)
+		if err != nil {
+			return err
+		}
+	}
 
 	dir, err := os.MkdirTemp("/tmp", "mlx-mesh-")
 	if err != nil {
@@ -62,10 +103,8 @@ func run() error {
 	defer os.RemoveAll(dir)
 	socket := filepath.Join(dir, "worker.sock")
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	checkpointRoot := ""
-	if *stageRoot != "" {
+	if *stageRoot != "" && *peerListen == "" {
 		if *checkpointTTL <= 0 {
 			return errors.New("-checkpoint-ttl must be positive")
 		}
@@ -83,13 +122,40 @@ func run() error {
 		}
 		return err
 	}
+	if *peerListen != "" {
+		stageCtx, stopStage := context.WithCancel(ctx)
+		defer stopStage()
+		serverDone := make(chan error, 1)
+		go func() { serverDone <- peerstage.Serve(stageCtx, *peerListen, socket, *modelID, credentials) }()
+		select {
+		case err := <-serverDone:
+			return err
+		case <-workers.Done():
+			stopStage()
+			<-serverDone
+			return errors.New("MLX stage worker stopped")
+		}
+	}
 	var workerDone <-chan struct{}
 	if *stageRoot == "" {
 		workerDone = workers.Done()
 	}
+	return serveHTTP(ctx, *address, *modelID, localworker.New(socket, workers, checkpointRoot, *checkpointTTL), workerDone)
+}
+
+func serveHTTP(ctx context.Context, address, modelID string, generator localapi.Generator, workerDone <-chan struct{}) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 
 	server := &http.Server{
-		Handler:           localapi.New(*modelID, localworker.New(socket, workers, checkpointRoot, *checkpointTTL)),
+		Handler:           localapi.New(modelID, generator),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -98,7 +164,7 @@ func run() error {
 	defer server.Close()
 	httpDone := make(chan error, 1)
 	go func() { httpDone <- server.Serve(listener) }()
-	log.Printf("serving %s at http://%s/v1", *modelID, listener.Addr())
+	log.Printf("serving %s at http://%s/v1", modelID, listener.Addr())
 
 	select {
 	case <-ctx.Done():

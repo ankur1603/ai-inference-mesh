@@ -6,12 +6,12 @@ from secrets import randbits
 import sys
 
 import mlx.core as mx
-from mlx_lm.models.base import create_attention_mask
 from mlx_lm.models.cache import KVCache
 from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 
 from stage_bundle import load_stage
+from stage_compute import run_layers, sample_token
 from stage_checkpoint import load_checkpoint, save_checkpoint
 
 
@@ -69,25 +69,17 @@ class StagedModel:
             hidden = mx.distributed.recv_like(template, self.rank - 1, group=self.group)
             mx.eval(hidden)
 
-        mask = create_attention_mask(hidden, self.caches[0])
-        for layer, cache in zip(self.backbone.layers, self.caches, strict=True):
-            hidden = layer(hidden, mask, cache)
+        hidden = run_layers(self.backbone, hidden, self.caches)
         last = self.rank == self.size - 1
         token = 0
         if not last:
             mx.eval(mx.distributed.send(hidden, self.rank + 1, group=self.group))
         elif sample:
-            hidden = self.backbone.norm(hidden[:, -1:, :])
-            if self.model.args.tie_word_embeddings:
-                logits = self.backbone.embed_tokens.as_linear(hidden)
-            else:
-                logits = self.model.lm_head(hidden)
-            logits = logits[:, -1, :]
             if self.sampler_seed is not None:
                 # The egress worker owns sampling. Derive each step's random
                 # stream from the session seed so a new process can resume it.
                 mx.random.seed(self.sampler_seed + self.sample_index)
-            token = int(self.sampler(logits - mx.logsumexp(logits, keepdims=True)).item())
+            token = sample_token(self.model, hidden, self.sampler)
             self.sample_index += 1
         else:
             mx.eval([cache.state for cache in self.caches])

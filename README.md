@@ -51,7 +51,11 @@ The daemon reads the number of stages from `bundle-manifest.json`. It starts one
 
 The workers exchange activations over the local MLX ring, which uses consecutive loopback ports starting at 32323. Use `-stage-port` to choose another starting port for a second staged daemon. After prefill, each stage saves its own KV cache in the requesting daemon's private temporary directory. If a stage fails after all snapshots are saved, the daemon rebuilds the local ring once, reloads the checkpoint, and replays emitted token IDs without sending them twice. The same API stream stays open during the attempt. If there is no complete checkpoint or recovery fails, the stream ends with an error.
 
-Checkpoint files are isolated per request. The daemon removes them after completion or cancellation, and expires idle files after five minutes by default (`-checkpoint-ttl 5m`). Workers still keep their active KV cache in memory. Reducing live cache memory requires a separate cache paging design. Cluster discovery and QUIC worker routing are later milestones.
+Checkpoint files are isolated per request. The daemon removes them after completion or cancellation, and expires idle files after five minutes by default (`-checkpoint-ttl 5m`). Workers still keep their active KV cache in memory. Reducing live cache memory requires a separate cache paging design. Cluster discovery is a later milestone.
+
+### Run independent stage peers
+
+See the [static QUIC route guide](docs/static-quic-route.md) for starting three independent stage peers and one local API requester, including the certificate setup and an optional standby stage.
 
 ## How a request moves
 
