@@ -18,10 +18,11 @@ import (
 	"mlx-inference-mesh/internal/inference"
 )
 
-// Router coordinates a request across a statically configured route.
+// Router coordinates a request across an ordered set of provider candidates.
 type Router struct {
 	model          string
-	candidates     [][]string
+	bundle         string
+	candidates     func(context.Context) ([][]string, error)
 	credentials    Credentials
 	checkpointRoot string
 	checkpointTTL  time.Duration
@@ -44,7 +45,9 @@ func NewRouter(model string, slots []string, credentials Credentials, checkpoint
 			seen[address] = true
 		}
 	}
-	return &Router{model: model, candidates: candidates, credentials: credentials,
+	return &Router{model: model, candidates: func(context.Context) ([][]string, error) {
+		return candidates, nil
+	}, credentials: credentials,
 		checkpointRoot: checkpointRoot, checkpointTTL: checkpointTTL}, nil
 }
 
@@ -62,19 +65,23 @@ func (p *route) close() {
 }
 
 func (r *Router) reserve(ctx context.Context, request inference.Request, expected []stageInfo, seed int64) (*route, error) {
+	candidates, err := r.candidates(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return nil, err
 	}
 	session := hex.EncodeToString(key[:])
-	p := &route{links: make([]*link, len(r.candidates)), stages: make([]stageInfo, len(r.candidates))}
+	p := &route{links: make([]*link, len(candidates)), stages: make([]stageInfo, len(candidates))}
 	settings := request
 	settings.Messages = nil
 	next := ""
 	// Reserve from the egress backwards so a stage always gets its actual next address.
-	for index := len(r.candidates) - 1; index >= 0; index-- {
+	for index := len(candidates) - 1; index >= 0; index-- {
 		var lastErr error
-		for _, address := range r.candidates[index] {
+		for _, address := range candidates[index] {
 			peer, info, err := r.reservePeer(ctx, address, frame{
 				Kind: "reserve", Session: session, Next: next, Generation: &settings, Seed: seed,
 			})
@@ -82,7 +89,7 @@ func (r *Router) reserve(ctx context.Context, request inference.Request, expecte
 				lastErr = err
 				continue
 			}
-			if info.Rank != index || info.Model != r.model ||
+			if info.Rank != index || info.Model != r.model || (r.bundle != "" && info.Bundle != r.bundle) ||
 				(expected != nil && info != expected[index]) {
 				peer.close()
 				lastErr = fmt.Errorf("peer %s has an incompatible identity for stage %d", address, index)
@@ -94,6 +101,9 @@ func (r *Router) reserve(ctx context.Context, request inference.Request, expecte
 		}
 		if p.links[index] == nil {
 			p.close()
+			if r.bundle != "" && !errors.Is(lastErr, inference.ErrBusy) {
+				lastErr = errors.Join(inference.ErrUnavailable, lastErr)
+			}
 			return nil, fmt.Errorf("reserve stage %d: %w", index, lastErr)
 		}
 	}
@@ -271,7 +281,7 @@ func (r *Router) restore(ctx context.Context, request inference.Request, expecte
 	// Healthy stages may still be releasing the old control streams.
 	for attempt := 0; attempt < 4; attempt++ {
 		p, err = r.reserve(ctx, request, expected, seed)
-		if err == nil || !errors.Is(err, inference.ErrBusy) {
+		if err == nil || (!errors.Is(err, inference.ErrBusy) && !errors.Is(err, inference.ErrUnavailable)) {
 			break
 		}
 		select {

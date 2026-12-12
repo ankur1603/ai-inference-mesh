@@ -39,8 +39,16 @@ type stageSession struct {
 	rebuilt     int
 }
 
-// Serve advertises the verified local stage to static, authenticated peers.
-func Serve(ctx context.Context, address, socket, model string, credentials Credentials) error {
+// Registration describes a stage only after its worker and listener are ready.
+type Registration struct {
+	Model   string
+	Bundle  string
+	Rank    int
+	Address string
+}
+
+// Serve exposes the verified local stage to authenticated peers.
+func Serve(ctx context.Context, address, socket, model string, credentials Credentials, ready func(Registration) error) error {
 	info, err := readWorkerInfo(ctx, socket)
 	if err != nil {
 		return fmt.Errorf("get local MLX stage: %w", err)
@@ -52,6 +60,11 @@ func Serve(ctx context.Context, address, socket, model string, credentials Crede
 		return err
 	}
 	defer listener.Close()
+	if ready != nil {
+		if err := ready(Registration{Model: model, Bundle: info.Bundle, Rank: info.Rank, Address: listener.Addr().String()}); err != nil {
+			return err
+		}
+	}
 	log.Printf("stage %d of %d serving %s layers [%d, %d) on QUIC %s",
 		info.Rank, info.Stages, model, info.Start, info.End, listener.Addr())
 

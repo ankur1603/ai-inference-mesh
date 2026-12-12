@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"mlx-inference-mesh/internal/discovery"
 	"mlx-inference-mesh/internal/localapi"
 	"mlx-inference-mesh/internal/localworker"
 	"mlx-inference-mesh/internal/peerstage"
@@ -38,6 +39,12 @@ func run() error {
 	peerCA := flag.String("peer-ca", "", "trusted PEM CA for peer connections")
 	peerCert := flag.String("peer-cert", "", "PEM certificate for this daemon")
 	peerKey := flag.String("peer-key", "", "PEM private key for this daemon")
+	clusterID := flag.String("cluster-id", "", "Kademlia discovery namespace")
+	discoveryKey := flag.String("discovery-key", "", "persistent libp2p identity file (created if missing)")
+	discoveryListen := flag.String("discovery-listen", "/ip4/127.0.0.1/tcp/0", "libp2p listen multiaddress")
+	discoverySeeds := flag.String("discovery-seeds", "", "comma-separated seed multiaddresses with peer IDs")
+	discoveryBundle := flag.String("discovery-bundle", "", "bundle-manifest.json to discover as a requester")
+	peerAdvertise := flag.String("peer-advertise", "", "reachable QUIC address to advertise instead of the bind address")
 	stagePort := flag.Int("stage-port", 32323, "first loopback port used by the local MLX ring")
 	modelID := flag.String("model-id", "", "identifier exposed through the local API")
 	address := flag.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
@@ -50,17 +57,41 @@ func run() error {
 	if *modelID == "" {
 		return errors.New("-model-id is required")
 	}
+	if *discoveryBundle != "" && *clusterID == "" {
+		return errors.New("-discovery-bundle requires -cluster-id")
+	}
+	if *clusterID != "" && (*peers != "" || (*peerListen == "") == (*discoveryBundle == "")) {
+		return errors.New("-cluster-id requires either -peer-listen or -discovery-bundle")
+	}
 	var credentials peerstage.Credentials
-	if *peers != "" || *peerListen != "" {
+	if *peers != "" || *peerListen != "" || *discoveryBundle != "" {
 		var err error
 		credentials, err = peerstage.LoadCredentials(*peerCA, *peerCert, *peerKey)
 		if err != nil {
 			return err
 		}
 	}
-	if *peers != "" {
+	var node *discovery.Node
+	if *clusterID != "" {
+		var seeds []string
+		if *discoverySeeds != "" {
+			seeds = strings.Split(*discoverySeeds, ",")
+			for i := range seeds {
+				seeds[i] = strings.TrimSpace(seeds[i])
+			}
+		}
+		var err error
+		node, err = discovery.Open(ctx, discovery.Config{
+			Cluster: *clusterID, Listen: *discoveryListen, Identity: *discoveryKey, Seeds: seeds,
+		})
+		if err != nil {
+			return err
+		}
+		defer node.Close()
+	}
+	if *peers != "" || *discoveryBundle != "" {
 		if *model != "" || *stageRoot != "" || *peerListen != "" || *stageIndex != -1 {
-			return errors.New("-peers configures a requestor without a local worker")
+			return errors.New("a peer requester has no local worker")
 		}
 		if *checkpointTTL <= 0 {
 			return errors.New("-checkpoint-ttl must be positive")
@@ -70,14 +101,22 @@ func run() error {
 			return err
 		}
 		defer os.RemoveAll(checkpoints)
-		router, err := peerstage.NewRouter(*modelID, strings.Split(*peers, ","), credentials, checkpoints, *checkpointTTL)
+		var router *peerstage.Router
+		if *discoveryBundle != "" {
+			lookup := func(ctx context.Context, model, bundle string, rank int) ([]string, error) {
+				return node.Find(ctx, discovery.Stage{Model: model, Bundle: bundle, Rank: rank})
+			}
+			router, err = peerstage.NewDiscoveredRouter(*modelID, *discoveryBundle, lookup, credentials, checkpoints, *checkpointTTL)
+		} else {
+			router, err = peerstage.NewRouter(*modelID, strings.Split(*peers, ","), credentials, checkpoints, *checkpointTTL)
+		}
 		if err != nil {
 			return err
 		}
 		return serveHTTP(ctx, *address, *modelID, router, nil)
 	}
 	if (*model == "") == (*stageRoot == "") {
-		return errors.New("choose exactly one of -model, -stage-root, or -peers")
+		return errors.New("choose one of -model, -stage-root, -peers, or -discovery-bundle")
 	}
 	var args []string
 	if *peerListen != "" {
@@ -126,7 +165,17 @@ func run() error {
 		stageCtx, stopStage := context.WithCancel(ctx)
 		defer stopStage()
 		serverDone := make(chan error, 1)
-		go func() { serverDone <- peerstage.Serve(stageCtx, *peerListen, socket, *modelID, credentials) }()
+		var ready func(peerstage.Registration) error
+		if node != nil {
+			ready = func(reg peerstage.Registration) error {
+				address := reg.Address
+				if *peerAdvertise != "" {
+					address = *peerAdvertise
+				}
+				return node.Publish(discovery.Stage{Model: reg.Model, Bundle: reg.Bundle, Rank: reg.Rank}, address)
+			}
+		}
+		go func() { serverDone <- peerstage.Serve(stageCtx, *peerListen, socket, *modelID, credentials, ready) }()
 		select {
 		case err := <-serverDone:
 			return err

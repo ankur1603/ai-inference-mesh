@@ -25,3 +25,5 @@ type Event struct {
 }
 
 var ErrBusy = errors.New("worker is serving another request")
+
+var ErrUnavailable = errors.New("no complete model route is available")

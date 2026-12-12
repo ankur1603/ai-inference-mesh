@@ -269,6 +269,11 @@ func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusServiceUnavailable, "server_error", "worker_busy", "model is busy")
 		return
 	}
+	if errors.Is(err, inference.ErrUnavailable) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "server_error", "model_unavailable", "no complete model route is available")
+		return
+	}
 	writeError(w, http.StatusBadGateway, "server_error", "generation_failed", "model worker could not finish generation")
 }
 
