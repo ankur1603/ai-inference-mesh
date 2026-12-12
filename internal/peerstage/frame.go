@@ -17,17 +17,16 @@ const (
 )
 
 type stageInfo struct {
-	Bundle             string `json:"bundle"`
-	Config             string `json:"config"`
-	Model              string `json:"model,omitempty"`
-	Rank               int    `json:"rank"`
-	Stages             int    `json:"stages"`
-	Start              int    `json:"start"`
-	End                int    `json:"end"`
-	Layers             int    `json:"layers"`
-	Hidden             int    `json:"hidden"`
-	ContextLimit       int    `json:"context_limit"`
-	CacheBytesPerToken int64  `json:"cache_bytes_per_token"`
+	Bundle       string `json:"bundle"`
+	Config       string `json:"config"`
+	Model        string `json:"model,omitempty"`
+	Rank         int    `json:"rank"`
+	Stages       int    `json:"stages"`
+	Start        int    `json:"start"`
+	End          int    `json:"end"`
+	Layers       int    `json:"layers"`
+	Hidden       int    `json:"hidden"`
+	ContextLimit int    `json:"context_limit"`
 }
 
 type frame struct {
@@ -42,6 +41,9 @@ type frame struct {
 	ForcedToken  *int                `json:"forced_token,omitempty"`
 	Position     int                 `json:"position,omitempty"`
 	Count        int                 `json:"count,omitempty"`
+	Seed         int64               `json:"seed,omitempty"`
+	Prefill      bool                `json:"prefill,omitempty"`
+	Packed       bool                `json:"packed,omitempty"`
 	Sample       bool                `json:"sample,omitempty"`
 	Event        *inference.Event    `json:"event,omitempty"`
 	Error        string              `json:"error,omitempty"`

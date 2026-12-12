@@ -31,3 +31,23 @@ func TestCheckpointRequiresCompleteBoundedTransfer(t *testing.T) {
 		t.Fatalf("complete checkpoint got %q, %v", saved.String(), err)
 	}
 }
+
+func TestActivationCheckpointRoundTripsBF16AndFloat32(t *testing.T) {
+	for _, raw := range [][]byte{
+		{0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x80},
+		{0x01, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x80},
+	} {
+		wantPacked := raw[0] == 0
+		packed, used := packActivation(raw)
+		if used != wantPacked {
+			t.Fatalf("packing decision %t for %x", used, raw)
+		}
+		decoded, err := unpackActivation(packed, used, 1, 2)
+		if err != nil || !bytes.Equal(decoded, raw) {
+			t.Fatalf("round trip got %x, %v; want %x", decoded, err, raw)
+		}
+		if _, err := unpackActivation(packed[:len(packed)-1], used, 1, 2); err == nil {
+			t.Fatal("accepted a truncated activation record")
+		}
+	}
+}

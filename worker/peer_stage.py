@@ -2,12 +2,9 @@
 
 import hashlib
 import json
-from pathlib import Path
-from secrets import randbits
 import socketserver
 import struct
 import sys
-from tempfile import TemporaryDirectory
 
 import mlx.core as mx
 import numpy as np
@@ -16,12 +13,10 @@ from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 
 from stage_bundle import load_stage, read_json
-from stage_checkpoint import load_checkpoint, save_checkpoint
 from stage_compute import run_layers, sample_token
 
 MAX_HEADER = 2 << 20
 MAX_PAYLOAD = 64 << 20
-CHECKPOINT_CHUNK = 1 << 20
 
 
 def read_frame(stream):
@@ -55,14 +50,13 @@ def write_frame(stream, message, payload=b""):
 
 
 class Stage:
-    def __init__(self, root, rank, scratch):
-        self.scratch = scratch
+    def __init__(self, root, rank):
         manifest_path = root / "bundle-manifest.json"
         manifest = read_json(manifest_path)
         size = manifest["stage_count"]
         if size < 2 or not 0 <= rank < size:
             raise ValueError("stage index outside the bundle")
-        self.model, config, directory, start, end, self.identity = load_stage(root, rank, size, isolated=True)
+        self.model, config, directory, start, end, _ = load_stage(root, rank, size, isolated=True)
         self.rank = rank
         self.last = rank == size - 1
         self.info = {
@@ -75,14 +69,13 @@ class Stage:
             "layers": manifest["layer_count"],
             "hidden": config["hidden_size"],
             "context_limit": config["max_position_embeddings"],
-            "cache_bytes_per_token": 8 * config["num_key_value_heads"] * config["head_dim"] * (end - start),
         }
         self.dtype = self.model.model.layers[0].input_layernorm.weight.dtype
         self.tokenizer = load_tokenizer(directory) if rank == 0 or self.last else None
 
 
 class Session:
-    def __init__(self, stage, request):
+    def __init__(self, stage, request, seed):
         self.stage = stage
         self.caches = [KVCache() for _ in stage.model.model.layers]
         self.max_tokens = request["max_tokens"]
@@ -90,7 +83,7 @@ class Session:
         self.seed = None
         if stage.last:
             self.sampler = make_sampler(temp=request["temperature"], top_p=request["top_p"])
-            self.seed = randbits(31) if request["temperature"] else None
+            self.seed = seed if request["temperature"] else None
             self.detokenizer = stage.tokenizer.detokenizer
             self.detokenizer.reset()
 
@@ -121,7 +114,10 @@ class Session:
         if not self.stage.last:
             # Float32 represents MLX float16 and bfloat16 activations exactly.
             payload = np.asarray(hidden.astype(mx.float32), dtype="<f4").tobytes()
-            activation = {"kind": "activation", "count": count, "sample": message.get("sample", False)}
+            activation = {
+                "kind": "activation", "count": count, "sample": message.get("sample", False),
+                "prefill": message.get("prefill", False),
+            }
             if message.get("forced_token") is not None:
                 activation["forced_token"] = message["forced_token"]
             return activation, payload
@@ -153,43 +149,14 @@ class Session:
             },
         }, b""
 
-    def checkpoint(self, message, incoming, outgoing):
-        position = message["position"]
-        if not 0 < position <= self.stage.info["context_limit"]:
-            raise ValueError("invalid checkpoint token position")
-        limit = self.stage.info["cache_bytes_per_token"] * position + CHECKPOINT_CHUNK
-        with TemporaryDirectory(prefix="stage-cache-", dir=self.stage.scratch) as directory:
-            path = Path(directory) / "cache.safetensors"
-            if message["kind"] == "snapshot":
-                save_checkpoint(
-                    path, self.caches, self.stage.identity, position, message["token"], self.seed,
-                )
-                with path.open("rb") as saved:
-                    while chunk := saved.read(CHECKPOINT_CHUNK):
-                        write_frame(outgoing, {"kind": "checkpoint_data"}, chunk)
-                write_frame(outgoing, {"kind": "checkpoint_done"})
-                return
-
-            total = 0
-            with path.open("wb") as saved:
-                while True:
-                    part, data = read_frame(incoming)
-                    if part and part["kind"] == "checkpoint_done" and not data:
-                        break
-                    if not part or part["kind"] != "checkpoint_data" or not 0 < len(data) <= CHECKPOINT_CHUNK:
-                        raise ValueError("incomplete checkpoint transfer")
-                    total += len(data)
-                    if total > limit:
-                        raise ValueError("checkpoint exceeds the stage cache size")
-                    saved.write(data)
-            self.caches, first_token, self.seed = load_checkpoint(
-                path, self.stage.identity, position, len(self.caches), self.seed is not None,
-            )
-            if self.stage.last:
-                self.completion_tokens = 1
-                self.detokenizer.add_token(first_token)
-                _ = self.detokenizer.last_segment
-            write_frame(outgoing, {"kind": "restored"})
+    def resume(self, position, first_token):
+        if not self.stage.last or self.completion_tokens != 0 or any(cache.offset != position for cache in self.caches):
+            raise ValueError("egress does not have a complete prefill")
+        if not 0 <= first_token < self.stage.model.args.vocab_size:
+            raise ValueError("first token is outside the model vocabulary")
+        self.detokenizer.add_token(first_token)
+        _ = self.detokenizer.last_segment
+        self.completion_tokens = 1
 
 
 class StageHandler(socketserver.StreamRequestHandler):
@@ -203,7 +170,7 @@ class StageHandler(socketserver.StreamRequestHandler):
                 return
             if message["kind"] != "begin":
                 raise ValueError("expected a stage session")
-            session = Session(self.server.stage, message["generation"])
+            session = Session(self.server.stage, message["generation"], message.get("seed", 0))
             write_frame(self.wfile, {"kind": "ready"})
             while True:
                 message, payload = read_frame(self.rfile)
@@ -215,8 +182,9 @@ class StageHandler(socketserver.StreamRequestHandler):
                 elif message["kind"] == "forward":
                     reply, activation = session.forward(message, payload)
                     write_frame(self.wfile, reply, activation)
-                elif message["kind"] in ("snapshot", "restore") and not payload:
-                    session.checkpoint(message, self.rfile, self.wfile)
+                elif message["kind"] == "resume" and not payload:
+                    session.resume(message["position"], message.get("token", 0))
+                    write_frame(self.wfile, {"kind": "restored"})
                 else:
                     raise ValueError("unknown stage operation")
         except (BrokenPipeError, ConnectionResetError, EOFError):
@@ -230,7 +198,7 @@ class StageHandler(socketserver.StreamRequestHandler):
 
 
 def serve(root, rank, socket_path):
-    stage = Stage(root.resolve(), rank, socket_path.parent)
+    stage = Stage(root.resolve(), rank)
     with socketserver.UnixStreamServer(str(socket_path), StageHandler) as server:
         server.stage = stage
         server.serve_forever()

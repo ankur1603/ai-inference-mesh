@@ -4,7 +4,7 @@ import "testing"
 
 func TestRouteRejectsMismatchedBundleOrMissingLayer(t *testing.T) {
 	stage := stageInfo{Bundle: "bundle", Config: "config", Model: "qwen3", Stages: 2,
-		Layers: 28, Hidden: 1024, ContextLimit: 40960, CacheBytesPerToken: 57344}
+		Layers: 28, Hidden: 1024, ContextLimit: 40960}
 	first, second := stage, stage
 	first.End = 14
 	second.Rank, second.Start, second.End = 1, 14, 28

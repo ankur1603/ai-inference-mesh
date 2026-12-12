@@ -2,10 +2,14 @@ package peerstage
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -22,13 +26,17 @@ type stageServer struct {
 }
 
 type stageSession struct {
-	id       string
-	ctx      context.Context
-	local    net.Conn
-	control  *quic.Stream
-	next     string
-	attached bool
-	workerIO sync.Mutex
+	id          string
+	ctx         context.Context
+	local       net.Conn
+	control     *quic.Stream
+	next        string
+	attached    bool
+	workerIO    sync.Mutex
+	inputMu     sync.Mutex
+	inputLog    *os.File
+	inputTokens int
+	rebuilt     int
 }
 
 // Serve advertises the verified local stage to static, authenticated peers.
@@ -75,7 +83,7 @@ func readWorkerInfo(ctx context.Context, socket string) (stageInfo, error) {
 		return stageInfo{}, err
 	}
 	if info.Stage == nil || info.Stage.Stages < 2 || info.Stage.Rank < 0 ||
-		info.Stage.Rank >= info.Stage.Stages || info.Stage.Hidden <= 0 || info.Stage.CacheBytesPerToken <= 0 {
+		info.Stage.Rank >= info.Stage.Stages || info.Stage.Hidden <= 0 {
 		return stageInfo{}, errors.New("worker did not report a valid stage identity")
 	}
 	return *info.Stage, nil
@@ -126,7 +134,7 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 	if len(request.Session) != 32 || request.Generation == nil ||
 		request.Generation.MaxTokens < 1 || request.Generation.MaxTokens > 4096 ||
 		request.Generation.Temperature < 0 || request.Generation.Temperature > 2 ||
-		request.Generation.TopP <= 0 || request.Generation.TopP > 1 ||
+		request.Generation.TopP <= 0 || request.Generation.TopP > 1 || request.Seed < 0 || request.Seed > 0x7fffffff ||
 		(request.Next == "") != (s.info.Rank == s.info.Stages-1) {
 		return errors.New("invalid stage reservation")
 	}
@@ -142,6 +150,9 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 	s.mu.Unlock()
 	defer func() {
 		cancel()
+		session.inputMu.Lock()
+		session.removeInputLog()
+		session.inputMu.Unlock()
 		if session.local != nil {
 			_ = session.local.Close()
 		}
@@ -158,13 +169,21 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 	s.mu.Lock()
 	session.local = local
 	s.mu.Unlock()
+	if s.info.Rank != 0 {
+		session.inputMu.Lock()
+		session.inputLog, err = os.CreateTemp(filepath.Dir(s.socket), "prefill-inputs-")
+		session.inputMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
 	stop := context.AfterFunc(stageCtx, func() {
 		_ = local.Close()
 		stream.CancelRead(0)
 	})
 	defer stop()
 	_ = local.SetDeadline(time.Now().Add(operationTimeout))
-	if err := writeFrame(local, frame{Kind: "begin", Generation: request.Generation}, nil); err != nil {
+	if err := writeFrame(local, frame{Kind: "begin", Generation: request.Generation, Seed: request.Seed}, nil); err != nil {
 		return err
 	}
 	if _, _, err := expectFrame(local, "ready"); err != nil {
@@ -190,46 +209,115 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 		if message.Kind == "release" && len(payload) == 0 {
 			return nil
 		}
-		if (message.Kind != "snapshot" && message.Kind != "restore") || len(payload) != 0 {
-			return errors.New("unexpected stage control message")
-		}
-		if err := s.exchangeCheckpoint(session, stream, message); err != nil {
+		if err := s.checkpointCommand(session, stream, message, payload); err != nil {
 			return err
 		}
 	}
 }
 
-func (s *stageServer) exchangeCheckpoint(session *stageSession, stream *quic.Stream, message frame) error {
-	limit := s.info.maxSnapshot(message.Position)
-	if limit == 0 {
-		return errors.New("checkpoint has an invalid position")
+func (session *stageSession) removeInputLog() {
+	if session.inputLog == nil {
+		return
 	}
-	session.workerIO.Lock()
-	defer session.workerIO.Unlock()
-	refresh := func() {
-		deadline := time.Now().Add(operationTimeout)
-		_ = stream.SetDeadline(deadline)
-		_ = session.local.SetDeadline(deadline)
+	_ = session.inputLog.Close()
+	_ = os.Remove(session.inputLog.Name())
+	session.inputLog = nil
+}
+
+func (session *stageSession) captureInput(count int, raw []byte) error {
+	session.inputMu.Lock()
+	defer session.inputMu.Unlock()
+	if session.inputLog == nil {
+		return errors.New("stage input log is closed")
 	}
-	refresh()
-	if err := writeFrame(session.local, message, nil); err != nil {
+	body, packed := packActivation(raw)
+	if err := writeFrame(session.inputLog, frame{Kind: "input", Count: count, Packed: packed}, body); err != nil {
 		return err
 	}
-	if message.Kind == "snapshot" {
-		return readSnapshot(session.local, limit, refresh, func(header frame, data []byte) error {
-			return writeFrame(stream, header, data)
-		})
+	session.inputTokens += count
+	return nil
+}
+
+func (session *stageSession) sendInputs(stream *quic.Stream, position int) error {
+	session.inputMu.Lock()
+	defer session.inputMu.Unlock()
+	if session.inputLog == nil || position != session.inputTokens {
+		return errors.New("stage input log does not cover the prompt")
 	}
-	if err := readSnapshot(stream, limit, refresh, func(header frame, data []byte) error {
-		return writeFrame(session.local, header, data)
-	}); err != nil {
+	if _, err := session.inputLog.Seek(0, 0); err != nil {
 		return err
 	}
-	refresh()
-	if _, _, err := expectFrame(session.local, "restored"); err != nil {
-		return err
+	buf := make([]byte, checkpointChunk)
+	for {
+		size, err := session.inputLog.Read(buf)
+		if size > 0 {
+			_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
+			if err := writeFrame(stream, frame{Kind: "checkpoint_data"}, buf[:size]); err != nil {
+				return err
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return writeFrame(stream, frame{Kind: "restored"}, nil)
+	session.removeInputLog()
+	_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
+	return writeFrame(stream, frame{Kind: "checkpoint_done"}, nil)
+}
+
+func (s *stageServer) checkpointCommand(session *stageSession, stream *quic.Stream, message frame, payload []byte) error {
+	switch message.Kind {
+	case "snapshot":
+		if len(payload) != 0 || s.info.maxSnapshot(message.Position) == 0 {
+			return errors.New("invalid checkpoint request")
+		}
+		return session.sendInputs(stream, message.Position)
+	case "rebuild":
+		if message.Count < 1 || message.Count > maxChunk || message.Count > s.info.ContextLimit-session.rebuilt {
+			return errors.New("invalid replay input length")
+		}
+		step := frame{Kind: "forward", Count: message.Count}
+		if s.info.Rank == 0 {
+			if message.Packed || len(payload) != message.Count*4 {
+				return errors.New("invalid prompt token checkpoint")
+			}
+			step.Tokens = make([]int, message.Count)
+			for i := range step.Tokens {
+				step.Tokens[i] = int(binary.LittleEndian.Uint32(payload[i*4:]))
+			}
+			payload = nil
+		} else {
+			var err error
+			payload, err = unpackActivation(payload, message.Packed, message.Count, s.info.Hidden)
+			if err != nil {
+				return err
+			}
+		}
+		kind := "activation"
+		if session.next == "" {
+			kind = "result"
+		}
+		if _, _, err := session.forward(step, payload, kind); err != nil {
+			return err
+		}
+		session.rebuilt += message.Count
+		_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
+		return writeFrame(stream, frame{Kind: "rebuilt"}, nil)
+	case "resume":
+		if session.next != "" || len(payload) != 0 || message.Position <= 0 || message.Position != session.rebuilt {
+			return errors.New("cannot resume an incomplete egress checkpoint")
+		}
+		if _, _, err := session.forward(message, nil, "restored"); err != nil {
+			return err
+		}
+		_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
+		return writeFrame(stream, frame{Kind: "restored"}, nil)
+	default:
+		return errors.New("unexpected stage control message")
+	}
 }
 
 func (s *stageServer) attach(stream *quic.Stream, id string) error {
@@ -272,8 +360,8 @@ func (s *stageServer) drive(session *stageSession, upstream *quic.Stream, ingres
 		if ingress && message.Kind == "release" && len(payload) == 0 {
 			return nil
 		}
-		if ingress && (message.Kind == "snapshot" || message.Kind == "restore") && len(payload) == 0 {
-			if err := s.exchangeCheckpoint(session, upstream, message); err != nil {
+		if ingress && message.Kind == "rebuild" {
+			if err := s.checkpointCommand(session, upstream, message, payload); err != nil {
 				return err
 			}
 			continue
@@ -299,6 +387,11 @@ func (s *stageServer) drive(session *stageSession, upstream *quic.Stream, ingres
 		}
 		if !ingress && len(payload) != message.Count*s.info.Hidden*4 {
 			return errors.New("invalid activation payload")
+		}
+		if !ingress && message.Prefill {
+			if err := session.captureInput(message.Count, payload); err != nil {
+				return err
+			}
 		}
 
 		message.Kind = "forward"

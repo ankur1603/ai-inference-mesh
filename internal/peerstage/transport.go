@@ -12,7 +12,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-const protocol = "mlx-mesh-stage/1"
+const protocol = "mlx-mesh-stage/2"
 const operationTimeout = 45 * time.Second
 
 type Credentials struct {

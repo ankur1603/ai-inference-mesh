@@ -56,7 +56,10 @@ Stop the stage background jobs with `kill %1 %2 %3` in the terminal that launche
 
 ## LAN routing and recovery
 
+Restart the requester and all stage peers together when upgrading from the previous QUIC protocol version.
+
 - Each serving Mac needs the same `bundle-manifest.json` and only its own `stage-NNN` directory. Give each daemon an identity signed by the trusted CA. Include its actual LAN IP or DNS name in the server certificate's subject alternative names and use that address in the requestor's route. The CA certificate can be distributed to peers. Keep the CA private key with the issuer.
 - Add a standby by placing another address in the same stage slot, separated by `|`. For example, `'a.example:34400,b.example:34401|b2.example:34401,c.example:34402'`. A standby must report the same bundle, model config, stage, and layer range.
-- The requester receives one full post-prefill KV checkpoint in bounded chunks from each stage. It stores them in a private, request-scoped directory. If a stage fails later, the requester can reserve a replacement route, restore the checkpoint, and replay emitted tokens without duplicating them in the API stream. There is one recovery attempt. Files are deleted after completion, cancellation, or an idle TTL of five minutes by default.
-- Checkpoint transfer adds to time to first token and does not lower active worker memory. The peer protocol currently uses Float32 activations on the wire to preserve values from Float16 and BFloat16 stages. Provider discovery and dynamic stage selection will build on the same reservation contract.
+- After prefill, the requester saves the prompt token IDs for the ingress stage and the incoming activations for each downstream stage. The saved records include their original chunk boundaries. When a Float32 activation contains BF16 values, the checkpoint stores their exact 16-bit representation. It keeps full Float32 values when compaction would lose bits.
+- If a stage fails, the requester reserves a compatible route, replays each stage's saved inputs to rebuild its KV cache, then replays emitted tokens without duplicating them in the API stream. There is one recovery attempt. Request-scoped files are deleted after completion, cancellation, or an idle TTL of five minutes by default.
+- The three-stage BF16 Qwen3 route stores about 8 MiB of inputs for 2,048 tokens, compared with 224 MiB for the full KV cache. Replaying inputs adds recovery compute. Workers still hold their live KV cache in memory. Regular stage-to-stage activations use Float32 on the wire.
