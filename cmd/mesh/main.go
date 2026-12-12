@@ -37,7 +37,7 @@ func run() error {
 		return errors.New("both -model and -model-id are required")
 	}
 	if info, err := os.Stat(filepath.Join(*model, "config.json")); err != nil || info.IsDir() {
-		return errors.New("-model must be a local MLX checkpoint directory containing config.json")
+		return fmt.Errorf("-model %q must be a local MLX checkpoint directory containing config.json", *model)
 	}
 	host, _, err := net.SplitHostPort(*address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {

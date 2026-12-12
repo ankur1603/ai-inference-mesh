@@ -15,8 +15,17 @@ The first executable slice runs one whole MLX model on one Mac. Use Go 1.26 and 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r worker/requirements.txt
-go run ./cmd/mesh -python .venv/bin/python -model /path/to/mlx-checkpoint -model-id qwen3
 ```
+
+If you have the sibling `distributed-mlx-poc` checkout with the cached Qwen3 model, start the daemon from this repository with:
+
+```sh
+go run ./cmd/mesh -python .venv/bin/python \
+  -model ../distributed-mlx-poc/models/hf/hub/models--mlx-community--Qwen3-0.6B-4bit/snapshots/73e3e38d981303bc594367cd910ea6eb48349da8 \
+  -model-id qwen3
+```
+
+For a different model, set `-model` to the directory containing its MLX `config.json`, tokenizer, and Safetensors weights.
 
 Point a text Chat Completions client at `http://127.0.0.1:8080/v1`. List the loaded model with `GET /v1/models`. To try streaming directly:
 
