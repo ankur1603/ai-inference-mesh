@@ -8,6 +8,26 @@ Use **Main menu → Open** in [Excalidraw](https://excalidraw.com/) to load a sc
 
 The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recreates the shared-gateway diagram, including its model catalog, cluster manifests, model slots, and operational notes.
 
+## Run the local API
+
+The first executable slice runs one whole MLX model on one Mac. Use Go 1.26 and a Python 3.11 or 3.12 environment on Apple Silicon.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r worker/requirements.txt
+go run ./cmd/mesh -python .venv/bin/python -model /path/to/mlx-checkpoint -model-id qwen3
+```
+
+Point a text Chat Completions client at `http://127.0.0.1:8080/v1`. List the loaded model with `GET /v1/models`. To try streaming directly:
+
+```sh
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3","messages":[{"role":"user","content":"Say hello in one sentence."}],"stream":true}'
+```
+
+The API supports text chat, streaming or complete responses, token limits, temperature, and top-p. It uses greedy decoding by default and accepts one generation at a time. Cluster admission, peer routing, demand-driven placement, and KV checkpoint recovery are later milestones.
+
 ## How a request moves
 
 - **Membership.** SWIM probes peers and spreads membership changes within trusted groups. Scuttlebutt is optional for reconciling slow-changing placement hints. Each worker decides whether it can take a request when the coordinator asks for a reservation.

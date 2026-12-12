@@ -1,0 +1,287 @@
+package localapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"mlx-inference-mesh/internal/inference"
+)
+
+type Generator interface {
+	Generate(context.Context, inference.Request, func(inference.Event) error) error
+}
+
+type API struct {
+	model     string
+	created   int64
+	generator Generator
+}
+
+func New(model string, generator Generator) http.Handler {
+	api := &API{model: model, created: time.Now().Unix(), generator: generator}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/models", api.models)
+	mux.HandleFunc("POST /v1/chat/completions", api.chat)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = strings.Trim(r.Host, "[]")
+		}
+		if !strings.EqualFold(host, "localhost") && !net.ParseIP(host).IsLoopback() {
+			writeError(w, http.StatusForbidden, "invalid_request_error", "non_local_host", "the API requires a loopback host")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (api *API) models(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"object": "list",
+		"data": []map[string]any{
+			{"id": api.model, "object": "model", "created": api.created, "owned_by": "local"},
+		},
+	})
+}
+
+type chatRequest struct {
+	Model               string              `json:"model"`
+	Messages            []inference.Message `json:"messages"`
+	MaxTokens           *int                `json:"max_tokens"`
+	MaxCompletionTokens *int                `json:"max_completion_tokens"`
+	Temperature         *float64            `json:"temperature"`
+	TopP                *float64            `json:"top_p"`
+	Stream              bool                `json:"stream"`
+	StreamOptions       *struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
+}
+
+type usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+type completion struct {
+	ID      string   `json:"id"`
+	Object  string   `json:"object"`
+	Created int64    `json:"created"`
+	Model   string   `json:"model"`
+	Choices []choice `json:"choices"`
+	Usage   *usage   `json:"usage,omitempty"`
+}
+
+type choice struct {
+	Index        int                `json:"index"`
+	Message      *inference.Message `json:"message,omitempty"`
+	Delta        *delta             `json:"delta,omitempty"`
+	FinishReason *string            `json:"finish_reason"`
+}
+
+type delta struct {
+	Role    string `json:"role,omitempty"`
+	Content string `json:"content,omitempty"`
+}
+
+func (api *API) chat(w http.ResponseWriter, r *http.Request) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "invalid_request_error", "invalid_content_type", "expected application/json")
+		return
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	decoder.DisallowUnknownFields()
+
+	var request chatRequest
+	if err := decoder.Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+		return
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", "expected one JSON object")
+		return
+	}
+	if request.Model != api.model {
+		writeError(w, http.StatusNotFound, "invalid_request_error", "model_not_found", "model is not available on this node")
+		return
+	}
+
+	generation, err := request.generation()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
+		return
+	}
+	var idBytes [12]byte
+	if _, err := rand.Read(idBytes[:]); err != nil {
+		writeError(w, http.StatusInternalServerError, "server_error", "request_id_failed", "could not create a request ID")
+		return
+	}
+	result := completion{
+		ID: "chatcmpl-" + hex.EncodeToString(idBytes[:]), Created: time.Now().Unix(), Model: api.model,
+	}
+	if request.Stream {
+		api.stream(w, r, request, generation, result)
+		return
+	}
+
+	var text strings.Builder
+	var final inference.Event
+	err = api.generator.Generate(r.Context(), generation, func(event inference.Event) error {
+		text.WriteString(event.Text)
+		final = event
+		return nil
+	})
+	if err != nil {
+		writeGenerationError(w, r, err)
+		return
+	}
+	result.Object = "chat.completion"
+	result.Choices = []choice{{
+		Index: 0, Message: &inference.Message{Role: "assistant", Content: text.String()},
+		FinishReason: &final.FinishReason,
+	}}
+	result.Usage = tokenUsage(final)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (request chatRequest) generation() (inference.Request, error) {
+	result := inference.Request{Messages: request.Messages, MaxTokens: 256, TopP: 1}
+	if len(request.Messages) == 0 {
+		return result, errors.New("messages must contain at least one text message")
+	}
+	for _, message := range request.Messages {
+		switch message.Role {
+		case "system", "user", "assistant":
+		default:
+			return result, errors.New("supported roles are system, user, and assistant")
+		}
+	}
+	if request.MaxTokens != nil && request.MaxCompletionTokens != nil {
+		return result, errors.New("supply only one of max_tokens or max_completion_tokens")
+	}
+	if request.MaxTokens != nil {
+		result.MaxTokens = *request.MaxTokens
+	}
+	if request.MaxCompletionTokens != nil {
+		result.MaxTokens = *request.MaxCompletionTokens
+	}
+	if result.MaxTokens < 1 || result.MaxTokens > 4096 {
+		return result, errors.New("maximum completion tokens must be between 1 and 4096")
+	}
+	if request.Temperature != nil {
+		result.Temperature = *request.Temperature
+	}
+	if result.Temperature < 0 || result.Temperature > 2 {
+		return result, errors.New("temperature must be between 0 and 2")
+	}
+	if request.TopP != nil {
+		result.TopP = *request.TopP
+	}
+	if result.TopP <= 0 || result.TopP > 1 {
+		return result, errors.New("top_p must be greater than 0 and at most 1")
+	}
+	if request.StreamOptions != nil && !request.Stream {
+		return result, errors.New("stream_options requires stream=true")
+	}
+	return result, nil
+}
+
+func (api *API) stream(w http.ResponseWriter, r *http.Request, request chatRequest, generation inference.Request, result completion) {
+	result.Object = "chat.completion.chunk"
+	controller := http.NewResponseController(w)
+	started := false
+
+	send := func(value any) error {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			return err
+		}
+		return controller.Flush()
+	}
+	sendChoice := func(delta delta, finish *string) error {
+		result.Choices = []choice{{Delta: &delta, FinishReason: finish}}
+		return send(result)
+	}
+
+	err := api.generator.Generate(r.Context(), generation, func(event inference.Event) error {
+		if !started {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			started = true
+			if err := sendChoice(delta{Role: "assistant"}, nil); err != nil {
+				return err
+			}
+		}
+		if event.Text != "" {
+			if err := sendChoice(delta{Content: event.Text}, nil); err != nil {
+				return err
+			}
+		}
+		if event.FinishReason == "" {
+			return nil
+		}
+		if err := sendChoice(delta{}, &event.FinishReason); err != nil {
+			return err
+		}
+		if request.StreamOptions != nil && request.StreamOptions.IncludeUsage {
+			result.Choices = []choice{}
+			result.Usage = tokenUsage(event)
+			return send(result)
+		}
+		return nil
+	})
+	if err != nil {
+		if !started {
+			writeGenerationError(w, r, err)
+		} else if r.Context().Err() == nil {
+			_ = send(errorBody("server_error", "generation_failed", "model generation was interrupted"))
+		}
+		return
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	_ = controller.Flush()
+}
+
+func tokenUsage(event inference.Event) *usage {
+	return &usage{event.PromptTokens, event.CompletionTokens, event.PromptTokens + event.CompletionTokens}
+}
+
+func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, inference.ErrBusy) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "server_error", "worker_busy", "model is busy")
+		return
+	}
+	writeError(w, http.StatusBadGateway, "server_error", "generation_failed", "model worker could not finish generation")
+}
+
+func errorBody(kind, code, message string) map[string]any {
+	return map[string]any{"error": map[string]string{"type": kind, "code": code, "message": message}}
+}
+
+func writeError(w http.ResponseWriter, status int, kind, code, message string) {
+	writeJSON(w, status, errorBody(kind, code, message))
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
