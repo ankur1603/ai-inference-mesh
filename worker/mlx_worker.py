@@ -1,4 +1,4 @@
-"""Run one whole-model MLX worker behind a private Unix socket."""
+"""Serve whole-model or staged MLX inference behind a private Unix socket."""
 
 import argparse
 from contextlib import closing
@@ -22,28 +22,15 @@ class GenerationHandler(socketserver.StreamRequestHandler):
         try:
             self.check_client()
             request = json.loads(line)
-            prompt = self.server.tokenizer.apply_chat_template(
+            prompt = self.server.model.tokenizer.apply_chat_template(
                 request["messages"],
                 tokenize=True,
                 add_generation_prompt=True,
                 enable_thinking=False,
             )
-            sampler = make_sampler(temp=request["temperature"], top_p=request["top_p"])
-            with closing(stream_generate(
-                self.server.model,
-                self.server.tokenizer,
-                prompt,
-                max_tokens=request["max_tokens"],
-                sampler=sampler,
-                prompt_progress_callback=lambda *_: self.check_client(),
-            )) as events:
+            with closing(self.server.model.generate(prompt, request, self.check_client)) as events:
                 for event in events:
-                    self.send({
-                        "text": event.text,
-                        "finish_reason": event.finish_reason or "",
-                        "prompt_tokens": event.prompt_tokens,
-                        "completion_tokens": event.generation_tokens,
-                    })
+                    self.send(event)
         except (BrokenPipeError, ConnectionResetError):
             # Closing the generator releases its request-local KV cache.
             return
@@ -63,16 +50,50 @@ class GenerationHandler(socketserver.StreamRequestHandler):
         self.wfile.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
+class WholeModel:
+    def __init__(self, path):
+        self.model, self.tokenizer = load(path)
+
+    def generate(self, prompt, request, check_client):
+        sampler = make_sampler(temp=request["temperature"], top_p=request["top_p"])
+        with closing(stream_generate(
+            self.model,
+            self.tokenizer,
+            prompt,
+            max_tokens=request["max_tokens"],
+            sampler=sampler,
+            prompt_progress_callback=lambda *_: check_client(),
+        )) as events:
+            for event in events:
+                yield {
+                    "text": event.text,
+                    "finish_reason": event.finish_reason or "",
+                    "prompt_tokens": event.prompt_tokens,
+                    "completion_tokens": event.generation_tokens,
+                    "token_id": event.token,
+                }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", type=Path)
+    source.add_argument("--stage-root", type=Path)
     parser.add_argument("--socket", type=Path, required=True)
     args = parser.parse_args()
 
-    model, tokenizer = load(args.model)
+    if args.stage_root:
+        from staged_model import StagedModel
+
+        model = StagedModel(args.stage_root.resolve())
+        if model.rank != 0:
+            model.serve_stage()
+            return
+    else:
+        model = WholeModel(args.model)
+
     with socketserver.UnixStreamServer(str(args.socket), GenerationHandler) as server:
         server.model = model
-        server.tokenizer = tokenizer
         server.serve_forever()
 
 

@@ -10,7 +10,7 @@ The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recrea
 
 ## Run the local API
 
-The first executable slice runs one whole MLX model on one Mac. Use Go 1.26 and a Python 3.11 or 3.12 environment on Apple Silicon.
+The local API can run one whole MLX model or a staged Qwen3 bundle on one Mac. Use Go 1.26 and a Python 3.11 or 3.12 environment on Apple Silicon.
 
 ```sh
 python3 -m venv .venv
@@ -35,7 +35,21 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"qwen3","messages":[{"role":"user","content":"Say hello in one sentence."}],"stream":true}'
 ```
 
-The API supports text chat, streaming or complete responses, token limits, temperature, and top-p. It uses greedy decoding by default and accepts one generation at a time. Cluster admission, peer routing, demand-driven placement, and KV checkpoint recovery are later milestones.
+The API supports text chat, streaming or complete responses, token limits, temperature, and top-p. It uses greedy decoding by default and accepts one generation at a time.
+
+### Run three MLX stages
+
+Use the existing three-stage Safetensors bundle from the sibling checkout:
+
+```sh
+go run ./cmd/mesh -python .venv/bin/python \
+  -stage-root ../distributed-mlx-poc/models/qwen3-0.6b-3stage-v2 \
+  -model-id qwen3 -listen 127.0.0.1:8081
+```
+
+The daemon reads the number of stages from `bundle-manifest.json`. It starts one process per contiguous layer range and verifies each worker's runtime shards before opening the API. The staged daemon uses the same requests as whole-model mode at `http://127.0.0.1:8081/v1`.
+
+The workers exchange activations over the local MLX ring, which uses consecutive loopback ports starting at 32323. Use `-stage-port` to choose another starting port for a second staged daemon. A worker failure interrupts the stream and stops that daemon. Cluster discovery, QUIC worker routing, and KV checkpoint recovery are later milestones.
 
 ## How a request moves
 
