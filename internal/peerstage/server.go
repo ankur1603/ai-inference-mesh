@@ -515,12 +515,7 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 		if err != nil {
 			return err
 		}
-		if session.next == "" {
-			_ = session.control.SetWriteDeadline(time.Now().Add(operationTimeout))
-			if err := writeFrame(session.control, reply, nil); err != nil {
-				return err
-			}
-		} else {
+		if session.next != "" {
 			if downstream == nil {
 				downstream, err = s.credentials.connect(session.ctx, session.next, "activation")
 				if err != nil {
@@ -547,6 +542,14 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 		_ = upstream.SetWriteDeadline(time.Now().Add(operationTimeout))
 		if err := writeFrame(upstream, frame{Kind: "ack"}, nil); err != nil {
 			return err
+		}
+		if session.next == "" {
+			// The requester reads the ingress acknowledgement before the result.
+			// Its local egress control stream has no write buffer.
+			_ = session.control.SetWriteDeadline(time.Now().Add(operationTimeout))
+			if err := writeFrame(session.control, reply, nil); err != nil {
+				return err
+			}
 		}
 	}
 }
