@@ -30,13 +30,14 @@ const localState = "enrollment.json"
 
 // Job is local enrollment state. The generated key never leaves the machine.
 type Job struct {
-	Invite    cluster.Invite `json:"invite"`
-	ClusterID string         `json:"cluster_id"`
-	Name      string         `json:"cluster_name"`
-	Request   Request        `json:"request"`
-	Claim     string         `json:"claim"`
-	Status    Status         `json:"status"`
-	Submitted bool           `json:"submitted"`
+	Invite    cluster.Invite   `json:"invite"`
+	ClusterID string           `json:"cluster_id"`
+	Name      string           `json:"cluster_name"`
+	Request   Request          `json:"request"`
+	Claim     string           `json:"claim"`
+	Status    Status           `json:"status"`
+	Submitted bool             `json:"submitted"`
+	Worker    *WorkerResources `json:"worker_resources,omitempty"`
 }
 
 func ReadJob(dir string) (*Job, error) {
@@ -52,6 +53,9 @@ func ReadJob(dir string) (*Job, error) {
 }
 
 func NewJob(dir string, raw []byte, id string, request Request) (*Job, error) {
+	if request.WeightsMiB == 0 {
+		return nil, errors.New("choose a model-weight budget to join as a worker")
+	}
 	invite, desc, err := cluster.ParseInvite(raw, strings.TrimSpace(id), time.Now())
 	if err != nil {
 		return nil, err
@@ -100,6 +104,31 @@ func (j *Job) save(dir string) error {
 	return cluster.WritePrivate(filepath.Join(dir, localState), raw)
 }
 
+// Resources returns the worker's current local limits, including older enrollments.
+func (j Job) Resources() WorkerResources {
+	if j.Worker != nil {
+		return *j.Worker
+	}
+	return j.Request.resources()
+}
+
+// UpdateWorkerResources preserves the approved membership and its peer key.
+func (j *Job) UpdateWorkerResources(dir string, resources WorkerResources) error {
+	if j.Status.State != Approved {
+		return errors.New("only an approved member can change worker resources")
+	}
+	if !resources.valid() || resources.WeightsMiB == 0 {
+		return errors.New("choose valid worker limits with a positive model-weight budget")
+	}
+	next := *j
+	next.Worker = &resources
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}
+
 // RefreshInvite updates endpoints for an enrolled peer without changing its
 // identity. An expired certificate goes through approval again with the same key.
 func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
@@ -124,6 +153,9 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	next := *j
 	next.Invite = invite
 	if !now.Before(cert.NotAfter) {
+		if j.Resources().WeightsMiB == 0 {
+			return errors.New("set worker resources before renewing this membership")
+		}
 		next.Claim, next.Submitted, next.Status = rand.Text(), false, Status{}
 	}
 	if err := next.save(dir); err != nil {
@@ -185,7 +217,10 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 	if !j.Submitted {
 		method, bearer = http.MethodPost, j.Invite.Body.Token
 		var err error
-		body, err = json.Marshal(map[string]any{"request": j.Request, "claim": j.Claim})
+		request := j.Request
+		resources := j.Resources()
+		request.DiskMiB, request.WeightsMiB, request.CPUThreads = resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads
+		body, err = json.Marshal(map[string]any{"request": request, "claim": j.Claim})
 		if err != nil {
 			return err
 		}

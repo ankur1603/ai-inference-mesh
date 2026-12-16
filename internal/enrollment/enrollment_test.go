@@ -181,11 +181,25 @@ func TestIssuerRotatesExpiredInviteWhileRunning(t *testing.T) {
 	if err != nil || replacement.Body.Token == old.Body.Token {
 		t.Fatalf("fresh invite has not rotated: %v", err)
 	}
-	job, err := NewJob(t.TempDir(), fresh, desc.Body.ID, Request{Name: "Member", DiskMiB: 1024})
+	job, err := NewJob(t.TempDir(), fresh, desc.Body.ID, Request{Name: "Member", DiskMiB: 1024, WeightsMiB: 512})
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(map[string]any{"request": job.Request, "claim": job.Claim})
+	withoutCompute := job.Request
+	withoutCompute.WeightsMiB = 0
+	badBody, err := json.Marshal(map[string]any{"request": withoutCompute, "claim": job.Claim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noWorker := httptest.NewRequest(http.MethodPost, Endpoint, bytes.NewReader(badBody))
+	noWorker.Header.Set("Authorization", "Bearer "+replacement.Body.Token)
+	badResponse := httptest.NewRecorder()
+	issuer.Handler().ServeHTTP(badResponse, noWorker)
+	if badResponse.Code != http.StatusBadRequest {
+		t.Fatalf("a peer enrolled without worker resources: HTTP %d", badResponse.Code)
+	}
+
 	for token, want := range map[string]int{old.Body.Token: http.StatusForbidden, replacement.Body.Token: http.StatusOK} {
 		request := httptest.NewRequest(http.MethodPost, Endpoint, bytes.NewReader(body))
 		request.Header.Set("Authorization", "Bearer "+token)
@@ -194,5 +208,38 @@ func TestIssuerRotatesExpiredInviteWhileRunning(t *testing.T) {
 		if recorder.Code != want {
 			t.Fatalf("got %d, want %d: %s", recorder.Code, want, recorder.Body.String())
 		}
+	}
+}
+
+func TestUpdateResourcesPreservesLegacyApprovedMembership(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, PeerKey)
+	key := []byte("existing peer key")
+	if err := os.WriteFile(keyPath, key, 0600); err != nil {
+		t.Fatal(err)
+	}
+	job := Job{ClusterID: "original-cluster", Claim: "original-claim", Submitted: true,
+		Request: Request{Name: "Laptop", DiskMiB: 1024},
+		Status:  Status{State: Approved, Certificate: []byte("existing certificate")}}
+	if err := job.save(dir); err != nil {
+		t.Fatal(err)
+	}
+	resources := WorkerResources{DiskMiB: 2048, WeightsMiB: 512, CPUThreads: 2}
+	if err := job.UpdateWorkerResources(dir, resources); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := ReadJob(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Resources() != resources || saved.Request.WeightsMiB != 0 || saved.Claim != "original-claim" ||
+		saved.ClusterID != "original-cluster" || saved.Status.State != Approved || !bytes.Equal(saved.Status.Certificate, job.Status.Certificate) {
+		t.Fatal("resource change altered the enrollment or failed to persist")
+	}
+	if current, err := os.ReadFile(keyPath); err != nil || !bytes.Equal(current, key) {
+		t.Fatal("resource change altered the existing peer key")
+	}
+	if err := job.UpdateWorkerResources(dir, WorkerResources{DiskMiB: 2048}); err == nil {
+		t.Fatal("resource change accepted requester-only mode")
 	}
 }

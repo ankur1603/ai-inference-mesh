@@ -44,7 +44,7 @@ Open [Join a cluster](http://127.0.0.1:8086/enroll), upload the invite, enter th
 
 The model cache defaults to **32 GiB**. Adjust the limit to the size of the models you expect to cache and the drive's free space. Mesh uses the space as it downloads models.
 
-The memory selector shows detected RAM. **Light** offers 25% of RAM for model weights, **More compute** offers 50%, and **Custom** takes a model-weight limit in MiB. Choose **Requester only** to send requests, or select a memory budget to serve stages. The join form requires a choice. The budget limits the model weight file size. The runtime and KV cache need additional RAM, and the disk budget must accommodate the downloaded model.
+The memory selector shows detected RAM. **Light** offers 25% of RAM for model weights, **More compute** offers 50%, and **Custom** takes a model-weight limit in MiB. Every new member joins with worker and requester roles. The join form suggests **Light** when it detects RAM. Choose a budget that fits your device. Use **View enrollment → Save worker resources** to change the budgets on an approved device while keeping its membership. The budget limits the model weight file size. The runtime and KV cache need additional RAM, and the disk budget must accommodate the downloaded model.
 
 The laptop generates and keeps its own private key. Once the issuer signs its certificate, the portal can start a staged worker using the installed runtime. Open [Cluster status and Test Chat](http://127.0.0.1:8086/catalog/status) or use the local OpenAI-compatible API at `http://127.0.0.1:8086/v1`. Keep the portal running to keep the worker online.
 

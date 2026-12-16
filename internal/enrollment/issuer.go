@@ -37,6 +37,22 @@ type Request struct {
 	CSR        []byte `json:"csr"`
 }
 
+// WorkerResources are the local limits offered to the cluster.
+type WorkerResources struct {
+	DiskMiB    int64 `json:"disk_mib"`
+	WeightsMiB int64 `json:"weights_mib"`
+	CPUThreads int   `json:"cpu_threads"`
+}
+
+func (r WorkerResources) valid() bool {
+	return r.DiskMiB >= 1 && r.DiskMiB <= 1<<20 && r.WeightsMiB >= 0 && r.WeightsMiB <= MaxModelWeightsMiB &&
+		r.CPUThreads >= 0 && r.CPUThreads <= 1<<16
+}
+
+func (r Request) resources() WorkerResources {
+	return WorkerResources{DiskMiB: r.DiskMiB, WeightsMiB: r.WeightsMiB, CPUThreads: r.CPUThreads}
+}
+
 type Status struct {
 	State       string `json:"state"`
 	IP          string `json:"ip"`
@@ -146,8 +162,7 @@ func (i *Issuer) save(entry Entry) error {
 
 func (r Request) validate() (*x509.CertificateRequest, error) {
 	if len(r.Name) < 1 || len(r.Name) > 80 || strings.IndexFunc(r.Name, func(c rune) bool { return !unicode.IsPrint(c) }) >= 0 ||
-		len(r.Platform) > 40 || r.DiskMiB < 1 || r.DiskMiB > 1<<20 || r.WeightsMiB < 0 || r.WeightsMiB > MaxModelWeightsMiB ||
-		r.CPUThreads < 0 || r.CPUThreads > 1<<16 || len(r.CSR) > 4096 {
+		len(r.Platform) > 40 || !r.resources().valid() || len(r.CSR) > 4096 {
 		return nil, errors.New("invalid enrollment request fields")
 	}
 	csr, err := x509.ParseCertificateRequest(r.CSR)
@@ -241,6 +256,10 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeStatus(w, existing.Status)
+		return
+	}
+	if input.Request.WeightsMiB == 0 {
+		http.Error(w, "choose a model-weight budget to join as a worker", http.StatusBadRequest)
 		return
 	}
 	now := time.Now()

@@ -41,8 +41,13 @@ type enrollmentView struct {
 	Waiting, CanJoin, CanRefresh              bool
 	Mode, Token, Error, Name, Cluster, Status string
 	ClusterID                                 string
-	CPU                                       cpuThreadOptions
-	Memory                                    memoryOptions
+	Resources                                 resourceView
+}
+
+type resourceView struct {
+	CPU    cpuThreadOptions
+	Memory memoryOptions
+	enrollment.WorkerResources
 }
 
 type cpuThreadOptions struct {
@@ -65,8 +70,6 @@ func modelMemoryOptions(totalBytes uint64) memoryOptions {
 
 func (m memoryOptions) weightsMiB(preset, custom string) (int64, error) {
 	switch preset {
-	case "storage":
-		return 0, nil
 	case "light":
 		if m.Light > 0 {
 			return m.Light, nil
@@ -77,23 +80,17 @@ func (m memoryOptions) weightsMiB(preset, custom string) (int64, error) {
 		}
 	case "custom", "":
 		if preset == "" && custom == "" {
-			return 0, nil
-		}
-		limit := m.Max
-		minimum := int64(1)
-		if preset == "" {
-			// Keep accepting the original form, which posted a model-weight limit directly.
-			limit, minimum = enrollment.MaxModelWeightsMiB, 0
+			return 0, errors.New("Choose a model memory budget to join as a worker.")
 		}
 		weights, err := strconv.ParseInt(strings.TrimSpace(custom), 10, 64)
-		if err != nil || weights < minimum || weights > limit {
-			return 0, fmt.Errorf("Enter a model-weight budget from %d to %d MiB.", minimum, limit)
+		if err != nil || weights < 1 || weights > m.Max {
+			return 0, fmt.Errorf("Enter a model-weight budget from 1 to %d MiB.", m.Max)
 		}
 		return weights, nil
 	default:
-		return 0, errors.New("Choose a model memory option.")
+		return 0, errors.New("Choose a model memory budget to join as a worker.")
 	}
-	return 0, errors.New("Memory detection is unavailable. Choose a custom budget or storage only.")
+	return 0, errors.New("Memory detection is unavailable. Choose a custom model memory budget.")
 }
 
 func cpuOptions(available int) cpuThreadOptions {
@@ -312,7 +309,8 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		}
 	}
 	view := enrollmentView{CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
-		ClusterID: id, CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory}
+		ClusterID: id, Resources: resourceView{CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory,
+			WorkerResources: enrollment.WorkerResources{DiskMiB: 32768}}}
 	if message == "" {
 		view.Error = j.err
 	}
@@ -325,13 +323,14 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			view.Status = "Join request declined"
 		case enrollment.Approved:
 			view.CanRefresh = true
+			view.Resources.WorkerResources = job.Resources()
 			view.Status = "Approved · Installing credentials"
-			view.Waiting = !j.started || j.worker != nil
+			view.Waiting = !j.started
 			if j.restart {
 				view.Status, view.Waiting = "Updating cluster connection", true
 			} else if j.started && j.err == "" {
 				view.Status = "Joined"
-				if j.worker != nil {
+				if j.worker != nil && view.Resources.WeightsMiB > 0 {
 					view.Status += " · Worker running"
 				}
 			}
@@ -358,6 +357,10 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid enrollment form", http.StatusForbidden)
 		return
 	}
+	if r.PostForm.Get("action") == "resources" {
+		j.updateResources(w, r)
+		return
+	}
 	file, _, err := r.FormFile("invite")
 	if err != nil {
 		j.page(w, r, http.StatusBadRequest, "Choose the .mesh-invite file.")
@@ -373,17 +376,7 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.refresh(w, r, raw)
 		return
 	}
-	disk, err := strconv.ParseInt(r.PostForm.Get("disk"), 10, 64)
-	if err != nil {
-		j.page(w, r, http.StatusBadRequest, "Enter a disk budget in MiB.")
-		return
-	}
-	weights, err := j.memory.weightsMiB(r.PostForm.Get("memory_preset"), r.PostForm.Get("weights"))
-	if err != nil {
-		j.page(w, r, http.StatusBadRequest, err.Error())
-		return
-	}
-	cpuThreads, err := cpuOptions(runtime.NumCPU()).threads(r.PostForm.Get("cpu_preset"), r.PostForm.Get("cpu_threads"))
+	resources, err := j.workerResources(r.PostForm)
 	if err != nil {
 		j.page(w, r, http.StatusBadRequest, err.Error())
 		return
@@ -402,7 +395,8 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := enrollment.NewJob(j.dir, raw, id, enrollment.Request{
-		Name: r.PostForm.Get("name"), Platform: runtime.GOOS + "/" + runtime.GOARCH, DiskMiB: disk, WeightsMiB: weights, CPUThreads: cpuThreads})
+		Name: r.PostForm.Get("name"), Platform: runtime.GOOS + "/" + runtime.GOARCH,
+		DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads})
 	if err == nil {
 		j.job, j.err, j.started = job, "", false
 	}
@@ -414,6 +408,53 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/enroll", http.StatusSeeOther)
 }
 
+func (j *joining) workerResources(form url.Values) (enrollment.WorkerResources, error) {
+	disk, err := strconv.ParseInt(form.Get("disk"), 10, 64)
+	if err != nil || disk < 1 || disk > 1<<20 {
+		return enrollment.WorkerResources{}, errors.New("Enter a disk budget from 1 to 1048576 MiB.")
+	}
+	weights, err := j.memory.weightsMiB(form.Get("memory_preset"), form.Get("weights"))
+	if err != nil {
+		return enrollment.WorkerResources{}, err
+	}
+	threads, err := cpuOptions(runtime.NumCPU()).threads(form.Get("cpu_preset"), form.Get("cpu_threads"))
+	if err != nil {
+		return enrollment.WorkerResources{}, err
+	}
+	return enrollment.WorkerResources{DiskMiB: disk, WeightsMiB: weights, CPUThreads: threads}, nil
+}
+
+func (j *joining) updateResources(w http.ResponseWriter, r *http.Request) {
+	resources, err := j.workerResources(r.PostForm)
+	if err != nil {
+		j.page(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	j.mu.Lock()
+	switch {
+	case j.job == nil || j.job.Status.State != enrollment.Approved:
+		err = errors.New("the node has no approved membership to update")
+	case j.job.Resources() != resources:
+		err = j.job.UpdateWorkerResources(j.dir, resources)
+		if err == nil {
+			j.restartWorker()
+		}
+	}
+	j.mu.Unlock()
+	if err != nil {
+		j.page(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	http.Redirect(w, r, "/enroll", http.StatusSeeOther)
+}
+
+func (j *joining) restartWorker() {
+	j.restart, j.err = true, ""
+	if j.stopWorker != nil {
+		j.stopWorker()
+	}
+}
+
 func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 	j.mu.Lock()
 	err := errors.New("the node has no approved membership to update")
@@ -421,10 +462,7 @@ func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 		err = j.job.RefreshInvite(j.dir, raw, time.Now())
 	}
 	if err == nil {
-		j.restart, j.err = true, ""
-		if j.stopWorker != nil {
-			j.stopWorker()
-		}
+		j.restartWorker()
 	}
 	j.mu.Unlock()
 	if err != nil {

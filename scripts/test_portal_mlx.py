@@ -54,7 +54,6 @@ def form(url, fields):
 
 
 def enroll(url, invite, name="", cluster="", refresh=False):
-    boundary = "mesh-portal-mlx-test"
     page = fetch(url if refresh else url + "?" + urlencode({"cluster_id": cluster}))
     if refresh:
         fields = {"token": token(page), "action": "refresh"}
@@ -63,13 +62,20 @@ def enroll(url, invite, name="", cluster="", refresh=False):
         assert pinned_id == cluster
         fields = {"token": token(page), "cluster_id": pinned_id, "name": name,
                   "disk": "2048", "memory_preset": "custom", "weights": "1024", "cpu_preset": "light"}
+    multipart_form(url, fields, invite)
+
+
+def multipart_form(url, fields, invite=None):
+    boundary = "mesh-portal-mlx-test"
     parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
              for name, value in fields.items()]
-    parts.extend([
-        f'--{boundary}\r\nContent-Disposition: form-data; name="invite"; filename="cluster.mesh-invite"\r\n'
-        'Content-Type: application/json\r\n\r\n'.encode(),
-        invite, f"\r\n--{boundary}--\r\n".encode(),
-    ])
+    if invite is not None:
+        parts.extend([
+            f'--{boundary}\r\nContent-Disposition: form-data; name="invite"; filename="cluster.mesh-invite"\r\n'
+            'Content-Type: application/json\r\n\r\n'.encode(),
+            invite, b"\r\n",
+        ])
+    parts.append(f"--{boundary}--\r\n".encode())
     fetch(url, b"".join(parts), f"multipart/form-data; boundary={boundary}")
 
 
@@ -196,6 +202,22 @@ def main():
             assert b"Manage members" not in member_details
             assert chat(), "The staged model did not return Paris"
             print(f"Portal-enrolled workers served all {stage_count} MLX stages and answered the chat request.")
+            enrollment_url = workers[0]
+            joined_state = root / "worker-0" / "joined"
+            key = joined_state / "enrolled-peer.key"
+            profile = joined_state / "enrollment.json"
+            original_key = key.read_bytes()
+            before = json.loads(profile.read_text())
+            multipart_form(enrollment_url, {"token": token(fetch(enrollment_url)), "action": "resources",
+                                            "disk": "3072", "memory_preset": "custom", "weights": "1536",
+                                            "cpu_preset": "light"})
+            after = json.loads(profile.read_text())
+            assert after["worker_resources"]["weights_mib"] == 1536
+            assert all(before[field] == after[field] for field in ("cluster_id", "claim", "request", "status"))
+            assert key.read_bytes() == original_key
+            wait(lambda: "Joined · Worker running".encode() in fetch(enrollment_url), "Worker did not resume")
+            wait(chat, "Chat did not recover after changing worker resources")
+            print("The worker updated its budget and resumed serving with the same membership.")
             if args.rebind:
                 form(create, {"token": token(fetch(create)), "ip": args.rebind})
                 def invite_at_new_address():

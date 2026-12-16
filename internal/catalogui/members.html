@@ -90,7 +90,7 @@
   <p class="muted">{{if .Request.Platform}}{{.Request.Platform}} · {{end}}<code>{{.Status.IP}}</code>
     {{if not .Created.IsZero}} · Requested <time datetime="{{.Created.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Created.UTC.Format "02 Jan 2006, 15:04 UTC"}}</time>{{end}}</p>
   {{if .Request.WeightsMiB}}
-    <p class="hint">{{memorySize .Request.WeightsMiB}} for model weights · {{memorySize .Request.DiskMiB}} for model cache{{if .Request.CPUThreads}} · {{.Request.CPUThreads}} CPU threads{{end}}</p>
-  {{else}}<p class="hint">Requester only</p>{{end}}
+    <p class="hint">Requested at enrollment · {{memorySize .Request.WeightsMiB}} for model weights · {{memorySize .Request.DiskMiB}} for model cache{{if .Request.CPUThreads}} · {{.Request.CPUThreads}} CPU threads{{end}}</p>
+  {{else}}<p class="hint">No compute requested at enrollment.</p>{{end}}
 </div>
 {{end}}

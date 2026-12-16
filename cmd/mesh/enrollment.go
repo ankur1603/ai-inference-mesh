@@ -94,7 +94,8 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (<-chan err
 		bind = net.IPv6zero
 	}
 	config := managedWorkerConfig(o.dir, bind, 0, job.Invite.Body.Seeds, o.wan)
-	execution := managedRuntimeConfig(o.dir, job.Request.DiskMiB, job.Request.WeightsMiB, job.Request.CPUThreads, o.stageRuntime)
+	resources := job.Resources()
+	execution := managedRuntimeConfig(o.dir, resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads, o.stageRuntime)
 	if o.legacyDirect {
 		ip := net.ParseIP(job.Status.IP)
 		if ip == nil {

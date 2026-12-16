@@ -16,8 +16,8 @@ func TestModelMemoryOptions(t *testing.T) {
 		want           int64
 		wantError      bool
 	}{
-		{name: "storage default", totalGiB: 16},
-		{name: "storage only ignores custom input", totalGiB: 16, preset: "storage", custom: "invalid"},
+		{name: "budget required", totalGiB: 16, wantError: true},
+		{name: "storage-only mode cannot enroll", totalGiB: 16, preset: "storage", wantError: true},
 		{name: "light", totalGiB: 18, preset: "light", want: 4608},
 		{name: "more", totalGiB: 18, preset: "more", want: 9216},
 		{name: "custom", totalGiB: 16, preset: "custom", custom: "850", want: 850},
@@ -116,7 +116,7 @@ func TestEnrollmentShowsBudgetsAndRequiresComputeChoice(t *testing.T) {
 	body := response.Body.String()
 	for _, want := range []string{
 		`<h2 id="resource-heading">Share compute and disk</h2>`,
-		`name="memory_preset" value="storage" required`,
+		`name="memory_preset" value="custom"`,
 		`name="disk"`,
 		`name="cpu_preset"`,
 	} {
@@ -125,7 +125,7 @@ func TestEnrollmentShowsBudgetsAndRequiresComputeChoice(t *testing.T) {
 		}
 	}
 	if strings.Contains(body, `<summary>Share compute and disk</summary>`) ||
-		strings.Contains(body, `name="memory_preset" value="storage" checked`) {
-		t.Fatal("the form hides the budgets or preselects requester-only mode")
+		strings.Contains(body, `name="memory_preset" value="storage"`) {
+		t.Fatal("the form hides the budgets or offers requester-only mode")
 	}
 }
