@@ -62,6 +62,7 @@ type devicePortal struct {
 	managed                             *managedClusters
 	managedUnavailable                  bool
 	joinOnly                            bool
+	serveRelay                          bool
 }
 
 func runDevicePortal(args []string) error {
@@ -74,6 +75,7 @@ func runDevicePortal(args []string) error {
 	mlxScript := flags.String("mlx-worker", "", "override the installed stage worker script")
 	flags.String("models-dir", "", "deprecated compatibility option")
 	wan := flags.Bool("wan", false, "use the invite's bootstrap peers as public relays when joining")
+	serveRelay := flags.Bool("serve-relay", false, "relay traffic for enrolled peers while owning the cluster")
 	dhtPort := flags.Int("discovery-port", 41002, "owner's peer discovery TCP port")
 	enrollPort := flags.Int("enroll-port", 8094, "owner's peer enrollment HTTPS port")
 	peerPort := flags.Int("peer-port", 0, "owner's libp2p QUIC port; zero selects an available port")
@@ -138,7 +140,8 @@ func runDevicePortal(args []string) error {
 		rt.Script = *mlxScript
 	}
 	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt,
-		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin, joinOnly: containerQUIC != ""}
+		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
+		joinOnly: containerQUIC != "", serveRelay: *serveRelay}
 	saved, err := os.ReadFile(filepath.Join(d.author(), ownerSettingsFile))
 	if err == nil {
 		if d.joinOnly {
@@ -444,6 +447,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 	}
 	config := managedWorkerConfig(author, bindIP, discoveryPort, nil, false)
+	config.discovery.ServeRelay = d.serveRelay
 	config.memberLeaf = ownerMembership(authority, cluster.LoginName(), settings.IP, desc.Body.ID, key, cert)
 	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, d.stageRuntime)
 	family := "ip6"

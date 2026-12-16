@@ -128,6 +128,8 @@ The [user journey and request diagram](docs/user-journey.md) follow enrollment, 
 
 Peers outside the LAN can use reachable bootstrap peers and relays. Model downloads still need an origin or cache peer that can carry the artifact's full size.
 
+If two enrolled devices can reach the cluster owner but cannot connect to each other, start the owner portal with `mesh portal -serve-relay`. Restart both joined portals with `mesh portal -wan` to reserve a path through the bootstrap peer in their saved invite. The relay accepts enrolled peers for that cluster and does not require a new invite when the bootstrap address is unchanged.
+
 See the [build breakdown](docs/build-breakdown.md) for component contracts, reuse points, and milestone acceptance checks.
 
 ## Implementation principles

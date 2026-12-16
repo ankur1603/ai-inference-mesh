@@ -62,6 +62,7 @@ type Node struct {
 	whole       protocol.ID
 	stageData   protocol.ID
 	lan         mdns.Service
+	relay       *relay.Relay
 	ctx         context.Context
 	cancel      context.CancelFunc
 	providers   sync.Map
@@ -134,10 +135,10 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	}
 	switch {
 	case config.ServeRelay:
-		resources := relay.DefaultResources()
-		resources.Limit.Data = 16 << 20
-		resources.Limit.Duration = 5 * time.Minute
-		opts = append(opts, libp2p.EnableRelayService(relay.WithResources(resources)), libp2p.ForceReachabilityPublic())
+		if config.Membership == nil {
+			return nil, errors.New("serving a relay requires enrolled membership credentials")
+		}
+		opts = append(opts, libp2p.EnableRelay(), libp2p.ForceReachabilityPublic())
 	case len(relays) > 0:
 		if len(relays) > 4 {
 			return nil, errors.New("configure up to four static relays")
@@ -176,6 +177,18 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	}
 	node := &Node{host: local, dht: table, protocol: prefix + "/stage-address/1", whole: prefix + "/whole-model/1",
 		stageData: prefix + "/stage-data/1", ctx: ctx, cancel: cancel}
+	if config.ServeRelay {
+		resources := relay.DefaultResources()
+		resources.Limit.Data = 16 << 20
+		resources.Limit.Duration = 5 * time.Minute
+		// Install the relay handler through the same membership check as discovery.
+		node.relay, err = relay.New(local, relay.WithResources(resources))
+		if err != nil {
+			node.Close()
+			return nil, fmt.Errorf("start cluster relay: %w", err)
+		}
+		log.Print("serving relay for enrolled cluster peers")
+	}
 	local.SetStreamHandler(node.protocol, node.resolveEndpoint)
 	if config.DiscoverLAN {
 		node.lan = mdns.NewMdnsService(local, "_mesh-"+hex.EncodeToString(hash[:4])+"._udp", node)
@@ -289,6 +302,9 @@ func (n *Node) maintainSeeds(seeds []peer.AddrInfo) {
 
 func (n *Node) Close() {
 	n.cancel()
+	if n.relay != nil {
+		_ = n.relay.Close()
+	}
 	if n.lan != nil {
 		_ = n.lan.Close()
 	}
