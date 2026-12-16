@@ -50,6 +50,21 @@ To build a preview from the checkout, run the following on the target platform w
 python3 scripts/package_worker.py --version 0.1.0-preview.1 --output-dir /path/to/releases
 ```
 
+### Join a LAN cluster from Docker on Windows
+
+Use an existing Docker Desktop installation in Linux containers mode on Windows x64. Download `compose.yaml` and the `.tar.gz` image from the Docker preview under [GitHub Releases](https://github.com/ankur1603/ai-inference-mesh/releases) into the same folder. Open PowerShell there and run the following, using the laptop's Wi-Fi or Ethernet LAN IPv4 address shown by `ipconfig`.
+
+```powershell
+docker load -i .\ai-inference-mesh-0.1.0-docker.1-linux-amd64.tar.gz
+$env:MESH_WINDOWS_IP = "192.168.1.25"
+docker compose up -d
+docker compose exec -T worker cat /var/lib/mesh/device/admin.token
+```
+
+Open [Mesh home](http://127.0.0.1:8086/), choose **Join cluster**, and open your invite. For a portal sign-in, use `mesh` and the token from the last command. Private clusters still require the cluster owner's approval. Use the resource form to choose the capacity to share within the Docker Desktop VM's limits.
+
+The container joins as a worker and requester. It can serve llama.cpp middle stages in an eligible mixed Qwen3 route. Other devices on the LAN use the Windows laptop's UDP port `41003` for peer transport. The portal stays on host loopback. If the laptop's LAN IP changes, update `MESH_WINDOWS_IP` and run `docker compose up -d` again. The named volume keeps the device identity, enrollment, and model stages. Run `docker compose down` to stop the worker and keep that state.
+
 ### Leave a cluster or uninstall Mesh
 
 Stop the local Mesh portal, launcher, and any standalone workers before cleanup. The uninstaller previews its changes unless you pass `--yes`.

@@ -61,6 +61,7 @@ type devicePortal struct {
 	activeIP                            string
 	managed                             *managedClusters
 	managedUnavailable                  bool
+	joinOnly                            bool
 }
 
 func runDevicePortal(args []string) error {
@@ -76,6 +77,7 @@ func runDevicePortal(args []string) error {
 	dhtPort := flags.Int("discovery-port", 41002, "owner's peer discovery TCP port")
 	enrollPort := flags.Int("enroll-port", 8094, "owner's peer enrollment HTTPS port")
 	peerPort := flags.Int("peer-port", 0, "owner's libp2p QUIC port; zero selects an available port")
+	containerPeer := flags.String("container-peer", "", "Docker host LAN IPv4 and published UDP port for joining a cluster from a container")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -85,6 +87,17 @@ func runDevicePortal(args []string) error {
 	if flags.NArg() != 0 || *dhtPort < 1 || *dhtPort > 65535 ||
 		*enrollPort < 1 || *enrollPort > 65535 || *dhtPort == *enrollPort || *peerPort < 0 || *peerPort > 65535 {
 		return errors.New("provide valid distinct discovery and enrollment ports and a valid QUIC port")
+	}
+	var containerQUIC string
+	var containerPort int
+	if *containerPeer != "" {
+		ip, port, err := net.SplitHostPort(*containerPeer)
+		parsedIP := net.ParseIP(ip)
+		containerPort, _ = strconv.Atoi(port)
+		if err != nil || parsedIP.To4() == nil || !parsedIP.IsGlobalUnicast() || containerPort < 1 || containerPort > 65535 || *wan || *launcher != "" {
+			return errors.New("-container-peer requires the Docker host's LAN IPv4 and UDP port in LAN worker mode, for example 192.168.1.20:41003")
+		}
+		containerQUIC = fmt.Sprintf("/ip4/%s/udp/%d/quic-v1", parsedIP.String(), containerPort)
 	}
 	defaultDevice := *dir == ""
 	if defaultDevice {
@@ -125,9 +138,12 @@ func runDevicePortal(args []string) error {
 		rt.Script = *mlxScript
 	}
 	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt,
-		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin}
+		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin, joinOnly: containerQUIC != ""}
 	saved, err := os.ReadFile(filepath.Join(d.author(), ownerSettingsFile))
 	if err == nil {
+		if d.joinOnly {
+			return errors.New("container worker mode requires a device directory without an owner profile")
+		}
 		if err := json.Unmarshal(saved, &d.owner); err != nil || d.owner == nil {
 			return errors.New("invalid saved cluster settings")
 		}
@@ -148,7 +164,7 @@ func runDevicePortal(args []string) error {
 	}()
 
 	script := *launcher
-	if script == "" && defaultDevice && runtime.GOOS != "windows" {
+	if script == "" && defaultDevice && !d.joinOnly && runtime.GOOS != "windows" {
 		if info, err := os.Stat(defaultManagedLauncher); err == nil && info.Mode().IsRegular() {
 			script = defaultManagedLauncher
 		}
@@ -166,12 +182,16 @@ func runDevicePortal(args []string) error {
 	var join, manualJoin http.Handler
 	if d.owner == nil {
 		var closeJoin func()
-		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime})
+		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime,
+			advertiseQUIC: containerQUIC, quicPort: containerPort})
 		if err != nil {
 			return err
 		}
 		defer closeJoin()
 		manualJoin = catalogui.JoinPortal(d.joinState())
+	}
+	if d.joinOnly {
+		return serveHTTPAt(ctx, *listen, "Mesh container portal", "/", d.routes(join, manualJoin), nil)
 	}
 	return serveAt(ctx, *listen, "Mesh portal", "/", d.routes(join, manualJoin), nil)
 }

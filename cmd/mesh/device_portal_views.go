@@ -31,8 +31,10 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 			http.Redirect(w, r, "/new", http.StatusSeeOther)
 		})
 	}
-	mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
-	mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
+	if !d.joinOnly {
+		mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
+		mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
+	}
 	mux.Handle("/enroll", d.admin.protect(d.onlyWhenJoining(join)))
 	mux.Handle("/join", d.admin.protect(d.onlyWhenJoining(manualJoin)))
 	mux.Handle("/members", d.admin.protect(http.HandlerFunc(d.serveMembers)))
@@ -150,7 +152,10 @@ func (d *devicePortal) homeView() meshHomeView {
 		}
 		return view
 	}
-	return meshHomeView{CreateURL: "/create", Join: true}
+	if !d.joinOnly {
+		createAnother = "/create"
+	}
+	return meshHomeView{CreateURL: createAnother, Join: true}
 }
 
 func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) {

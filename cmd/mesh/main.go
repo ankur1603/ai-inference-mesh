@@ -391,6 +391,10 @@ func serveAt(ctx context.Context, address, label, path string, handler http.Hand
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
 	}
+	return serveHTTPAt(ctx, address, label, path, handler, workerDone)
+}
+
+func serveHTTPAt(ctx context.Context, address, label, path string, handler http.Handler, workerDone <-chan struct{}) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err

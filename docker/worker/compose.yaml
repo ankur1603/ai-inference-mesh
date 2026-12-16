@@ -1,0 +1,19 @@
+services:
+  worker:
+    image: ai-inference-mesh-worker:windows-lan
+    pull_policy: never
+    platform: linux/amd64
+    command:
+      - portal
+      - -listen
+      - 0.0.0.0:8086
+      - -container-peer
+      - "${MESH_WINDOWS_IP:?Set MESH_WINDOWS_IP to the Windows laptop LAN IPv4 address}:41003"
+    ports:
+      - "127.0.0.1:8086:8086"
+      - "41003:41003/udp"
+    volumes:
+      - mesh-worker:/var/lib/mesh
+
+volumes:
+  mesh-worker:

@@ -44,6 +44,7 @@ type Config struct {
 	Cluster          string
 	Listen           string
 	ListenQUIC       string
+	AdvertiseQUIC    string
 	Identity         string
 	Seeds            []string
 	CatalogValidator record.Validator
@@ -119,6 +120,18 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 		}
 	}
 	opts := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrStrings(listen...)}
+	if config.AdvertiseQUIC != "" {
+		if config.Membership == nil {
+			return nil, errors.New("advertising an external QUIC address requires enrolled membership credentials")
+		}
+		address, err := multiaddr.NewMultiaddr(config.AdvertiseQUIC)
+		if err != nil {
+			return nil, fmt.Errorf("parse advertised QUIC address: %w", err)
+		}
+		opts = append(opts, libp2p.AddrsFactory(func([]multiaddr.Multiaddr) []multiaddr.Multiaddr {
+			return []multiaddr.Multiaddr{address}
+		}))
+	}
 	switch {
 	case config.ServeRelay:
 		resources := relay.DefaultResources()

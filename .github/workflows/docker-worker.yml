@@ -1,0 +1,51 @@
+name: Docker worker preview for Windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      MESH_VERSION: 0.1.0-docker.1
+      MESH_WINDOWS_IP: 192.168.1.25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build Linux x64 worker image
+        run: |
+          docker build --platform linux/amd64 -f docker/worker/Dockerfile \
+            --build-arg "MESH_VERSION=$MESH_VERSION" -t ai-inference-mesh-worker:windows-lan .
+      - name: Verify the bundled stage runtime and portal
+        working-directory: docker/worker
+        run: |
+          set -euo pipefail
+          trap 'docker compose logs; docker compose down --volumes' EXIT
+          test "$(docker compose run --rm worker version)" = "$MESH_VERSION"
+          docker compose run --rm --entrypoint /opt/mesh/runtime/llama/bin/python worker \
+            -I -c 'import ctypes, gguf, numpy; ctypes.CDLL("/opt/mesh/runtime/native/libmesh_llama_stage.so").mesh_stage_load'
+          docker compose up -d
+          curl --fail --silent --show-error --retry 10 --retry-connrefused \
+            http://127.0.0.1:8086/ -o home.html
+          grep -F 'Join cluster' home.html
+          token="$(docker compose exec -T worker cat /var/lib/mesh/device/admin.token)"
+          curl --fail --silent --show-error --user "mesh:$token" http://127.0.0.1:8086/enroll -o /dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' \
+            -H 'Host: example.test' http://127.0.0.1:8086/)" = 403
+      - name: Publish the portable Docker image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="ai-inference-mesh-$MESH_VERSION-linux-amd64.tar.gz"
+          docker image save ai-inference-mesh-worker:windows-lan | gzip -1 > "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+          gh release create "v$MESH_VERSION" \
+            "$archive" "$archive.sha256" docker/worker/compose.yaml \
+            --target "$GITHUB_SHA" --prerelease --title "Docker worker $MESH_VERSION" \
+            --notes 'Linux x64 container for joining an existing LAN cluster from Windows using Docker Desktop in Linux container mode. Download the image archive and compose.yaml. See the repository README for setup.'

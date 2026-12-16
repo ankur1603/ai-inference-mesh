@@ -73,6 +73,8 @@ type joinOptions struct {
 	connected         workerConnection
 	wan, legacyDirect bool
 	stageRuntime      installedRuntime
+	advertiseQUIC     string
+	quicPort          int
 }
 
 func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), error) {
@@ -94,6 +96,11 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (<-chan err
 		bind = net.IPv6zero
 	}
 	config := managedWorkerConfig(o.dir, bind, 0, job.Invite.Body.Seeds, o.wan)
+	if o.advertiseQUIC != "" {
+		config.discovery.ListenQUIC = fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", o.quicPort)
+		config.discovery.AdvertiseQUIC = o.advertiseQUIC
+		config.discovery.DiscoverLAN = false
+	}
 	resources := job.Resources()
 	execution := managedRuntimeConfig(o.dir, resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads, o.stageRuntime)
 	if o.legacyDirect {
