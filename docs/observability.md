@@ -69,7 +69,7 @@ When an active connection closes or a stage reports a downstream transport failu
 From the repository root, start the main Mesh portal.
 
 ```sh
-go run ./cmd/mesh portal
+bash scripts/start-portal.sh
 ```
 
 Open [Clusters](http://127.0.0.1:8086/). The list shows the device cluster and saved local clusters, with their current status and lifecycle controls. To create a local cluster with observability, start Docker Desktop, click **Create cluster**, and choose **Create a local cluster with Grafana** if the device setup form opens. Choose a prepared model and save the cluster, then click **Start**. Workers joining an existing cluster use **Join cluster** on their own device.

@@ -7,7 +7,7 @@ A cluster ID is the SHA-256 fingerprint of the public signing key in its descrip
 Start the Go portal from the repository root.
 
 ```sh
-go run ./cmd/mesh portal
+bash scripts/start-portal.sh
 ```
 
 Open [Mesh home](http://127.0.0.1:8086/) and choose **Create cluster** or **Join a cluster**. Mesh displays the detected peer IP and uses it by default. Open **Advanced** to override it if the other laptops connect through a different network. The owner’s peer listeners default to TCP port 41002 for discovery and port 8094 for HTTPS enrollment. Set `-discovery-port` and `-enroll-port` before creation to use different ports. Use `-peer-port` to give QUIC a fixed UDP port.

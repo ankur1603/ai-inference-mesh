@@ -649,7 +649,7 @@ def main():
                                 args.discovery_seeds)
                 return
             if socket_path is None and port is None:
-                raise ValueError("Start the Mesh portal with go run ./cmd/mesh portal.")
+                raise ValueError("Start the Mesh portal with bash scripts/start-portal.sh.")
             PORTAL_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
             with (PORTAL_ROOT / ".setup.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

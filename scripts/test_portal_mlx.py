@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -127,16 +128,20 @@ def main():
             ], cwd=root if args.mesh else None, stdout=log, stderr=log,
                 env=dict(os.environ, MESH_ARTIFACT_ORIGINS=artifact_origin))
 
-            def stop():
+            def stop(interrupt=False):
                 if process.poll() is None:
-                    process.terminate()
+                    process.send_signal(signal.SIGINT if interrupt else signal.SIGTERM)
                     try:
-                        process.wait(timeout=25)
+                        process.wait(timeout=10 if interrupt else 25)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+                        if interrupt:
+                            raise AssertionError(f"{name} did not shut down after Ctrl+C")
                 if process.returncode != 0:
                     print(log_path.read_text())
+                    if interrupt:
+                        raise AssertionError(f"{name} returned {process.returncode} after Ctrl+C")
 
             portal_processes[name] = stop
             stack.callback(stop)
@@ -261,12 +266,12 @@ def main():
             assert json.loads((state / "cluster.json").read_text())["cluster"]["id"] == cluster
             wait(chat, "The requester did not recover after the cluster restarted")
             print("The owner stopped and restarted the same cluster from its details page.")
-            portal_processes["worker-0"]()
+            portal_processes["worker-0"](interrupt=True)
             def worker_is_unreachable():
                 row = worker_row("worker-0")
                 return all(value in row for value in (b"Unreachable", b"1 GiB", b"At enrollment"))
             wait(worker_is_unreachable, "The owner did not show the stopped worker as unreachable")
-            print("The worker table showed updated offers and the stopped device as unreachable.")
+            print("The worker table showed updated offers and marked a worker unreachable after Ctrl+C.")
         except Exception:
             for log in sorted(root.glob("*.log")):
                 print(f"{log.name}\n{log.read_text()[-4500:]}")

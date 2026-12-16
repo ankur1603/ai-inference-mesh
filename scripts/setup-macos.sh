@@ -109,6 +109,6 @@ fi
 "$python" scripts/install.py "$@"
 
 if [[ "$start" == true ]]; then
-    exec "$go_executable" run ./cmd/mesh portal
+    exec /bin/bash scripts/start-portal.sh
 fi
-echo "Setup complete. Start Mesh from this checkout with: $go_executable run ./cmd/mesh portal"
+echo "Setup complete. Start Mesh from this checkout with: bash scripts/start-portal.sh"

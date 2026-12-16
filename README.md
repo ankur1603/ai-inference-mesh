@@ -86,7 +86,7 @@ See the [static QUIC route guide](docs/static-quic-route.md) for starting three 
 
 ### Create a cluster and edit its model catalog
 
-Run `go run ./cmd/mesh portal` and open [Mesh home](http://127.0.0.1:8086/). Choose **Create cluster** to start a cluster or **Join cluster** on a worker device to import an invite. Saved local clusters and their Grafana links are also accessible from the main portal on macOS. The [signed catalog guide](docs/model-catalog.md) covers model approval, membership, and staged model setup. Joined requesters fetch the catalog through Kademlia, list approved aliases at `/v1/models`, and can check serving coverage at `/catalog/status`.
+On macOS or Linux, run `bash scripts/start-portal.sh`. On Windows, build with `go build -o mesh.exe ./cmd/mesh` and start it with `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) after the portal starts. Press **Ctrl+C** in the terminal running the portal to stop it. Choose **Create cluster** to start a cluster or **Join cluster** on a worker device to import an invite. Saved local clusters and their Grafana links are also accessible from the main portal on macOS. The [signed catalog guide](docs/model-catalog.md) covers model approval, membership, and staged model setup. Joined requesters fetch the catalog through Kademlia, list approved aliases at `/v1/models`, and can check serving coverage at `/catalog/status`.
 
 The portal uses the installed runtime. A compute-enabled peer can [claim, download, and verify its own stage](docs/model-artifacts.md) from the signed catalog. Devices that only need the requester can join without installing an inference runtime.
 

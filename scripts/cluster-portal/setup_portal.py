@@ -575,7 +575,7 @@ def render(setup, page, error="", name="", bundle="", fields=None, notice="", in
         content = '''<section>
   <h2>Import your invite in Mesh home</h2>
   <p>On the device you want to join, start the Mesh portal if it is closed.</p>
-  <pre><code>go run ./cmd/mesh portal</code></pre>
+  <pre><code>bash scripts/start-portal.sh</code></pre>
   <p>Have the invite file and trusted cluster ID from the owner ready.</p>
   <div class="actions"><a href="http://127.0.0.1:8086/enroll" class="button">Open enrollment</a></div>
 </section>'''
