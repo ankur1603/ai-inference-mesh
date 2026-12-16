@@ -28,6 +28,7 @@ import (
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/peerstage"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 const ownerSettingsFile = "portal-owner.json"
@@ -63,6 +64,8 @@ type devicePortal struct {
 	managedUnavailable                  bool
 	joinOnly                            bool
 	serveRelay                          bool
+	nodeLogs                            *telemetry.NodeLogs
+	readPeerLogs                        func(context.Context, string) ([]telemetry.NodeLogEntry, error)
 }
 
 func runDevicePortal(args []string) error {
@@ -119,6 +122,8 @@ func runDevicePortal(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, nodeLogs, stopLogs := telemetry.CaptureNodeLogs(ctx)
+	defer stopLogs()
 	lock, err := portalLock(ctx, *dir, ".device-portal.lock")
 	if err != nil {
 		return fmt.Errorf("lock local Mesh state: %w", err)
@@ -141,7 +146,7 @@ func runDevicePortal(args []string) error {
 	}
 	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
-		joinOnly: containerQUIC != "", serveRelay: *serveRelay}
+		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 	saved, err := os.ReadFile(filepath.Join(d.author(), ownerSettingsFile))
 	if err == nil {
 		if d.joinOnly {
@@ -469,7 +474,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode, seeds: []string{seed},
-			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Owner: catalogui.MemberOwner{
+			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},
 		}, "/cluster")
@@ -483,8 +488,17 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 		d.mu.Lock()
 		d.members, d.starting = members, false
+		d.readPeerLogs = func(ctx context.Context, peerID string) ([]telemetry.NodeLogEntry, error) {
+			return node.ReadNodeLogs(ctx, author, store.Descriptor, peerID)
+		}
 		d.mu.Unlock()
-		return func() { closeIssuer(); detach() }, nil
+		return func() {
+			d.mu.Lock()
+			d.readPeerLogs = nil
+			d.mu.Unlock()
+			closeIssuer()
+			detach()
+		}, nil
 	})
 }
 

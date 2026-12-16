@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"ai-inference-mesh/internal/telemetry"
 )
 
 // Process owns one worker group and can replace it without closing the HTTP API.
@@ -82,7 +84,8 @@ func (p *Process) start(ctx context.Context) error {
 		cmd.Env = append(os.Environ(), p.env...)
 	}
 	configureProcess(cmd)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	output := telemetry.NodeLogOutput(ctx, os.Stderr, "runtime")
+	cmd.Stdout, cmd.Stderr = output, output
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start worker: %w", err)
 	}

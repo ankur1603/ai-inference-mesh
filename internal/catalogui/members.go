@@ -30,6 +30,7 @@ type memberHistory struct {
 type MemberDevices struct {
 	Lookup func(context.Context, []string) map[string]discovery.WorkerSnapshot
 	Owner  MemberOwner
+	Logs   bool
 }
 
 type MemberOwner struct {
@@ -58,6 +59,7 @@ type membersView struct {
 	Pending                                                              []enrollment.Entry
 	Approved                                                             []memberDevice
 	History                                                              []memberHistory
+	Logs                                                                 bool
 }
 
 func (v *membersView) group(entries []enrollment.Entry, now time.Time) {
@@ -84,6 +86,7 @@ func (v *membersView) group(entries []enrollment.Entry, now time.Time) {
 }
 
 func (v *membersView) checkDevices(ctx context.Context, source MemberDevices) {
+	v.Logs = source.Logs
 	if owner := source.Owner; owner.PeerID != "" {
 		row := memberDevice{Owner: true, PeerID: owner.PeerID, Entry: enrollment.Entry{
 			Request: enrollment.Request{Name: owner.Name, Platform: owner.Platform},

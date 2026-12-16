@@ -132,7 +132,7 @@ func (rt *Runtime) enqueue(entry logEntry) {
 // Open constructs a process-local runtime. Traces are exported only when an
 // OTLP endpoint is configured. A bounded batch queue decouples export from inference.
 func Open(ctx context.Context, out io.Writer) (*Runtime, error) {
-	rt := newRuntime(out)
+	rt := newRuntime(NodeLogOutput(ctx, out, "telemetry"))
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") == "" && os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") == "" {
 		return rt, nil
 	}

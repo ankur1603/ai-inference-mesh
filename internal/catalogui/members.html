@@ -116,6 +116,7 @@
     <div class="muted">{{.Request.Platform}}{{with .PeerID}} <code title="{{.}}">{{printf "%.12s" .}}…</code>{{end}}</div>
     {{end}}
     {{if and .Offer .Offer.Runtime}}<div class="muted">{{.Offer.Runtime}}</div>{{end}}
+    {{if $.Logs}}{{if .Owner}}<a href="/debug/logs">Logs</a>{{else if .PeerID}}<a href="/debug/nodes/{{.PeerID}}/logs">Logs</a>{{end}}{{end}}
   </th>
   <td>{{if .Status.IP}}<code>{{.Status.IP}}</code>{{else}}—{{end}}</td>
   <td><span class="pill{{if .Reachable}} online{{end}}">{{if .Reachable}}Reachable{{else if .Checked}}Unreachable{{else}}Not checked{{end}}</span></td>

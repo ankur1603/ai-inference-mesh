@@ -18,6 +18,7 @@ import (
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/peerstage"
 	"ai-inference-mesh/internal/placement"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 type workerNodeConfig struct {
@@ -86,6 +87,9 @@ func (c workerNodeConfig) open(ctx context.Context, disk int64, role string) (co
 		creds.Close()
 		closeObserver()
 		return ctx, workerNode{}, nil, err
+	}
+	if logs := telemetry.LogsFromContext(ctx); logs != nil && c.memberStreams {
+		node.ServeNodeLogs(store.Descriptor, logs)
 	}
 	closeService := func() { closeNode(); creds.Close(); closeObserver() }
 	profile, err := cluster.ReadProfile(c.state)
