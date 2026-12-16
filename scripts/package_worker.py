@@ -80,6 +80,7 @@ def prepare_runtime(package, workspace, args, backend, windows):
     else:
         key, script = "llama_cpp", "llama_stage_worker.py"
         build_root = workspace / "llama-build-inputs"
+        build_root.mkdir()
         library = build_llama(build_root, shutil.which("cmake"), None, portable=True)
         destination = package / "native" / library.name
         destination.parent.mkdir()
