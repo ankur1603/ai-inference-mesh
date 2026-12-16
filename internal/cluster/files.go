@@ -227,6 +227,38 @@ func AddSpeechModel(dir, alias, checkpoint string, capability inference.Capabili
 }
 
 func addModel(dir string, model Model) (Catalog, error) {
+	return updateModels(dir, func(models *[]Model) bool {
+		index := slices.IndexFunc(*models, func(existing Model) bool { return existing.Alias == model.Alias })
+		if index >= 0 {
+			if (*models)[index] == model {
+				return false
+			}
+			(*models)[index] = model
+		} else {
+			*models = append(*models, model)
+		}
+		slices.SortFunc(*models, func(a, b Model) int { return strings.Compare(a.Alias, b.Alias) })
+		return true
+	})
+}
+
+// RemoveModel withdraws the model alias from the signed catalog.
+func RemoveModel(dir, alias string) (Catalog, error) {
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		return Catalog{}, errors.New("model ID is required")
+	}
+	return updateModels(dir, func(models *[]Model) bool {
+		index := slices.IndexFunc(*models, func(existing Model) bool { return existing.Alias == alias })
+		if index < 0 {
+			return false
+		}
+		*models = slices.Delete(*models, index, index+1)
+		return true
+	})
+}
+
+func updateModels(dir string, update func(*[]Model) bool) (Catalog, error) {
 	desc, err := ReadDescriptor(dir)
 	if err != nil {
 		return Catalog{}, err
@@ -244,16 +276,9 @@ func addModel(dir string, model Model) (Catalog, error) {
 	if err != nil {
 		return cat, err
 	}
-	index := slices.IndexFunc(cat.Body.Models, func(existing Model) bool { return existing.Alias == model.Alias })
-	if index >= 0 {
-		if cat.Body.Models[index] == model {
-			return cat, nil
-		}
-		cat.Body.Models[index] = model
-	} else {
-		cat.Body.Models = append(cat.Body.Models, model)
+	if !update(&cat.Body.Models) {
+		return cat, nil
 	}
-	slices.SortFunc(cat.Body.Models, func(a, b Model) int { return strings.Compare(a.Alias, b.Alias) })
 	cat.Body.Revision++
 	err = writeCatalog(dir, desc, cat, private)
 	return cat, err

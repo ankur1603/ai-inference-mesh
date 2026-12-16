@@ -49,7 +49,7 @@ type catalogView struct {
 	Kind, Source, RevisionName, StageCount string
 	Revision                               uint64
 	Models                                 []cluster.Model
-	Saved                                  bool
+	Saved, Removed                         bool
 	Chat                                   chatView
 	Access                                 accessView
 	Navigation                             navigationView
@@ -57,7 +57,7 @@ type catalogView struct {
 
 func (e editor) show(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	e.render(w, r, http.StatusOK, catalogView{Saved: query.Get("saved") == "1", RevisionName: "main", StageCount: ""})
+	e.render(w, r, http.StatusOK, catalogView{Saved: query.Get("saved") == "1", Removed: query.Get("removed") == "1", RevisionName: "main"})
 }
 
 func (e editor) save(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +68,15 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 	}
 	if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(e.token)) != 1 {
 		http.Error(w, "Catalog form expired or invalid. Reload the page and try again.", http.StatusForbidden)
+		return
+	}
+	if r.PostForm.Get("action") == "remove" {
+		if _, err := cluster.RemoveModel(e.dir, r.PostForm.Get("alias")); err != nil {
+			e.render(w, r, http.StatusUnprocessableEntity, catalogView{Error: err.Error(), RevisionName: "main"})
+			return
+		}
+		e.store.Refresh()
+		http.Redirect(w, r, "/catalog?removed=1", http.StatusSeeOther)
 		return
 	}
 	view := catalogView{

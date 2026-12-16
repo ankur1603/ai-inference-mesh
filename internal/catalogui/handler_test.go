@@ -60,6 +60,34 @@ func TestCatalogFormSignsModel(t *testing.T) {
 	if err != nil || cat.Body.Revision != 2 || len(cat.Body.Models) != 1 || cat.Body.Models[0].Alias != "qwen" {
 		t.Fatalf("wrong signed catalog after save: %+v, error %v", cat.Body, err)
 	}
+	if _, err := cluster.AddModel(dir, "keep", manifest); err != nil {
+		t.Fatal(err)
+	}
+	formPage := httptest.NewRecorder()
+	handler.ServeHTTP(formPage, httptest.NewRequest(http.MethodGet, "/catalog", nil))
+	if !strings.Contains(formPage.Body.String(), "Remove qwen") {
+		t.Fatal("catalog entry has no remove control")
+	}
+	remove := func(token string) int {
+		form := url.Values{"alias": {"qwen"}, "action": {"remove"}, "token": {token}}
+		req := httptest.NewRequest(http.MethodPost, "/catalog", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, req)
+		return reply.Code
+	}
+	if code := remove("forged"); code != http.StatusForbidden {
+		t.Fatalf("forged removal returned %d", code)
+	}
+	for range 2 {
+		if code := remove(token[1]); code != http.StatusSeeOther {
+			t.Fatalf("removal returned %d", code)
+		}
+	}
+	cat, err = cluster.ReadCatalog(dir, desc)
+	if err != nil || cat.Body.Revision != 4 || len(cat.Body.Models) != 1 || cat.Body.Models[0].Alias != "keep" {
+		t.Fatalf("wrong signed catalog after removal: %+v, error %v", cat.Body, err)
+	}
 }
 
 func TestCatalogHidesLegacySpeechAndRejectsNewApproval(t *testing.T) {

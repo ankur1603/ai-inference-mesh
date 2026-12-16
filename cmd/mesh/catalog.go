@@ -21,7 +21,7 @@ import (
 )
 
 func runCluster(args []string) error {
-	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|add-hub-model|index-bundle|stage-budgets} [flags]"
+	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|add-hub-model|remove-model|index-bundle|stage-budgets} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -84,6 +84,15 @@ func runCluster(args []string) error {
 				return errors.New("provide -model-id and -repo")
 			}
 			cat, err := cluster.AddHubModel(context.Background(), *dir, *alias, *repo, *revision, *stages)
+			if err == nil {
+				fmt.Printf("catalog revision %d\n", cat.Body.Revision)
+			}
+			return err
+		}
+	case "remove-model":
+		alias := flags.String("model-id", "", "catalog model alias to remove")
+		execute = func() error {
+			cat, err := cluster.RemoveModel(*dir, *alias)
 			if err == nil {
 				fmt.Printf("catalog revision %d\n", cat.Body.Revision)
 			}

@@ -23,15 +23,31 @@
       </details>
     </div></header>
     {{if .Saved}}<p class="notice" role="status">Model approved. Open Cluster status to see when workers are ready.</p>{{end}}
+    {{if .Removed}}<p class="notice" role="status">Model removed from the cluster catalog.</p>{{end}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     <div class="grid">
       <section>
         <h2>Approved models</h2>
         {{if .Models}}
           <div class="table-scroll"><table>
-            <thead><tr><th scope="col">Model ID</th><th scope="col">Serving</th><th scope="col">Bundle SHA-256</th></tr></thead>
+            <thead><tr><th scope="col">Model ID</th><th scope="col">Serving</th><th scope="col">Bundle SHA-256</th><th scope="col">Actions</th></tr></thead>
             <tbody>
               {{range .Models}}
-              <tr><td>{{.Alias}}</td><td>{{if eq .Capability "whole_text"}}Whole text model{{else if .Capability}}{{.Capability}}{{else}}{{.Stages}} stages{{end}}{{if .HubRepo}}<br><span class="hint">{{.HubRepo}} @ {{.HubRevision}}</span>{{else if .ArtifactURL}}<br><span class="hint">Downloadable</span>{{end}}</td><td><code>{{.Bundle}}</code></td></tr>
+              <tr>
+                <td>{{.Alias}}</td><td>{{if eq .Capability "whole_text"}}Whole text model{{else if .Capability}}{{.Capability}}{{else}}{{.Stages}} stages{{end}}{{if .HubRepo}}<br><span class="hint">{{.HubRepo}} @ {{.HubRevision}}</span>{{else if .ArtifactURL}}<br><span class="hint">Downloadable</span>{{end}}</td><td><code>{{.Bundle}}</code></td>
+                <td>
+                  <details>
+                    <summary aria-label="Remove {{.Alias}}">Remove</summary>
+                    <p>Stop serving {{.Alias}} on this cluster?</p>
+                    <form method="post" action="/catalog">
+                      <input type="hidden" name="token" value="{{$.Token}}">
+                      <input type="hidden" name="action" value="remove">
+                      <input type="hidden" name="alias" value="{{.Alias}}">
+                      <button type="submit">Remove model</button>
+                    </form>
+                  </details>
+                </td>
+              </tr>
               {{end}}
             </tbody>
           </table></div>
@@ -39,7 +55,6 @@
       </section>
       <section id="add-model">
         <h2>Add a model to this cluster</h2>
-        {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
         <form class="form-fields" method="post" action="/catalog">
           <input type="hidden" name="token" value="{{.Token}}">
           <input type="hidden" name="type" value="staged">
@@ -56,7 +71,7 @@
             <input id="revision" name="revision" value="{{.RevisionName}}" placeholder="main">
             <label for="stages">Number of stages (optional)</label>
             <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto">
-            <p class="hint">Auto fits a split to the capacity offered by workers.</p>
+            <p class="hint">Auto picks the fewest stages that fit the offered capacity. Enter a number to choose the split explicitly.</p>
           </details>
           <button type="submit">Approve model</button>
         </form>
