@@ -36,14 +36,50 @@ def output(*args):
     return subprocess.check_output([str(arg) for arg in args], cwd=ROOT, text=True).strip()
 
 
-def python_env(destination, requirements, needs_cmake=False):
-    python = destination / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+def python_identity(python):
+    return output(python, "-I", "-c",
+                  "import platform, sys; print(sys.implementation.cache_tag, platform.machine().lower())")
+
+
+def venv_python(destination):
+    executable = Path("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python = destination / executable
+    if not python.is_file():
+        return destination, python
+    identity = python_identity(sys.executable)
+    try:
+        if python_identity(python) == identity:
+            return destination, python
+    except subprocess.CalledProcessError:
+        pass
+    # Keep the existing environment available while installing for the current interpreter.
+    destination = destination.with_name(f"{destination.name}-{'-'.join(identity.split())}")
+    python = destination / executable
+    if python.is_file() and python_identity(python) != identity:
+        raise ValueError(f"The environment at {destination} uses another interpreter. Choose a fresh --destination.")
+    print(f"Using {destination} for the current Python interpreter.", flush=True)
+    return destination, python
+
+
+def python_env(destination, requirements, needs_cmake=False, *, index_url=None):
+    destination, python = venv_python(destination)
     if not python.is_file():
         venv.EnvBuilder(with_pip=True).create(destination)
-    run(python, "-m", "pip", "install", "-r", ROOT / "worker" / requirements)
+    index = ["--index-url", index_url] if index_url else []
+    try:
+        run(python, "-m", "pip", "install", *index, "-r", ROOT / "worker" / requirements)
+    except subprocess.CalledProcessError:
+        if requirements == "requirements.txt":
+            raise ValueError(
+                "MLX dependencies could not be installed for "
+                f"{python_identity(python)} on macOS {platform.mac_ver()[0]}. "
+                "If pip reports no matching distribution, check that your package index carries the pinned "
+                "MLX wheels. Use --index-url https://pypi.org/simple if your network allows PyPI."
+            ) from None
+        raise
     cmake = shutil.which("cmake")
     if needs_cmake and not cmake:
-        run(python, "-m", "pip", "install", "cmake>=3.24,<5")
+        run(python, "-m", "pip", "install", *index, "cmake>=3.24,<5")
         cmake = python.with_name("cmake.exe" if os.name == "nt" else "cmake")
     return python, cmake
 
@@ -86,8 +122,25 @@ def build_llama(root, cmake, package_prefix, *, portable=False):
     return library
 
 
+def select_runtime(selection):
+    system, machine = platform.system(), platform.machine().lower()
+    if system == "Darwin" and machine == "x86_64" and selection != "llama.cpp":
+        result = subprocess.run(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], capture_output=True, text=True)
+        if result.stdout.strip() == "1":
+            raise ValueError("Python is running under Rosetta on an Apple Silicon Mac. "
+                             "Run the installer with native arm64 Python 3.11 or 3.12.")
+    selected = choose_runtime(selection, system, machine)
+    if "mlx" in selected:
+        mac_version = platform.mac_ver()[0]
+        if mac_version and int(mac_version.split(".")[0]) < 14:
+            raise ValueError(f"The pinned MLX wheel requires macOS 14 or newer. Detected macOS {mac_version}.")
+        if sys.version_info < (3, 11):
+            raise ValueError("Use native arm64 Python 3.11 or 3.12 to install the MLX worker.")
+    return selected
+
+
 def install(args):
-    selected = choose_runtime(args.runtime, platform.system(), platform.machine())
+    selected = select_runtime(args.runtime)
     if args.plan:
         print(json.dumps({"default": selected[0], "install": selected}))
         return
@@ -95,11 +148,11 @@ def install(args):
     root.mkdir(parents=True, exist_ok=True)
     record = {"default": selected[0]}
     if "mlx" in selected:
-        python, _ = python_env(root / "mlx", "requirements.txt")
+        python, _ = python_env(root / "mlx", "requirements.txt", index_url=args.index_url)
         run(python, "-c", "import mlx.core, mlx_lm")
         record["mlx"] = {"backend": "mlx", "python": str(python), "script": str(ROOT / "worker/mlx_worker.py")}
     if "llama.cpp" in selected:
-        python, cmake = python_env(root / "llama", "requirements-llama-stage.txt", needs_cmake=True)
+        python, cmake = python_env(root / "llama", "requirements-llama-stage.txt", needs_cmake=True, index_url=args.index_url)
         library = build_llama(root, cmake, args.llama_prefix)
         run(python, "-c", "import ctypes, gguf, numpy, sys; ctypes.CDLL(sys.argv[1]).mesh_stage_load", library)
         record["llama_cpp"] = {"backend": "llama.cpp", "python": str(python), "library": str(library),
@@ -116,6 +169,7 @@ def main():
     parser.add_argument("--runtime", choices=("auto", "mlx", "llama.cpp", "both"), default="auto")
     parser.add_argument("--destination", type=Path, default=ROOT / ".mesh-runtime")
     parser.add_argument("--llama-prefix", type=Path, help="use an existing compatible llama.cpp and ggml CMake installation")
+    parser.add_argument("--index-url", help="override pip's configured package index")
     parser.add_argument("--plan", action="store_true", help="show runtime selection without installing")
     try:
         install(parser.parse_args())

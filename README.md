@@ -20,6 +20,8 @@ On Windows, run `py -3.12 scripts/install.py` from a Visual Studio developer she
 
 The installer selects MLX on Apple Silicon and llama.cpp on Windows or Linux. On Apple Silicon, use `--runtime both` to test a mixed route. Preview the selection with `--plan`. Mesh reads `.mesh-runtime/runtime.json` from the repository when launching a worker. For a custom installation directory, set `MESH_RUNTIME_CONFIG` to that directory's receipt.
 
+For MLX, use native arm64 Python on macOS 14 or later. If pip reports that the pinned MLX version is unavailable, check the interpreter with `python3 -c 'import platform, sys; print(platform.machine(), sys.version.split()[0])'`. If your Python is native and the configured package mirror is missing the wheel, pass `--index-url https://pypi.org/simple` where direct PyPI access is permitted.
+
 MLX serves Qwen3 and full-attention Llama stages. The llama.cpp adapter serves Qwen3 middle stages. A mixed route still needs MLX ingress and egress workers.
 
 The [vLLM stage experiment](docs/vllm-stage-experiment.md) uses one Linux CUDA middle worker in a static Qwen3 route alongside MLX. It includes an end-to-end benchmark for comparing the two routes.
