@@ -51,10 +51,11 @@ func (a assignment) stage() discovery.Stage {
 }
 
 type provisionedStage struct {
-	root  string
-	stage discovery.Stage
-	claim *discovery.StageClaim
-	model cluster.Model
+	root                string
+	stage               discovery.Stage
+	claim               *discovery.StageClaim
+	model               cluster.Model
+	selectedWeightBytes int64
 }
 
 func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
@@ -117,7 +118,11 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 						p.cacheHealth(nil)
 					}
 					telemetry.Placement(ctx, telemetry.PlacementLoading)
-					return provisionedStage{root: root, stage: choice.stage(), claim: claim, model: choice.model}, nil
+					prepared := provisionedStage{root: root, stage: choice.stage(), claim: claim, model: choice.model}
+					if choice.hub != nil {
+						prepared.selectedWeightBytes = weights
+					}
+					return prepared, nil
 				}
 				err = errors.New("catalog changed while preparing stage")
 			}

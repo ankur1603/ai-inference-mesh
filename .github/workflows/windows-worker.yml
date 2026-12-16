@@ -31,6 +31,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v7
+      - name: Verify staged worker admission on Windows
+        run: go test ./cmd/mesh -run TestStageWeightBytesWithWholeShardFallback
       - name: Build the portable worker ZIP
         run: python scripts/package_worker.py --version $env:MESH_VERSION --output-dir $env:RUNNER_TEMP\mesh-release
       - name: Smoke-test the extracted Windows package

@@ -68,8 +68,9 @@ type stagePublication struct {
 	drain func() <-chan struct{}
 }
 
-func (w stageWorker) serve(ctx context.Context, root, model string, rank int, retire <-chan struct{}) error {
-	lease, slots, err := stageAdmission(ctx, root, rank, w.backend)
+func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retire <-chan struct{}) error {
+	root, model, rank := prepared.root, prepared.stage.Model, prepared.stage.Rank
+	lease, slots, err := stageAdmission(ctx, prepared, w.backend)
 	if err != nil {
 		return err
 	}
@@ -170,7 +171,7 @@ func (w stageWorker) serveAssignment(ctx context.Context, p provisioner, prepare
 	defer stop()
 	result := make(chan error, 1)
 	retire := make(chan struct{})
-	go func() { result <- w.serve(session, prepared.root, prepared.stage.Model, prepared.stage.Rank, retire) }()
+	go func() { result <- w.serve(session, prepared, retire) }()
 	for {
 		changed := p.store.Changed()
 		catalog, _ := p.store.Current()

@@ -13,7 +13,7 @@ import (
 )
 
 // stageAdmission sizes the installed artifact and any host-side weight expansion.
-func stageAdmission(ctx context.Context, root string, rank int, backend string) (*os.File, int, error) {
+func stageAdmission(ctx context.Context, prepared provisionedStage, backend string) (*os.File, int, error) {
 	maximum := 2
 	if raw := os.Getenv("MESH_MAX_STAGE_SESSIONS"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -25,7 +25,7 @@ func stageAdmission(ctx context.Context, root string, rank int, backend string) 
 	if backend == "vllm" {
 		maximum = 1
 	}
-	dir := filepath.Join(root, fmt.Sprintf("stage-%03d", rank))
+	dir := filepath.Join(prepared.root, fmt.Sprintf("stage-%03d", prepared.stage.Rank))
 	config, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return nil, 0, err
@@ -48,23 +48,9 @@ func stageAdmission(ctx context.Context, root string, rank int, backend string) 
 	if partition.Start < 0 || partition.End <= partition.Start || partition.End > 4096 {
 		return nil, 0, fmt.Errorf("invalid layer range for admission")
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "model*.safetensors"))
+	weights, err := stageWeightBytes(dir, backend, prepared.selectedWeightBytes)
 	if err != nil {
 		return nil, 0, err
-	}
-	var weights int64
-	for _, path := range files {
-		info, err := os.Stat(path)
-		if err != nil {
-			return nil, 0, err
-		}
-		if info.Size() <= 0 || info.Size() > 1<<40 || weights > (1<<40)-info.Size() {
-			return nil, 0, fmt.Errorf("invalid stage weight file size")
-		}
-		weights += info.Size()
-	}
-	if weights == 0 {
-		return nil, 0, fmt.Errorf("stage has no weights")
 	}
 	runtimeWeights, conversion := weights, int64(0)
 	if backend == "llama.cpp" || backend == "vllm" {
@@ -90,4 +76,34 @@ func stageAdmission(ctx context.Context, root string, rank int, backend string) 
 			return lease, slots, err
 		}
 	}
+}
+
+func stageWeightBytes(dir, backend string, selected int64) (int64, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "model*.safetensors"))
+	if err != nil {
+		return 0, err
+	}
+	var weights int64
+	for _, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		if info.Size() <= 0 || info.Size() > 1<<40 || weights > (1<<40)-info.Size() {
+			return 0, errors.New("invalid stage weight file size")
+		}
+		weights += info.Size()
+	}
+	if weights == 0 {
+		return 0, errors.New("stage has no weights")
+	}
+	// llama.cpp converts the stage's indexed tensors even when a range download
+	// falls back to storing the whole original shard.
+	if backend == "llama.cpp" && selected > 0 {
+		if selected > weights {
+			return 0, errors.New("verified stage tensor sizes exceed the installed weight files")
+		}
+		return selected, nil
+	}
+	return weights, nil
 }

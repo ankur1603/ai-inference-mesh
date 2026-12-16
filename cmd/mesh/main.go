@@ -338,7 +338,9 @@ func run() error {
 		if *stageIndex < 0 || *stageRoot == "" {
 			return errors.New("-peer-listen requires -stage-root and a non-negative -stage-index")
 		}
-		err := worker.serve(ctx, *stageRoot, *modelID, *stageIndex, nil)
+		err := worker.serve(ctx, provisionedStage{
+			root: *stageRoot, stage: discovery.Stage{Model: *modelID, Rank: *stageIndex},
+		}, nil)
 		if ctx.Err() != nil {
 			return nil
 		}
