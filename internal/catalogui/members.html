@@ -22,13 +22,19 @@
   <section class="members-invite" aria-labelledby="invite-heading">
     <div>
       <h2 id="invite-heading">Invite a device</h2>
-      <p>Send the invite file and share the trusted cluster ID separately.</p>
+      <p>Share the invite file and send the join link to the worker through a trusted channel.</p>
       <p class="hint">{{if eq .Mode "private"}}You’ll approve each join request below.{{else}}Devices with a valid invite are approved automatically.{{end}}</p>
       <a class="button" href="/members/invite">Download invite</a>
     </div>
     <div class="cluster-id-block">
-      <h3>Trusted cluster ID</h3>
-      <code>{{.ClusterID}}</code>
+      {{if .JoinURL}}
+      <label for="worker-join-link">Worker join link</label>
+      <input id="worker-join-link" value="{{.JoinURL}}" readonly>
+      {{end}}
+      <details>
+        <summary>Trusted cluster ID</summary>
+        <code>{{.ClusterID}}</code>
+      </details>
     </div>
   </section>
 

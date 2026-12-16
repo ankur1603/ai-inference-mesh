@@ -28,7 +28,7 @@ mesh cluster enrollment-portal -dir "$MESH_AUTHOR" \
   -peer-ca "$MESH_TLS/ca.pem" -peer-ca-key "$MESH_TLS/ca.key"
 ```
 
-Open [Enrollment admin](http://127.0.0.1:8092/members), download the invite, and share it with the joining laptop. Share the trusted cluster ID through a separate trusted channel. With `-mode private`, approve the request on that page. With `-mode public`, the enrollment endpoint automatically issues a certificate to a laptop presenting a valid invite. Public enrollment requires a reachable endpoint and distribution of the public invite.
+Open [Enrollment admin](http://127.0.0.1:8092/members), download the invite, and share it with the joining laptop. Send the worker join link through a trusted channel so the worker can select the invite without entering the ID. The trusted cluster ID is also available for manual entry. With `-mode private`, approve the request on that page. With `-mode public`, the enrollment endpoint automatically issues a certificate to a laptop presenting a valid invite. Public enrollment requires a reachable endpoint and distribution of the public invite.
 
 Run the join portal on the joining laptop.
 

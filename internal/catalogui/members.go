@@ -21,9 +21,9 @@ type memberHistory struct {
 }
 
 type membersView struct {
-	Cluster, ClusterID, ClusterPage, Mode, Token, Error, Notice string
-	Pending, Approved                                           []enrollment.Entry
-	History                                                     []memberHistory
+	Cluster, ClusterID, ClusterPage, JoinURL, Mode, Token, Error, Notice string
+	Pending, Approved                                                    []enrollment.Entry
+	History                                                              []memberHistory
 }
 
 func (v *membersView) group(entries []enrollment.Entry, now time.Time) {

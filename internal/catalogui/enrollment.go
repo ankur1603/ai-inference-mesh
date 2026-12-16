@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
@@ -144,7 +146,8 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 	token := rand.Text()
 	page := func(w http.ResponseWriter, code int, message, notice string) {
 		view := membersView{Cluster: desc.Body.Name, ClusterID: desc.Body.ID, Mode: mode, ClusterPage: clusterPage,
-			Token: token, Error: message, Notice: notice}
+			Token: token, Error: message, Notice: notice,
+			JoinURL: "http://127.0.0.1:8086/enroll?" + url.Values{"cluster_id": {desc.Body.ID}}.Encode()}
 		view.group(issuer.Entries(), time.Now())
 		renderEnrollmentPage(w, code, membersPage, view)
 	}
@@ -223,7 +226,7 @@ func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnr
 		}
 	}()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, _ *http.Request) { join.page(w, http.StatusOK, "") })
+	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, r *http.Request) { join.page(w, r, http.StatusOK, "") })
 	mux.HandleFunc("POST /enroll", join.submit)
 	return mux, func() { cancel(); <-done }, nil
 }
@@ -296,11 +299,20 @@ func (j *joining) step(ctx context.Context) {
 	}
 }
 
-func (j *joining) page(w http.ResponseWriter, code int, message string) {
+func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	id := j.clusterID
+	if id == "" {
+		candidate := strings.ToLower(strings.TrimSpace(r.FormValue("cluster_id")))
+		if len(candidate) == 64 {
+			if _, err := hex.DecodeString(candidate); err == nil {
+				id = candidate
+			}
+		}
+	}
 	view := enrollmentView{CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
-		CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory}
+		ClusterID: id, CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory}
 	if message == "" {
 		view.Error = j.err
 	}
@@ -348,13 +360,13 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	file, _, err := r.FormFile("invite")
 	if err != nil {
-		j.page(w, http.StatusBadRequest, "Choose the .mesh-invite file.")
+		j.page(w, r, http.StatusBadRequest, "Choose the .mesh-invite file.")
 		return
 	}
 	defer file.Close()
 	raw, err := io.ReadAll(io.LimitReader(file, cluster.MaxInviteBytes+1))
 	if err != nil {
-		j.page(w, http.StatusBadRequest, "Could not read the invitation.")
+		j.page(w, r, http.StatusBadRequest, "Could not read the invitation.")
 		return
 	}
 	if r.PostForm.Get("action") == "refresh" {
@@ -363,30 +375,30 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	disk, err := strconv.ParseInt(r.PostForm.Get("disk"), 10, 64)
 	if err != nil {
-		j.page(w, http.StatusBadRequest, "Enter a disk budget in MiB.")
+		j.page(w, r, http.StatusBadRequest, "Enter a disk budget in MiB.")
 		return
 	}
 	weights, err := j.memory.weightsMiB(r.PostForm.Get("memory_preset"), r.PostForm.Get("weights"))
 	if err != nil {
-		j.page(w, http.StatusBadRequest, err.Error())
+		j.page(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	cpuThreads, err := cpuOptions(runtime.NumCPU()).threads(r.PostForm.Get("cpu_preset"), r.PostForm.Get("cpu_threads"))
 	if err != nil {
-		j.page(w, http.StatusBadRequest, err.Error())
+		j.page(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 	j.mu.Lock()
 	if j.job != nil && (j.job.Status.State == enrollment.Approved ||
 		(j.job.Status.State != enrollment.Rejected && time.Now().Before(j.job.Invite.Body.Expires))) {
 		j.mu.Unlock()
-		j.page(w, http.StatusConflict, "This node already has an enrollment request.")
+		j.page(w, r, http.StatusConflict, "This node already has an enrollment request.")
 		return
 	}
 	id := strings.TrimSpace(r.PostForm.Get("cluster_id"))
 	if j.clusterID != "" && id != j.clusterID {
 		j.mu.Unlock()
-		j.page(w, http.StatusConflict, "This daemon is already configured for another cluster.")
+		j.page(w, r, http.StatusConflict, "This daemon is already configured for another cluster.")
 		return
 	}
 	job, err := enrollment.NewJob(j.dir, raw, id, enrollment.Request{
@@ -396,7 +408,7 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	j.mu.Unlock()
 	if err != nil {
-		j.page(w, http.StatusUnprocessableEntity, err.Error())
+		j.page(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 	http.Redirect(w, r, "/enroll", http.StatusSeeOther)
@@ -416,7 +428,7 @@ func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 	}
 	j.mu.Unlock()
 	if err != nil {
-		j.page(w, http.StatusUnprocessableEntity, err.Error())
+		j.page(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
 	http.Redirect(w, r, "/enroll", http.StatusSeeOther)

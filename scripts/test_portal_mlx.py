@@ -55,10 +55,14 @@ def form(url, fields):
 
 def enroll(url, invite, name="", cluster="", refresh=False):
     boundary = "mesh-portal-mlx-test"
-    fields = {"token": token(fetch(url)), "action": "refresh"} if refresh else {
-        "token": token(fetch(url)), "cluster_id": cluster, "name": name,
-        "disk": "2048", "memory_preset": "custom", "weights": "1024", "cpu_preset": "light",
-    }
+    page = fetch(url if refresh else url + "?" + urlencode({"cluster_id": cluster}))
+    if refresh:
+        fields = {"token": token(page), "action": "refresh"}
+    else:
+        pinned_id = re.search(rb'type="hidden" name="cluster_id" value="([^"]+)"', page)[1].decode()
+        assert pinned_id == cluster
+        fields = {"token": token(page), "cluster_id": pinned_id, "name": name,
+                  "disk": "2048", "memory_preset": "custom", "weights": "1024", "cpu_preset": "light"}
     parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
              for name, value in fields.items()]
     parts.extend([

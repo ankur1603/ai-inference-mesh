@@ -1,6 +1,12 @@
 package catalogui
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
 
 func TestModelMemoryOptions(t *testing.T) {
 	for _, test := range []struct {
@@ -52,6 +58,48 @@ func TestCPUThreadOptions(t *testing.T) {
 			got, err := cpuOptions(test.available).threads(test.preset, test.custom)
 			if (err != nil) != test.wantError || got != test.want {
 				t.Fatalf("threads = %d, err = %v; want %d, error = %t", got, err, test.want, test.wantError)
+			}
+		})
+	}
+}
+
+func TestEnrollmentJoinLinkFillsTrustedClusterID(t *testing.T) {
+	id := strings.Repeat("a1", 32)
+	for _, test := range []struct {
+		name, query, configured, want string
+	}{
+		{name: "join link", query: id, want: id},
+		{name: "manual entry"},
+		{name: "invalid link", query: "<bad>"},
+		{name: "configured cluster", query: strings.Repeat("b1", 32), configured: id, want: id},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, stop, err := EnrollmentJoin(context.Background(), t.TempDir(), test.configured, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(stop)
+			request := httptest.NewRequest(http.MethodGet, "/enroll", nil)
+			query := request.URL.Query()
+			query.Set("cluster_id", test.query)
+			request.URL.RawQuery = query.Encode()
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			body := response.Body.String()
+			if response.Code != http.StatusOK {
+				t.Fatalf("join link returned %d", response.Code)
+			}
+			if test.want == "" {
+				if !strings.Contains(body, `id="cluster-id" name="cluster_id"`) {
+					t.Fatal("manual trusted cluster ID entry is missing")
+				}
+			} else {
+				if !strings.Contains(body, `type="hidden" name="cluster_id" value="`+test.want+`"`) {
+					t.Fatal("the join form did not carry the trusted cluster ID")
+				}
+				if strings.Contains(body, `id="cluster-id" name="cluster_id"`) {
+					t.Fatal("the join link still requires entering the ID")
+				}
 			}
 		})
 	}
