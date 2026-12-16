@@ -23,12 +23,12 @@ TARGETS = {
 WORKER_DIR = ROOT / "worker"
 
 
-def output(*args):
-    return subprocess.check_output([str(arg) for arg in args], cwd=ROOT, text=True).strip()
+def output(*args, env=None):
+    return subprocess.check_output([str(arg) for arg in args], cwd=ROOT, env=env, text=True).strip()
 
 
-def run(*args):
-    subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True)
+def run(*args, env=None):
+    subprocess.run([str(arg) for arg in args], cwd=ROOT, env=env, check=True)
 
 
 def python_executable(root, windows):
@@ -40,11 +40,13 @@ def stage_python(root, workspace, args, windows):
         source = args.python_root.resolve(strict=True)
     else:
         installed = workspace / "managed-python"
-        run("uv", "python", "install", "--install-dir", installed, "--no-bin", "--no-registry", args.python)
-        versions = [path for path in installed.glob("cpython-*") if path.is_dir() and not path.is_symlink()]
-        if len(versions) != 1:
-            raise ValueError("Expected one portable CPython installation.")
-        source = versions[0]
+        uv_env = dict(os.environ, UV_PYTHON_INSTALL_DIR=str(installed))
+        run("uv", "python", "install", "--no-bin", "--no-registry", args.python, env=uv_env)
+        interpreter = Path(output("uv", "python", "find", "--managed-python", "--no-project", args.python, env=uv_env))
+        interpreter = (ROOT / interpreter).resolve(strict=True)
+        source = interpreter.parent if windows else interpreter.parent.parent
+        if not source.is_relative_to(installed.resolve()):
+            raise ValueError(f"Portable Python was found outside the package build directory: {source}")
     # Materialize internal links so Windows Expand-Archive and ZIP tools do not need symlink support.
     for item in source.rglob("*"):
         if item.is_symlink() and not item.resolve().is_relative_to(source):
