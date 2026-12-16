@@ -130,6 +130,8 @@ Peers outside the LAN can use reachable bootstrap peers and relays. Model downlo
 
 If two enrolled devices can reach the cluster owner but cannot connect to each other, start the owner portal with `mesh portal -serve-relay`. Restart both joined portals with `mesh portal -wan` to reserve a path through the bootstrap peer in their saved invite. The relay accepts enrolled peers for that cluster and does not require a new invite when the bootstrap address is unchanged.
 
+When an inference stream uses a relay, Mesh can retry the peer's advertised direct addresses in the background. Existing streams finish on their current connection. New streams prefer a direct connection once it is available. The node logs report the direct dial result and whether each inference stream used a direct path or a relay.
+
 Open **Logs** for a device in the owner's **Members & Invites** page. `GET /debug/logs` returns the local portal's recent JSON log entries. `GET /debug/nodes/<peer-id>/logs` on the owner portal requests another enrolled node's entries. Both endpoints use the portal's local access controls, and the peer verifies a proof signed by the cluster owner. The buffer holds the last 100 lines in memory and starts fresh when the portal restarts. Update both portals to use remote node logs.
 
 See the [build breakdown](docs/build-breakdown.md) for component contracts, reuse points, and milestone acceptance checks.

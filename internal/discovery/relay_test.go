@@ -100,4 +100,33 @@ func TestRelayCarriesTrafficOnlyForClusterMembers(t *testing.T) {
 	if err != nil || string(msg) != "relayed" || !stream.Conn().Stat().Limited {
 		t.Fatalf("relay response: %q, limited=%t, err=%v", msg, stream.Conn().Stat().Limited, err)
 	}
+
+	// A fresh direct address can arrive after the first request used the relay.
+	source.Peerstore().AddAddrs(destination.ID(), destination.Addrs(), time.Minute)
+	streams := Streams{node: &Node{host: source, ctx: ctx}, protocol: "/mesh-tests/relay"}
+	fallback, err := streams.OpenStream(ctx, destination.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fallback.Close()
+	if !fallback.Conn().Stat().Limited {
+		t.Fatal("the request did not preserve the existing relay stream")
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for source.Network().Connectedness(destination.ID()) != network.Connected {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("no direct connection established", ctx.Err())
+		}
+	}
+	direct, err := streams.OpenStream(ctx, destination.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	if direct.Conn().Stat().Limited {
+		t.Fatal("the next request still used the relay after a direct connection was available")
+	}
 }

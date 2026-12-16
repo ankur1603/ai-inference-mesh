@@ -70,6 +70,7 @@ type Node struct {
 	capacity    sync.Map
 	workerOffer atomic.Pointer[placement.WorkerOffer]
 	lookups     providerLookups
+	directDials directDialLimiter
 }
 
 type provider struct {
@@ -242,7 +243,11 @@ func (n *Node) WholeStreams() Streams { return Streams{n, n.whole} }
 func (n *Node) StageStreams() Streams { return Streams{n, n.stageData} }
 
 func (s Streams) OpenStream(ctx context.Context, id peer.ID) (network.Stream, error) {
-	return s.node.host.NewStream(network.WithAllowLimitedConn(ctx, "mesh inference"), id, s.protocol)
+	stream, err := s.node.host.NewStream(network.WithAllowLimitedConn(ctx, "mesh inference"), id, s.protocol)
+	if err == nil && stream.Conn().Stat().Limited {
+		s.node.tryDirect(id)
+	}
+	return stream, err
 }
 
 func (s Streams) ServeStreams(handle network.StreamHandler) func() {
