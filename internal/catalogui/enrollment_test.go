@@ -104,3 +104,28 @@ func TestEnrollmentJoinLinkFillsTrustedClusterID(t *testing.T) {
 		})
 	}
 }
+
+func TestEnrollmentShowsBudgetsAndRequiresComputeChoice(t *testing.T) {
+	handler, stop, err := EnrollmentJoin(context.Background(), t.TempDir(), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/enroll", nil))
+	body := response.Body.String()
+	for _, want := range []string{
+		`<h2 id="resource-heading">Share compute and disk</h2>`,
+		`name="memory_preset" value="storage" required`,
+		`name="disk"`,
+		`name="cpu_preset"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("join form is missing %q", want)
+		}
+	}
+	if strings.Contains(body, `<summary>Share compute and disk</summary>`) ||
+		strings.Contains(body, `name="memory_preset" value="storage" checked`) {
+		t.Fatal("the form hides the budgets or preselects requester-only mode")
+	}
+}
