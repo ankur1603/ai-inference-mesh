@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: Mesh dashboard
+    type: file
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/mesh-dashboards

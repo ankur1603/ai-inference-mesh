@@ -1,0 +1,423 @@
+package catalogui
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/hostinfo"
+)
+
+//go:embed enrollment.html
+var enrollmentHTML string
+
+var enrollmentPage = template.Must(ParseDevicePage(template.New("enrollment").Funcs(template.FuncMap{"memorySize": memorySize}), enrollmentHTML))
+
+func memorySize(mib int64) string {
+	if mib < 1024 {
+		return fmt.Sprintf("%d MiB", mib)
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(mib)/1024), ".0") + " GiB"
+}
+
+type enrollmentView struct {
+	Waiting, CanJoin, CanRefresh              bool
+	Mode, Token, Error, Name, Cluster, Status string
+	ClusterID                                 string
+	CPU                                       cpuThreadOptions
+	Memory                                    memoryOptions
+}
+
+type cpuThreadOptions struct {
+	Available, Light, More int
+}
+
+type memoryOptions struct {
+	Total, Light, More, Max int64
+}
+
+func modelMemoryOptions(totalBytes uint64) memoryOptions {
+	total := int64(totalBytes >> 20)
+	limit := int64(enrollment.MaxModelWeightsMiB)
+	options := memoryOptions{Total: total, Light: min(total/4, limit), More: min(total/2, limit), Max: limit}
+	if total > 0 {
+		options.Max = min(total, limit)
+	}
+	return options
+}
+
+func (m memoryOptions) weightsMiB(preset, custom string) (int64, error) {
+	switch preset {
+	case "storage":
+		return 0, nil
+	case "light":
+		if m.Light > 0 {
+			return m.Light, nil
+		}
+	case "more":
+		if m.More > 0 {
+			return m.More, nil
+		}
+	case "custom", "":
+		if preset == "" && custom == "" {
+			return 0, nil
+		}
+		limit := m.Max
+		minimum := int64(1)
+		if preset == "" {
+			// Keep accepting the original form, which posted a model-weight limit directly.
+			limit, minimum = enrollment.MaxModelWeightsMiB, 0
+		}
+		weights, err := strconv.ParseInt(strings.TrimSpace(custom), 10, 64)
+		if err != nil || weights < minimum || weights > limit {
+			return 0, fmt.Errorf("Enter a model-weight budget from %d to %d MiB.", minimum, limit)
+		}
+		return weights, nil
+	default:
+		return 0, errors.New("Choose a model memory option.")
+	}
+	return 0, errors.New("Memory detection is unavailable. Choose a custom budget or storage only.")
+}
+
+func cpuOptions(available int) cpuThreadOptions {
+	return cpuThreadOptions{Available: available, Light: max(1, available/4), More: max(1, available/2)}
+}
+
+func (c cpuThreadOptions) threads(preset, custom string) (int, error) {
+	switch preset {
+	case "light":
+		return c.Light, nil
+	case "more":
+		return c.More, nil
+	case "":
+		if custom == "" {
+			return c.Light, nil
+		}
+		if custom == "0" {
+			return 0, nil // Older join forms used zero for automatic selection.
+		}
+	case "custom":
+	default:
+		return 0, errors.New("Choose a CPU sharing option.")
+	}
+	threads, err := strconv.Atoi(custom)
+	if err != nil || threads < 1 || threads > c.Available {
+		return 0, fmt.Errorf("Enter a CPU thread count from 1 to %d.", c.Available)
+	}
+	return threads, nil
+}
+
+func renderEnrollment(w http.ResponseWriter, code int, view enrollmentView) {
+	renderEnrollmentPage(w, code, enrollmentPage, view)
+}
+
+func renderEnrollmentPage(w http.ResponseWriter, code int, page *template.Template, view any) {
+	var body bytes.Buffer
+	if err := page.Execute(&body, view); err != nil {
+		http.Error(w, "Could not render enrollment", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.WriteHeader(code)
+	_, _ = w.Write(body.Bytes())
+}
+
+func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, clusterPage string) http.Handler {
+	mux := http.NewServeMux()
+	token := rand.Text()
+	page := func(w http.ResponseWriter, code int, message, notice string) {
+		view := membersView{Cluster: desc.Body.Name, ClusterID: desc.Body.ID, Mode: mode, ClusterPage: clusterPage,
+			Token: token, Error: message, Notice: notice}
+		view.group(issuer.Entries(), time.Now())
+		renderEnrollmentPage(w, code, membersPage, view)
+	}
+	mux.HandleFunc("GET /members", func(w http.ResponseWriter, r *http.Request) {
+		var notice string
+		switch r.URL.Query().Get("decision") {
+		case "approve":
+			notice = "Device approved. It can now finish joining."
+		case "reject":
+			notice = "Join request declined."
+		}
+		page(w, http.StatusOK, "", notice)
+	})
+	mux.HandleFunc("GET /members/invite", func(w http.ResponseWriter, _ *http.Request) {
+		raw, err := issuer.DownloadInvite()
+		if err != nil {
+			page(w, http.StatusServiceUnavailable, "Could not issue a current invitation.", "")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Disposition", `attachment; filename="cluster.mesh-invite"`)
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(raw)
+	})
+	mux.HandleFunc("POST /members", func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(token)) != 1 {
+			http.Error(w, "Invalid approval form", http.StatusForbidden)
+			return
+		}
+		choice := r.PostForm.Get("decision")
+		if choice != "approve" && choice != "reject" {
+			http.Error(w, "Invalid decision", http.StatusBadRequest)
+			return
+		}
+		if err := issuer.Decide(r.PostForm.Get("id"), choice == "approve"); err != nil {
+			page(w, http.StatusConflict, err.Error(), "")
+			return
+		}
+		http.Redirect(w, r, "/members?decision="+choice+"#join-requests", http.StatusSeeOther)
+	})
+	return mux
+}
+
+type LaunchEnrolledWorker func(context.Context, enrollment.Job) (<-chan error, error)
+
+type joining struct {
+	dir, clusterID, token, err string
+	mu                         sync.Mutex
+	job                        *enrollment.Job
+	launch                     LaunchEnrolledWorker
+	worker                     <-chan error
+	stopWorker                 context.CancelFunc
+	restart                    bool
+	started                    bool
+	memory                     memoryOptions
+}
+
+func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnrolledWorker) (http.Handler, func(), error) {
+	job, err := enrollment.ReadJob(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	if job != nil && clusterID != "" && job.ClusterID != clusterID {
+		return nil, nil, errors.New("the join state belongs to another cluster")
+	}
+	join := &joining{dir: dir, clusterID: clusterID, token: rand.Text(), job: job, launch: launch,
+		memory: modelMemoryOptions(hostinfo.PhysicalMemory())}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		join.poll(ctx)
+		if join.worker != nil {
+			<-join.worker
+		}
+	}()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, _ *http.Request) { join.page(w, http.StatusOK, "") })
+	mux.HandleFunc("POST /enroll", join.submit)
+	return mux, func() { cancel(); <-done }, nil
+}
+
+func (j *joining) poll(ctx context.Context) {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		j.step(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (j *joining) step(ctx context.Context) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.job == nil {
+		return
+	}
+	if j.restart {
+		select {
+		case <-j.worker:
+			j.worker = nil
+		default:
+			if j.worker != nil {
+				return
+			}
+		}
+		j.started, j.restart = false, false
+	}
+	if j.job.Status.State != enrollment.Approved {
+		j.err = ""
+		if err := j.job.Advance(ctx, j.dir); err != nil {
+			j.err = err.Error()
+		}
+		return
+	}
+	if !j.started {
+		j.started = true
+		if err := j.job.Install(j.dir); err != nil {
+			j.err = err.Error()
+			return
+		}
+		j.err = ""
+		if j.launch == nil {
+			return
+		}
+		workerCtx, stop := context.WithCancel(ctx)
+		worker, err := j.launch(workerCtx, *j.job)
+		if err != nil {
+			stop()
+			j.err = "Worker could not start: " + err.Error()
+			return
+		}
+		j.worker, j.stopWorker = worker, stop
+	}
+	select {
+	case err := <-j.worker:
+		j.stopWorker()
+		j.worker = nil
+		j.err = "Worker stopped. Restart the join portal to reconnect."
+		if err != nil {
+			j.err += " " + err.Error()
+		}
+	default:
+	}
+}
+
+func (j *joining) page(w http.ResponseWriter, code int, message string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	view := enrollmentView{CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
+		CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory}
+	if message == "" {
+		view.Error = j.err
+	}
+	if job := j.job; job != nil {
+		view.Cluster, view.Name, view.Mode = job.Name, job.Request.Name, job.Invite.Body.Mode
+		expired := time.Now().After(job.Invite.Body.Expires) && job.Status.State != enrollment.Approved
+		view.CanJoin = job.Status.State == enrollment.Rejected || expired
+		switch job.Status.State {
+		case enrollment.Rejected:
+			view.Status = "Join request declined"
+		case enrollment.Approved:
+			view.CanRefresh = true
+			view.Status = "Approved · Installing credentials"
+			view.Waiting = !j.started || j.worker != nil
+			if j.restart {
+				view.Status, view.Waiting = "Updating cluster connection", true
+			} else if j.started && j.err == "" {
+				view.Status = "Joined"
+				if j.worker != nil {
+					view.Status += " · Worker running"
+				}
+			}
+		case enrollment.Pending:
+			view.Status, view.Waiting = "Waiting for administrator approval", true
+		default:
+			view.Status, view.Waiting = "Contacting the enrollment peer", !view.CanJoin
+		}
+		if expired {
+			view.Status, view.Waiting = "Invitation expired · Import a new invite", false
+		}
+	}
+	renderEnrollment(w, code, view)
+}
+
+func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, cluster.MaxInviteBytes+(16<<10))
+	if err := r.ParseMultipartForm(cluster.MaxInviteBytes + (16 << 10)); err != nil {
+		http.Error(w, "Expected a Mesh invitation", http.StatusBadRequest)
+		return
+	}
+	defer r.MultipartForm.RemoveAll()
+	if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(j.token)) != 1 {
+		http.Error(w, "Invalid enrollment form", http.StatusForbidden)
+		return
+	}
+	file, _, err := r.FormFile("invite")
+	if err != nil {
+		j.page(w, http.StatusBadRequest, "Choose the .mesh-invite file.")
+		return
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, cluster.MaxInviteBytes+1))
+	if err != nil {
+		j.page(w, http.StatusBadRequest, "Could not read the invitation.")
+		return
+	}
+	if r.PostForm.Get("action") == "refresh" {
+		j.refresh(w, r, raw)
+		return
+	}
+	disk, err := strconv.ParseInt(r.PostForm.Get("disk"), 10, 64)
+	if err != nil {
+		j.page(w, http.StatusBadRequest, "Enter a disk budget in MiB.")
+		return
+	}
+	weights, err := j.memory.weightsMiB(r.PostForm.Get("memory_preset"), r.PostForm.Get("weights"))
+	if err != nil {
+		j.page(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cpuThreads, err := cpuOptions(runtime.NumCPU()).threads(r.PostForm.Get("cpu_preset"), r.PostForm.Get("cpu_threads"))
+	if err != nil {
+		j.page(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	j.mu.Lock()
+	if j.job != nil && (j.job.Status.State == enrollment.Approved ||
+		(j.job.Status.State != enrollment.Rejected && time.Now().Before(j.job.Invite.Body.Expires))) {
+		j.mu.Unlock()
+		j.page(w, http.StatusConflict, "This node already has an enrollment request.")
+		return
+	}
+	id := strings.TrimSpace(r.PostForm.Get("cluster_id"))
+	if j.clusterID != "" && id != j.clusterID {
+		j.mu.Unlock()
+		j.page(w, http.StatusConflict, "This daemon is already configured for another cluster.")
+		return
+	}
+	job, err := enrollment.NewJob(j.dir, raw, id, enrollment.Request{
+		Name: r.PostForm.Get("name"), Platform: runtime.GOOS + "/" + runtime.GOARCH, DiskMiB: disk, WeightsMiB: weights, CPUThreads: cpuThreads})
+	if err == nil {
+		j.job, j.err, j.started = job, "", false
+	}
+	j.mu.Unlock()
+	if err != nil {
+		j.page(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	http.Redirect(w, r, "/enroll", http.StatusSeeOther)
+}
+
+func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
+	j.mu.Lock()
+	err := errors.New("the node has no approved membership to update")
+	if j.job != nil {
+		err = j.job.RefreshInvite(j.dir, raw, time.Now())
+	}
+	if err == nil {
+		j.restart, j.err = true, ""
+		if j.stopWorker != nil {
+			j.stopWorker()
+		}
+	}
+	j.mu.Unlock()
+	if err != nil {
+		j.page(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	http.Redirect(w, r, "/enroll", http.StatusSeeOther)
+}

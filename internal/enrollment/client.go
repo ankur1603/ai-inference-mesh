@@ -1,0 +1,228 @@
+package enrollment
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ai-inference-mesh/internal/cluster"
+)
+
+const PeerCA = "enrolled-ca.pem"
+const PeerCert = "enrolled-peer.pem"
+const PeerKey = "enrolled-peer.key"
+const localState = "enrollment.json"
+
+// Job is local enrollment state. The generated key never leaves the machine.
+type Job struct {
+	Invite    cluster.Invite `json:"invite"`
+	ClusterID string         `json:"cluster_id"`
+	Name      string         `json:"cluster_name"`
+	Request   Request        `json:"request"`
+	Claim     string         `json:"claim"`
+	Status    Status         `json:"status"`
+	Submitted bool           `json:"submitted"`
+}
+
+func ReadJob(dir string) (*Job, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, localState))
+	if err != nil {
+		return nil, err
+	}
+	var job Job
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return nil, err
+	}
+	return &job, nil
+}
+
+func NewJob(dir string, raw []byte, id string, request Request) (*Job, error) {
+	invite, desc, err := cluster.ParseInvite(raw, strings.TrimSpace(id), time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if prior, err := cluster.ReadDescriptor(dir); err == nil {
+		if prior.Body.ID != desc.Body.ID {
+			return nil, errors.New("this node state already belongs to another cluster")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	request.Name = strings.TrimSpace(request.Name)
+	if request.Name == "" {
+		request.Name = cluster.LoginName()
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	request.CSR, err = x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: request.Name}}, key)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := request.validate(); err != nil {
+		return nil, err
+	}
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := cluster.WritePrivate(filepath.Join(dir, PeerKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})); err != nil {
+		return nil, err
+	}
+	job := &Job{Invite: invite, ClusterID: desc.Body.ID, Name: desc.Body.Name, Request: request, Claim: rand.Text()}
+	if err := job.save(dir); err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+func (j *Job) save(dir string) error {
+	raw, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	return cluster.WritePrivate(filepath.Join(dir, localState), raw)
+}
+
+// RefreshInvite updates endpoints for an enrolled peer without changing its
+// identity. An expired certificate goes through approval again with the same key.
+func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
+	if j.Status.State != Approved {
+		return errors.New("the node has no approved membership to update")
+	}
+	invite, _, err := cluster.ParseInvite(raw, j.ClusterID, now)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) {
+		return errors.New("invitation changes the enrolled cluster CA")
+	}
+	block, _ := pem.Decode(j.Status.Certificate)
+	if block == nil {
+		return errors.New("invalid enrolled peer certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return err
+	}
+	next := *j
+	next.Invite = invite
+	if !now.Before(cert.NotAfter) {
+		next.Claim, next.Submitted, next.Status = rand.Text(), false, Status{}
+	}
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}
+
+func (j *Job) Install(dir string) error {
+	if j.Status.State != Approved || net.ParseIP(j.Status.IP) == nil {
+		return errors.New("no approved peer certificate")
+	}
+	key, err := os.ReadFile(filepath.Join(dir, PeerKey))
+	if err != nil {
+		return err
+	}
+	pair, err := tls.X509KeyPair(j.Status.Certificate, key)
+	if err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(j.Invite.Body.CA) {
+		return errors.New("invalid cluster CA")
+	}
+	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: j.Status.IP, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
+			return err
+		}
+	}
+	if _, err := cluster.JoinRecord(dir, j.Invite.Body.Descriptor, j.ClusterID, j.Request.Name); err != nil {
+		return err
+	}
+	if err := cluster.WritePrivate(filepath.Join(dir, PeerCA), j.Invite.Body.CA); err != nil {
+		return err
+	}
+	return cluster.WritePrivate(filepath.Join(dir, PeerCert), j.Status.Certificate)
+}
+
+// Advance submits or polls the same claim so a lost response is safe to retry.
+func (j *Job) Advance(ctx context.Context, dir string) error {
+	if j.Status.State == Approved || j.Status.State == Rejected {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(j.Invite.Body.CA) {
+		return errors.New("invalid invitation CA")
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	method, bearer := http.MethodGet, j.Claim
+	var body []byte
+	if !j.Submitted {
+		method, bearer = http.MethodPost, j.Invite.Body.Token
+		var err error
+		body, err = json.Marshal(map[string]any{"request": j.Request, "claim": j.Claim})
+		if err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(j.Invite.Body.Endpoint, "/")+Endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		return errors.New("waiting for the cluster enrollment peer")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound && j.Submitted {
+		j.Submitted = false
+		return j.save(dir)
+	}
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("enrollment peer returned HTTP %d", res.StatusCode)
+	}
+	var status Status
+	if err := json.NewDecoder(io.LimitReader(res.Body, 32<<10)).Decode(&status); err != nil {
+		return err
+	}
+	if status.State != Pending && status.State != Approved && status.State != Rejected {
+		return errors.New("invalid enrollment status")
+	}
+	if j.Submitted && j.Status.State == status.State {
+		return nil
+	}
+	next := *j
+	next.Submitted, next.Status = true, status
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}

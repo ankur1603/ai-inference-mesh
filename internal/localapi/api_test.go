@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"mlx-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/inference"
 )
 
 type generatorFunc func(context.Context, inference.Request, func(inference.Event) error) error

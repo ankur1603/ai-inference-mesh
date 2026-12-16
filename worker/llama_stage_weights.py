@@ -1,0 +1,68 @@
+"""Create a native llama.cpp model containing only the approved Qwen3 blocks."""
+
+import gguf
+import numpy as np
+
+from qwen_stage_weights import pop_weight, read_weights, validate_qwen_stage
+
+
+# llama.cpp uses local block numbers. The stage's Mesh identity keeps global ranks.
+TENSORS = {
+    "input_layernorm": "attn_norm",
+    "post_attention_layernorm": "ffn_norm",
+    "self_attn.q_proj": "attn_q",
+    "self_attn.k_proj": "attn_k",
+    "self_attn.v_proj": "attn_v",
+    "self_attn.o_proj": "attn_output",
+    "self_attn.q_norm": "attn_q_norm",
+    "self_attn.k_norm": "attn_k_norm",
+    "mlp.gate_proj": "ffn_gate",
+    "mlp.up_proj": "ffn_up",
+    "mlp.down_proj": "ffn_down",
+}
+
+
+def write_stage_gguf(path, directory, index, config, start, end):
+    validate_qwen_stage(config)
+    weights = read_weights(directory, index)
+    hidden = config["hidden_size"]
+    quantization = config.get("quantization", {})
+    writer = gguf.GGUFWriter(path, "qwen3", use_temp_file=True)
+    try:
+        writer.add_name("Qwen3 Mesh middle stage")
+        writer.add_context_length(config["max_position_embeddings"])
+        writer.add_embedding_length(hidden)
+        writer.add_block_count(end - start)
+        writer.add_feed_forward_length(config["intermediate_size"])
+        writer.add_head_count(config["num_attention_heads"])
+        writer.add_head_count_kv(config["num_key_value_heads"])
+        head_dim = config["head_dim"]
+        writer.add_key_length(head_dim)
+        writer.add_value_length(head_dim)
+        writer.add_rope_dimension_count(head_dim)
+        writer.add_rope_freq_base(config.get("rope_theta", 10000))
+        writer.add_layer_norm_rms_eps(config["rms_norm_eps"])
+        # These tensors satisfy the normal model loader. A middle stage receives
+        # embeddings and returns the residual stream before the output head.
+        writer.add_tokenizer_model("llama")
+        writer.add_token_list(["<unk>", "<s>", "</s>"])
+        writer.add_token_scores([0.0, 0.0, 0.0])
+        writer.add_token_types([2, 3, 3])
+        writer.add_unk_token_id(0)
+        writer.add_bos_token_id(1)
+        writer.add_eos_token_id(2)
+        writer.add_tensor("token_embd.weight", np.zeros((3, hidden), dtype=np.float16))
+        writer.add_tensor("output_norm.weight", np.ones(hidden, dtype=np.float32))
+        for layer in range(start, end):
+            for source, destination in TENSORS.items():
+                prefix = f"model.layers.{layer}.{source}"
+                tensor = pop_weight(weights, prefix, quantization)
+                tensor = tensor.astype(np.float16 if tensor.ndim == 2 else np.float32, copy=False)
+                writer.add_tensor(f"blk.{layer - start}.{destination}.weight", tensor)
+        if weights:
+            raise ValueError("unrecognized tensors in Qwen3 middle stage")
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+    finally:
+        writer.close()

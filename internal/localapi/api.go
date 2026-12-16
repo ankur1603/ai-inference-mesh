@@ -14,24 +14,80 @@ import (
 	"strings"
 	"time"
 
-	"mlx-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 type Generator interface {
 	Generate(context.Context, inference.Request, func(inference.Event) error) error
 }
 
-type API struct {
-	model     string
-	created   int64
+var ErrModelNotFound = errors.New("model is not available on this node")
+
+// ModelSource provides the current model aliases and resolves one request to a generator.
+type ModelSource interface {
+	Models() []string
+	Resolve(string) (Generator, error)
+}
+
+type singleModel struct {
+	name      string
 	generator Generator
 }
 
+func (m singleModel) Models() []string { return []string{m.name} }
+
+func (m singleModel) Resolve(name string) (Generator, error) {
+	if name != m.name {
+		return nil, ErrModelNotFound
+	}
+	return m.generator, nil
+}
+
+type API struct {
+	source  ModelSource
+	created int64
+}
+
 func New(model string, generator Generator) http.Handler {
-	api := &API{model: model, created: time.Now().Unix(), generator: generator}
+	return NewCatalog(singleModel{model, generator}, nil)
+}
+
+func NewCatalog(source ModelSource, catalogPages http.Handler) http.Handler {
+	api := &API{source: source, created: time.Now().Unix()}
 	mux := http.NewServeMux()
+	inferenceSlots := make(chan struct{}, 8)
+	limited := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case inferenceSlots <- struct{}{}:
+				defer func() { <-inferenceSlots }()
+				next(w, r)
+			default:
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusTooManyRequests, "rate_limit_error", "request_limit", "too many active inference requests")
+			}
+		}
+	}
 	mux.HandleFunc("GET /v1/models", api.models)
-	mux.HandleFunc("POST /v1/chat/completions", api.chat)
+	if catalogPages != nil {
+		mux.Handle("/catalog", catalogPages)
+		mux.Handle("/catalog/", catalogPages)
+	}
+	mux.HandleFunc("POST /v1/chat/completions", telemetry.HTTP("api.chat", limited(api.chat)))
+	if speech, ok := source.(SpeechSource); ok {
+		mux.HandleFunc("POST /v1/audio/transcriptions", telemetry.HTTP("api.transcribe", limited(func(w http.ResponseWriter, r *http.Request) {
+			transcribe(w, r, speech)
+		})))
+		mux.HandleFunc("POST /v1/audio/speech", telemetry.HTTP("api.speech", limited(func(w http.ResponseWriter, r *http.Request) {
+			synthesize(w, r, speech)
+		})))
+	}
+	return LoopbackOnly(mux)
+}
+
+// LoopbackOnly checks the Host header for local HTTP surfaces.
+func LoopbackOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
@@ -41,17 +97,25 @@ func New(model string, generator Generator) http.Handler {
 			writeError(w, http.StatusForbidden, "invalid_request_error", "non_local_host", "the API requires a loopback host")
 			return
 		}
-		mux.ServeHTTP(w, r)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			(r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+				(r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host)) {
+			writeError(w, http.StatusForbidden, "invalid_request_error", "cross_origin", "cross-origin writes are denied")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
 func (api *API) models(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"object": "list",
-		"data": []map[string]any{
-			{"id": api.model, "object": "model", "created": api.created, "owned_by": "local"},
-		},
-	})
+	names := api.source.Models()
+	models := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		models = append(models, map[string]any{
+			"id": name, "object": "model", "created": api.created, "owned_by": "local",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": models})
 }
 
 type chatRequest struct {
@@ -112,11 +176,17 @@ func (api *API) chat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", "expected one JSON object")
 		return
 	}
-	if request.Model != api.model {
-		writeError(w, http.StatusNotFound, "invalid_request_error", "model_not_found", "model is not available on this node")
+	generator, err := api.source.Resolve(request.Model)
+	if errors.Is(err, ErrModelNotFound) {
+		writeError(w, http.StatusNotFound, "invalid_request_error", "model_not_found", err.Error())
+		return
+	}
+	if err != nil {
+		writeGenerationError(w, r, err)
 		return
 	}
 
+	telemetry.SetModel(r.Context(), request.Model)
 	generation, err := request.generation()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
@@ -128,16 +198,16 @@ func (api *API) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := completion{
-		ID: "chatcmpl-" + hex.EncodeToString(idBytes[:]), Created: time.Now().Unix(), Model: api.model,
+		ID: "chatcmpl-" + hex.EncodeToString(idBytes[:]), Created: time.Now().Unix(), Model: request.Model,
 	}
 	if request.Stream {
-		api.stream(w, r, request, generation, result)
+		stream(w, r, generator, request, generation, result)
 		return
 	}
 
 	var text strings.Builder
 	var final inference.Event
-	err = api.generator.Generate(r.Context(), generation, func(event inference.Event) error {
+	err = generator.Generate(r.Context(), generation, func(event inference.Event) error {
 		text.WriteString(event.Text)
 		final = event
 		return nil
@@ -197,7 +267,7 @@ func (request chatRequest) generation() (inference.Request, error) {
 	return result, nil
 }
 
-func (api *API) stream(w http.ResponseWriter, r *http.Request, request chatRequest, generation inference.Request, result completion) {
+func stream(w http.ResponseWriter, r *http.Request, generator Generator, request chatRequest, generation inference.Request, result completion) {
 	result.Object = "chat.completion.chunk"
 	controller := http.NewResponseController(w)
 	started := false
@@ -217,7 +287,7 @@ func (api *API) stream(w http.ResponseWriter, r *http.Request, request chatReque
 		return send(result)
 	}
 
-	err := api.generator.Generate(r.Context(), generation, func(event inference.Event) error {
+	err := generator.Generate(r.Context(), generation, func(event inference.Event) error {
 		if !started {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
@@ -230,6 +300,7 @@ func (api *API) stream(w http.ResponseWriter, r *http.Request, request chatReque
 			if err := sendChoice(delta{Content: event.Text}, nil); err != nil {
 				return err
 			}
+			telemetry.FirstOutput(r.Context())
 		}
 		if event.FinishReason == "" {
 			return nil
@@ -245,6 +316,7 @@ func (api *API) stream(w http.ResponseWriter, r *http.Request, request chatReque
 		return nil
 	})
 	if err != nil {
+		telemetry.FailRequest(r.Context(), err)
 		if !started {
 			writeGenerationError(w, r, err)
 		} else if r.Context().Err() == nil {
@@ -261,12 +333,18 @@ func tokenUsage(event inference.Event) *usage {
 }
 
 func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
+	telemetry.FailRequest(r.Context(), err)
 	if r.Context().Err() != nil {
 		return
 	}
 	if errors.Is(err, inference.ErrBusy) {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusServiceUnavailable, "server_error", "worker_busy", "model is busy")
+		return
+	}
+	if errors.Is(err, inference.ErrWarming) {
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "server_error", "model_warming", "a worker is loading the model")
 		return
 	}
 	if errors.Is(err, inference.ErrUnavailable) {

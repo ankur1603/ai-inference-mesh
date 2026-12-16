@@ -1,0 +1,194 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/discovery"
+	"ai-inference-mesh/internal/peerstage"
+)
+
+type workerNodeConfig struct {
+	state, source, host, metrics string
+	ca, cert, key                string
+	discovery                    discovery.Config
+	memberStreams                bool
+	memberLeaf                   func() ([]byte, error)
+}
+
+type workerRuntimeConfig struct {
+	listen, advertise, stageCache string
+	stageRuntime                  installedRuntime
+	disk, weights                 int64
+	threads                       int
+	managedCache                  bool
+}
+type workerNode struct {
+	store    *cluster.Store
+	node     *discovery.Node
+	creds    peerstage.Credentials
+	identity peerstage.PeerIdentity
+}
+
+type workerCacheStatus struct {
+	mu       sync.Mutex
+	problems map[string]string
+}
+
+func (s *workerCacheStatus) set(runtime string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		delete(s.problems, runtime)
+	} else {
+		s.problems[runtime] = err.Error()
+	}
+}
+
+func (s *workerCacheStatus) get() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.problems)
+}
+
+func (c workerNodeConfig) open(ctx context.Context, disk int64, role string) (context.Context, workerNode, func(), error) {
+	creds, err := peerstage.LoadCredentials(c.ca, c.cert, c.key)
+	if err != nil {
+		return ctx, workerNode{}, nil, err
+	}
+	if c.memberLeaf != nil {
+		creds = creds.WithMembershipLeaf(c.memberLeaf)
+	}
+	store, err := cluster.OpenStore(c.state)
+	if err != nil {
+		creds.Close()
+		return ctx, workerNode{}, nil, err
+	}
+	ctx, observer, _, closeObserver, err := openObservability(ctx, c.metrics, "", false)
+	if err != nil {
+		creds.Close()
+		return ctx, workerNode{}, nil, err
+	}
+	node, creds, closeNode, err := openClusterNode(ctx, c.discovery, store, c.state, c.source, true, c.memberStreams, creds)
+	if err != nil {
+		creds.Close()
+		closeObserver()
+		return ctx, workerNode{}, nil, err
+	}
+	closeService := func() { closeNode(); creds.Close(); closeObserver() }
+	profile, err := cluster.ReadProfile(c.state)
+	if err != nil {
+		closeService()
+		return ctx, workerNode{}, nil, err
+	}
+	identity := peerstage.PeerIdentity{Name: profile.Name, ID: node.ID(), Host: strings.TrimSpace(c.host),
+		Worker: &peerstage.WorkerProfile{OS: runtime.GOOS, Arch: runtime.GOARCH, DiskBudget: disk}}
+	observer.Identify(identity.Name, identity.ID, role)
+
+	return ctx, workerNode{store, node, creds, identity}, closeService, nil
+}
+
+func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntimeConfig, connected workerConnection) error {
+	ctx, worker, closeWorker, err := c.open(ctx, config.disk, "automatic_worker")
+	if err != nil {
+		return err
+	}
+	defer closeWorker()
+	if len(c.discovery.RelaySeeds) != 0 || c.memberStreams {
+		config.listen = "p2p:" + worker.node.ID()
+	}
+	return worker.runAutomatic(ctx, config, connected)
+}
+
+func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, connected workerConnection) error {
+	status := &workerCacheStatus{problems: make(map[string]string)}
+	if connected != nil {
+		disconnect, err := connected(w.store, w.node, w.creds, w.identity, status.get)
+		if err != nil {
+			return err
+		}
+		defer disconnect()
+	}
+	if c.weights == 0 {
+		<-ctx.Done()
+		return nil
+	}
+	rt := c.stageRuntime
+	if rt.Backend == "mlx" && !mlxAvailable(ctx, rt.Python, rt.Script) {
+		return fmt.Errorf("MLX stage runtime unavailable. Run scripts/install.py")
+	}
+	if rt.Backend == "llama.cpp" && rt.Library == "" {
+		return fmt.Errorf("llama.cpp stage library unavailable. Run scripts/install.py")
+	}
+	stageProfile := *w.identity.Worker
+	stageProfile.Runtime, stageProfile.WeightBudget, stageProfile.DiskBudget = rt.Backend, c.weights, c.disk
+	stageProfile.Threads = c.threads
+	stageIdentity := w.identity
+	stageIdentity.Worker = &stageProfile
+	stageListen := c.listen
+	if stageListen == "" {
+		stageListen = "127.0.0.1:0"
+	}
+	if strings.HasPrefix(stageListen, "p2p:") {
+		stageListen = "stage-p2p:" + w.node.ID()
+	}
+	stage := stageWorker{python: rt.Python, script: rt.Script, listen: stageListen, advertise: c.advertise, backend: rt.Backend,
+		node: w.node, creds: w.creds, identity: stageIdentity}
+	p := provisioner{store: w.store, node: w.node, rank: -1,
+		cache: c.stageCache, disk: c.disk, weights: c.weights, cacheHealth: func(err error) { status.set(rt.Backend, err) }}
+	if rt.Backend == "llama.cpp" {
+		stage.options = []string{"--library", rt.Library, "--threads", strconv.Itoa(c.threads)}
+		p.middleOnly = true
+	}
+	if c.managedCache {
+		p.cachePolicy = func(digest string, remove func() error) (bool, error) {
+			catalog, ok := w.store.Current()
+			if !ok {
+				return false, nil
+			}
+			for _, model := range cluster.StagedModels(catalog) {
+				if model.Bundle == digest || model.ArtifactHash == digest {
+					return false, nil
+				}
+			}
+			return true, remove()
+		}
+	}
+	err := stage.run(ctx, p)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func mlxAvailable(ctx context.Context, python, script string) bool {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || python == "" || script == "" {
+		return false
+	}
+	if _, err := os.Stat(script); err != nil {
+		log.Printf("MLX worker script unavailable: %v", err)
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return exec.CommandContext(probe, python, "-c", "import mlx.core, mlx_lm").Run() == nil
+}
+
+func defaultMLXPython() string {
+	path := filepath.Join(".venv", "bin", "python")
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	return "python3"
+}

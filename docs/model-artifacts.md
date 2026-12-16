@@ -1,0 +1,101 @@
+# Let workers download model stages
+
+The catalog can point workers to a prepared Safetensors bundle. The cluster signs the artifact index digest and the bundle manifest digest. The index lists the size and SHA-256 of every file needed by each stage. A worker fetches the index, the shared manifest, and the files for the stage it selects. It installs the stage in its cache only after verification, loads it with MLX, then announces it through Kademlia.
+
+## Provision directly from Hugging Face
+
+In **Model catalog**, paste a public MLX Qwen3 or full-attention Llama Hugging Face URL or repository ID. Mesh uses the repository name as the model ID when you leave it blank. With **Number of stages** blank, Mesh chooses layer ranges using live offers from automatic MLX workers. The local demo can also plan two workers within its own available budget. Expand **Revision and stages** to enter a manual stage count. The catalog pins the revision to a commit and signs the selected layer boundaries. Creating the plan downloads the config, tokenizer metadata, weight index when available, and Safetensors headers.
+
+Start compatible workers before submitting an automatic plan. If their available capacity cannot support a complete route, the catalog keeps the form data and reports **Waiting for capacity**. Submit again after more capacity is available. Workers and requesters need a Mesh build that understands signed layer boundaries to use the new catalog. Existing manual entries keep their existing layout and digest.
+
+```sh
+mesh cluster add-hub-model -dir "$MESH_AUTHOR" \
+  -model-id qwen3 -repo mlx-community/Qwen3-0.6B-4bit -revision main -stages 3
+```
+
+Start each MLX worker with the same artifact-cache command in **Start a worker with a budget** below. Workers claim an eligible stage before fetching its weights. The **disk budget** covers the files the worker installs, and the **weight budget** covers the tensors selected for its layer range.
+
+For new and reapproved Hub entries, workers can fetch only the tensor ranges needed from a shared shard. Mesh merges nearby ranges and slices a shard when it can save at least 25% and 1 MiB in up to 64 requests. Whole-shard downloads still verify the source SHA-256. If a payload range request fails, Mesh tries the full shard when there is enough cache space. The worker logs its download estimate, actual bytes, and the count of whole and sliced shards.
+
+The Hub must serve header ranges for metadata planning. Sliced weights are retrieved directly from the pinned revision over HTTPS. Mesh checks the returned byte offsets and sizes and records a local checksum for future cache checks. That checksum does not independently authenticate the slice against the original full-shard hash, so these slices are not shared over the mesh. Use **Download on workers** with a prepared index to keep using published stage bundles.
+
+## Publish a downloadable bundle
+
+Approve the origin locally on the author and on each worker before starting Mesh. Set `MESH_ARTIFACT_ORIGINS` to a comma-separated list of exact origins such as `https://models.example.com`. Use `MESH_ARTIFACT_PRIVATE_ORIGINS` for an explicitly trusted private HTTPS origin. The local Grafana demo supplies its own loopback origin. Direct Hugging Face provisioning uses the pinned Hub origin and public HTTPS download endpoints.
+
+Use a Qwen3 Safetensors bundle produced by the model partitioner. From the repository root, build the binary and generate the downloadable index:
+
+```sh
+MESH_BIN="$(mktemp -d)/mesh"
+go build -o "$MESH_BIN" ./cmd/mesh
+MESH_BUNDLE=../distributed-mlx-poc/models/qwen3-0.6b-3stage-v2
+"$MESH_BIN" cluster index-bundle -dir "$MESH_BUNDLE"
+```
+
+Host the bundle directory with its structure intact. For a LAN or internet deployment, use an HTTPS file server or a pinned Hugging Face repository revision. For a one-Mac demo, run this in another terminal:
+
+```sh
+python3 -m http.server 8087 --bind 127.0.0.1 --directory "$MESH_BUNDLE"
+```
+
+Register the published bundle from the CLI:
+
+```sh
+"$MESH_BIN" cluster add-model -dir "$MESH_AUTHOR" -model-id qwen3 \
+  -artifact-url http://127.0.0.1:8087/mesh-artifacts.json
+```
+
+## Start a worker with a budget
+
+For automatic portal enrollment, [install the stage runtime](../README.md#install-a-stage-runtime), start `mesh portal` on each laptop, and offer a compute budget when you join. The portal starts stage placement from the signed catalog after enrollment. Use the CLI below when you want a dedicated worker or explicit rank.
+
+Follow the [catalog setup](model-catalog.md) for cluster creation, certificates, and the admin requester. Use the command below in place of a manually provisioned stage. Join each daemon with its own state directory. Set `MESH_SEED` to a reachable peer's discovery address. With no existing seed, start the first worker without `-discovery-seeds` and use its logged address when starting the admin requester and the other workers.
+
+```sh
+WORKER_STATE="$MESH_TLS/worker-a"
+"$MESH_BIN" cluster join -dir "$WORKER_STATE" \
+  -descriptor "$MESH_AUTHOR/cluster.json" -cluster-id "$MESH_ID"
+
+"$MESH_BIN" -cluster-state "$WORKER_STATE" -discovery-seeds "$MESH_SEED" \
+  -python .venv/bin/python -peer-listen 127.0.0.1:34410 \
+  -artifact-cache "$WORKER_STATE/artifacts" \
+  -worker-disk-mib 512 -worker-weights-mib 384 \
+  -peer-ca "$MESH_TLS/ca.pem" -peer-cert "$MESH_TLS/a.pem" -peer-key "$MESH_TLS/a.key"
+```
+
+Repeat with separate state directories, ports, and certificates for two more workers. You can start them together. Look for `claimed catalog model` before the download and `discovery published stage` once the stage is serving. The requester can run inference once all stage ranks are served. To provision an exact rank and bypass automatic claims, add `-model-id qwen3 -stage-index 0` with the appropriate rank per worker.
+
+- **Disk budget** is the total allowed downloaded file size in the artifact cache. A verified installed stage can be reused after a restart, including while the artifact origin is offline. Use a dedicated cache directory for the worker.
+- **Weight budget** is the maximum sum of stage weight file sizes used during placement. MLX runtime memory also includes KV caches, temporary tensors, and model metadata.
+- **Host admission** shares one reservation ledger among staged Mesh workers running under the same OS account. It reserves up to half of physical memory across those processes, with per-stage estimates for weights, scratch space, and KV memory. MLX and llama.cpp stage peers target two concurrent requests by default and reserve memory for the chosen ceiling when they load a stage. Stage peers reduce the ceiling if the budget cannot fit it. `MESH_MAX_STAGE_SESSIONS` sets the requested ceiling from 1 to 8. Each request has its own KV cache and can use up to 4,096 context tokens. The worker interleaves requests one compute operation at a time. The catalog status page shows active sessions and the admitted ceiling for each peer. Downloads also check available disk and other ongoing installs.
+- **Placement** gives first copies priority across the stages that fit the worker's selection and budgets. Once those stages are serving, the next worker prefers the one with the fewest visible replicas. Each daemon serves one model stage at a time. When a catalog revision replaces that model, an automatic worker withdraws the old stage, lets its active requests drain, and selects an approved assignment.
+- **Claims** are advertised separately from ready stages, using the cluster's Kademlia overlay. A confirmed claimant takes precedence over a tentative claim. Simultaneous contenders that see each other use the libp2p peer ID to break the tie. Workers renew claims while downloading and loading, release them after advertising readiness or a failed install, and ignore an expired claim or a claimant they can no longer reach. Peers with different discovery views can still duplicate work during a network partition. Workers with older binaries participate through their ready advertisements.
+
+To exercise cluster creation, invite import, provisioning, status, and chat on one Mac with a prepared Qwen bundle, run:
+
+```sh
+.venv/bin/python scripts/test_portal_mlx.py --bundle /path/to/qwen-stage-bundle
+```
+
+## Qwen3 middle stages with llama.cpp
+
+A llama.cpp stage can join the same approved route as MLX stages. Use the exact same staged Safetensors bundle. The native worker converts its assigned Qwen3 blocks to a temporary GGUF and accepts the same float32 activations over Mesh's stage protocol. It supports standard full-attention Qwen3 and converts MLX affine weights to FP16. Leave tokenization and sampling on the route's MLX endpoints.
+
+Run `python3 scripts/install.py --runtime llama.cpp` to install the native library and its Python environment. On Apple Silicon, use `--runtime both` to keep MLX available alongside it. For a manually managed environment, build against a matching llama.cpp and ggml installation (tested with llama.cpp 0.6.0 and ggml 0.26.0):
+
+```sh
+cmake -S worker/llama_stage -B build/llama-stage
+cmake --build build/llama-stage --config Release
+python3 -m pip install -r worker/requirements-llama-stage.txt
+```
+
+Use the normal peer worker credentials and discovery seed. `-runtime llama.cpp` selects the installed native worker. For a manual installation, also pass `-llama-stage-library` and `-python` with the paths to the library and interpreter.
+
+```sh
+mesh -cluster-state "$WORKER_STATE" -model-id qwen3 \
+  -stage-root "$LOCAL_STAGE_BUNDLE" -stage-index 3 -peer-listen 127.0.0.1:0 \
+  -discovery-seeds "$MESH_SEED" -runtime llama.cpp \
+  -peer-ca "$MESH_TLS/ca.pem" -peer-cert "$MESH_TLS/worker.pem" -peer-key "$MESH_TLS/worker.key"
+```
+
+For stages downloaded by a worker, use the artifact cache and budgets above in place of `-stage-root`. Choose an explicit middle rank. On another machine, use the reachable peer listener and discovery addresses for that cluster. The built-in llama.cpp RPC server is separate from this stage worker.

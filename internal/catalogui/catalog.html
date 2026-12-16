@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model catalog · {{.Name}}</title>
+  <link rel="stylesheet" href="/catalog/app.css">
+</head>
+<body>
+  {{template "shell" .Navigation}}
+  <main id="main">
+    {{template "breadcrumb" .Navigation}}
+    <header class="heading"><div>
+      <p>{{.Name}}</p>
+      <h1>Model catalog</h1>
+      <div class="meta">
+        <span>Signed revision {{.Revision}}</span>
+        <a class="button secondary" href="#add-model">Add model</a>
+      </div>
+      <details>
+        <summary>Cluster ID</summary>
+        <code>{{.ID}}</code>
+      </details>
+    </div></header>
+    {{if .Saved}}<p class="notice" role="status">Model approved. Open Cluster status to see when workers are ready.</p>{{end}}
+    <div class="grid">
+      <section>
+        <h2>Approved models</h2>
+        {{if .Models}}
+          <div class="table-scroll"><table>
+            <thead><tr><th scope="col">Model ID</th><th scope="col">Serving</th><th scope="col">Bundle SHA-256</th></tr></thead>
+            <tbody>
+              {{range .Models}}
+              <tr><td>{{.Alias}}</td><td>{{if eq .Capability "whole_text"}}Whole text model{{else if .Capability}}{{.Capability}}{{else}}{{.Stages}} stages{{end}}{{if .HubRepo}}<br><span class="hint">{{.HubRepo}} @ {{.HubRevision}}</span>{{else if .ArtifactURL}}<br><span class="hint">Downloadable</span>{{end}}</td><td><code>{{.Bundle}}</code></td></tr>
+              {{end}}
+            </tbody>
+          </table></div>
+        {{else}}<p class="hint">Approve the first model for this cluster.</p>{{end}}
+      </section>
+      <section id="add-model">
+        <h2>Add a model to this cluster</h2>
+        {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+        <form class="form-fields" method="post" action="/catalog">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <input type="hidden" name="type" value="staged">
+          <input type="hidden" name="source" value="hub">
+          <label for="manifest">Hugging Face repository or URL</label>
+          <input id="manifest" name="manifest" value="{{.Path}}" placeholder="mlx-community/Qwen3-0.6B-4bit" required>
+          <p class="hint">Use a public MLX Qwen3 or full-attention Llama checkpoint.</p>
+          <label for="alias">Model ID</label>
+          <input id="alias" name="alias" value="{{.Alias}}" placeholder="Defaults to the repository name">
+          <p class="hint">Reusing a model ID updates its existing entry.</p>
+          <details{{if .Error}} open{{end}}>
+            <summary>Revision and stages</summary>
+            <label for="revision">Revision</label>
+            <input id="revision" name="revision" value="{{.RevisionName}}" placeholder="main">
+            <label for="stages">Number of stages (optional)</label>
+            <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto">
+            <p class="hint">Auto fits a split to the capacity offered by workers.</p>
+          </details>
+          <button type="submit">Approve model</button>
+        </form>
+      </section>
+    </div>
+    {{template "chat" .Chat}}
+    {{template "access" .Access}}
+  </main>
+</body>
+</html>

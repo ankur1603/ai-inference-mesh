@@ -1,0 +1,216 @@
+package main
+
+import (
+	"crypto/subtle"
+	"errors"
+	"net/http"
+	"time"
+
+	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/localapi"
+)
+
+func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", &d.pages)
+	mux.HandleFunc("GET /{$}", d.serveClusterList)
+	mux.HandleFunc("GET /cluster", d.serveClusterDetails)
+	mux.HandleFunc("GET /join-worker", d.serveJoinWorker)
+	mux.Handle("POST /cluster/start", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	mux.Handle("POST /cluster/stop", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	if d.managed != nil {
+		controls := d.admin.protect(d.managed.proxy)
+		for _, route := range []string{
+			"GET /new", "GET /models", "GET /models/add", "GET /models/add/hugging-face",
+			"GET /delete-cluster", "GET /assets/app.css", "POST /save", "POST /resume",
+			"POST /prepare", "POST /import-bundle", "POST /local-model", "POST /stop", "POST /delete-cluster",
+		} {
+			mux.Handle(route, controls)
+		}
+		mux.HandleFunc("GET /new-cluster", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/new", http.StatusSeeOther)
+		})
+	}
+	mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
+	mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
+	mux.Handle("/enroll", d.admin.protect(d.onlyWhenJoining(join)))
+	mux.Handle("/join", d.admin.protect(d.onlyWhenJoining(manualJoin)))
+	mux.Handle("/members", d.admin.protect(http.HandlerFunc(d.serveMembers)))
+	mux.Handle("/members/", d.admin.protect(http.HandlerFunc(d.serveMembers)))
+	return localapi.LoopbackOnly(mux)
+}
+
+func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
+	view := d.homeView()
+	if d.managedUnavailable {
+		view.ManagedError = "The saved-cluster service could not start. Check the Mesh portal log."
+	}
+	if d.managed != nil {
+		list, err := d.managed.list(r.Context())
+		if err != nil {
+			view.ManagedError = "Saved clusters are temporarily unavailable."
+		} else {
+			view.Managed = list
+			for _, row := range list.Rows {
+				view.Transitioning = view.Transitioning || row.Busy
+			}
+		}
+	}
+	renderMeshHome(w, view)
+}
+
+func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	if query.Has("state") {
+		if d.managed == nil {
+			renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Details: true, Error: "Saved cluster details are temporarily unavailable."})
+			return
+		}
+		d.admin.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			d.serveManagedDetails(w, r, query.Get("state"))
+		})).ServeHTTP(w, r)
+		return
+	}
+	view := d.homeView()
+	if view.State == "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	view.Details = true
+	renderMeshHome(w, view)
+}
+
+func (d *devicePortal) serveJoinWorker(w http.ResponseWriter, r *http.Request) {
+	view := d.homeView()
+	if !view.Network {
+		http.Redirect(w, r, "/enroll", http.StatusSeeOther)
+		return
+	}
+	renderMeshHome(w, meshHomeView{JoiningWorker: true, Cluster: view.Cluster, Members: view.Members})
+}
+
+func (d *devicePortal) serveManagedDetails(w http.ResponseWriter, r *http.Request, state string) {
+	details, err := d.managed.details(r.Context(), state)
+	if errors.Is(err, errManagedClusterNotFound) {
+		renderMeshHomeStatus(w, http.StatusNotFound, meshHomeView{Details: true, Error: err.Error()})
+		return
+	}
+	if err != nil {
+		renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Details: true, Error: "Saved cluster details are temporarily unavailable."})
+		return
+	}
+	view := meshHomeView{
+		Cluster: details.Name, State: details.Status, Detail: details.Description, Role: details.Role,
+		Details: true, Status: details.Online, Tools: details.Tools, Saved: &details,
+		Transitioning: details.Busy || (details.Workers != nil && details.Workers.Pending),
+	}
+	renderMeshHome(w, view)
+}
+
+func (d *devicePortal) homeView() meshHomeView {
+	d.mu.Lock()
+	owner, ready, starting, stopping, startupError := d.owner, d.members != nil, d.starting, d.stopping, d.startError
+	d.mu.Unlock()
+	var createAnother string
+	if d.managed != nil {
+		createAnother = "/new"
+	}
+	if owner != nil {
+		online := ready && !starting && !stopping
+		view := meshHomeView{Cluster: owner.Name, Role: "Owner", State: "Stopped", Network: true,
+			CreateURL: createAnother, JoinURL: "/join-worker", Members: online, Editor: online, Status: online, Error: startupError,
+			Transitioning: starting || stopping, Token: d.token}
+		switch {
+		case stopping:
+			view.State = "Stopping"
+		case starting:
+			view.State = "Starting"
+		case online:
+			view.State, view.Action = "Running", "stop"
+		default:
+			view.Action = "start"
+			if startupError != "" {
+				view.State = "Startup failed"
+			}
+		}
+		return view
+	}
+	if name, connected := d.pages.connection(); connected {
+		return meshHomeView{Cluster: name, Role: "Joined", State: "Connected", Join: true, Status: true, CreateURL: createAnother}
+	}
+	if joined, err := d.hasJoin(); err != nil {
+		return meshHomeView{Error: "Could not read this device’s cluster profile."}
+	} else if joined {
+		view := meshHomeView{Join: true, Role: "Joined", State: "Enrollment saved", CreateURL: createAnother}
+		if job, err := enrollment.ReadJob(d.joinState()); err == nil {
+			view.Cluster = job.Name
+			if job.Status.State == enrollment.Pending && time.Now().Before(job.Invite.Body.Expires) {
+				view.State = "Awaiting approval"
+			}
+		}
+		return view
+	}
+	return meshHomeView{CreateURL: "/create", Join: true}
+}
+
+func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
+		http.Error(w, "Invalid cluster form", http.StatusForbidden)
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.owner == nil {
+		http.NotFound(w, r)
+		return
+	}
+	start := r.URL.Path == "/cluster/start"
+	if d.starting || d.stopping || start == (d.members != nil) {
+		http.Error(w, "The cluster state changed. Refresh the cluster page.", http.StatusConflict)
+		return
+	}
+	settings := *d.owner
+	settings.Stopped = !start
+	if err := writeOwnerSettings(d.author(), settings); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	d.owner = &settings
+	if start {
+		d.startOwner()
+	} else {
+		d.stopping = true
+		d.stopOwner()
+	}
+	target := "/"
+	if r.PostForm.Get("details") == "1" {
+		target = "/cluster"
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (d *devicePortal) onlyWhenJoining(next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.owner != nil || next == nil {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}
+}
+
+func (d *devicePortal) serveMembers(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	members, owner := d.members, d.owner != nil
+	d.mu.Unlock()
+	if members != nil {
+		members.ServeHTTP(w, r)
+	} else if owner {
+		http.Redirect(w, r, "/create", http.StatusSeeOther)
+	} else {
+		http.NotFound(w, r)
+	}
+}

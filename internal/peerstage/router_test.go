@@ -1,6 +1,188 @@
 package peerstage
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"net"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"ai-inference-mesh/internal/inference"
+)
+
+func TestStageRejectsAnUnassignedUpstream(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	session := &stageSession{id: "fixture", local: a, upstream: "assigned-key-fingerprint"}
+	stage := &stageServer{info: stageInfo{Rank: 1}, active: map[string]*stageSession{session.id: session}}
+	ctx := context.WithValue(context.Background(), peerIdentityKey{}, "other-key-fingerprint")
+	if err := stage.attach(ctx, nil, "fixture"); err == nil || session.attached {
+		t.Fatal("stage attachment accepted an unassigned peer")
+	}
+}
+
+func TestStageSessionLimitAndDrain(t *testing.T) {
+	stage := &stageServer{active: make(map[string]*stageSession), limit: 2}
+	for _, id := range []string{"one", "two"} {
+		if err := stage.admit(&stageSession{id: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stage.admit(&stageSession{id: "three"}); err != inference.ErrBusy {
+		t.Fatalf("third session: %v", err)
+	}
+	stage.release("one")
+	if err := stage.admit(&stageSession{id: "three"}); err != nil {
+		t.Fatal(err)
+	}
+	drained := stage.drain()
+	stage.release("two")
+	if err := stage.admit(&stageSession{id: "four"}); err != inference.ErrBusy {
+		t.Fatalf("reservation during drain: %v", err)
+	}
+	select {
+	case <-drained:
+		t.Fatal("reported drained while a session was still active")
+	default:
+	}
+	stage.release("three")
+	select {
+	case <-drained:
+	default:
+		t.Fatal("drain remained open after releasing all sessions")
+	}
+}
+
+func TestBusyStageUsesAlternateFoundByPreviousStage(t *testing.T) {
+	creds := testQUICCredentials(t)
+	defer creds.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	info := stageInfo{Model: "qwen", Bundle: "bundle", Config: "config", Stages: 2, Layers: 8, Hidden: 16, ContextLimit: 128}
+	ingress, egress := info, info
+	ingress.End = 4
+	egress.Rank, egress.Start, egress.End = 1, 4, 8
+	var alternateBusy atomic.Bool
+	var lookups atomic.Int32
+	nextHop := make(chan string, 2)
+	serve := func(info stageInfo, busy func() bool, find *stageServer) string {
+		t.Helper()
+		peerCtx, stop := context.WithCancel(ctx)
+		return startTestQUIC(t, peerCtx, stop, creds, func(ctx context.Context, stream *quic.Stream) {
+			request, _, err := readFrame(stream)
+			if err != nil {
+				return
+			}
+			switch request.Kind {
+			case "find_next":
+				if find != nil {
+					_ = find.findNext(ctx, stream, request)
+				}
+			case "status":
+				_ = writeFrame(stream, frame{Kind: "info", Stage: &info, Busy: busy()}, nil)
+			case "reserve":
+				if busy() {
+					_ = writeFrame(stream, frame{Kind: "busy"}, nil)
+					return
+				}
+				if info.Rank == 0 {
+					nextHop <- request.Next
+				}
+				_ = writeFrame(stream, frame{Kind: "reserved", Stage: &info}, nil)
+				for {
+					control, _, err := readFrame(stream)
+					if err != nil {
+						return
+					}
+					if control.Kind == "bind_upstream" && validPeerFingerprint(control.Upstream) {
+						_ = writeFrame(stream, frame{Kind: "bound"}, nil)
+					} else if control.Kind == "release" {
+						_ = writeFrame(stream, frame{Kind: "released"}, nil)
+						return
+					}
+				}
+			}
+		})
+	}
+	primary := serve(egress, func() bool { return true }, nil)
+	alternate := serve(egress, alternateBusy.Load, nil)
+	incompatible := egress
+	incompatible.Config = "wrong"
+	wrong := serve(incompatible, func() bool { return false }, nil)
+	previous := &stageServer{info: ingress, lifetime: ctx, credentials: creds, lookup: func(_ context.Context, model, bundle string, rank int) ([]string, error) {
+		lookups.Add(1)
+		if model != info.Model || bundle != info.Bundle || rank != 1 {
+			return nil, errors.New("unexpected lookup")
+		}
+		return []string{primary, wrong, alternate}, nil
+	}}
+	first := serve(ingress, func() bool { return false }, previous)
+	router := &Router{model: info.Model, bundle: info.Bundle, credentials: creds,
+		candidates: func(context.Context) ([][]string, error) { return [][]string{{first}, {primary}}, nil }}
+	request := inference.Request{MaxTokens: 1}
+	path, err := router.reserve(ctx, request, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer path.close()
+	if path.addresses[1] != alternate || <-nextHop != alternate || lookups.Load() != 1 {
+		t.Fatal("the requester did not bind the alternate selected by the previous stage")
+	}
+	releaseRoute(path.links)
+	alternateBusy.Store(true)
+	if path, err := router.reserve(ctx, request, nil, 0); !errors.Is(err, inference.ErrBusy) {
+		if path != nil {
+			path.close()
+		}
+		t.Fatalf("expected busy with no available compatible alternate, got %v", err)
+	}
+}
+
+func TestReserveUsesCompatibleReplicaAfterMixedLayout(t *testing.T) {
+	creds := testQUICCredentials(t)
+	defer creds.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	listen := func(rank int, config string) string {
+		t.Helper()
+		info := stageInfo{Model: "qwen", Bundle: "bundle", Config: config, Rank: rank, Stages: 2,
+			Start: rank * 4, End: (rank + 1) * 4, Layers: 8, Hidden: 16, ContextLimit: 128}
+		session, stop := context.WithCancel(ctx)
+		return startTestQUIC(t, session, stop, creds, func(ctx context.Context, stream *quic.Stream) {
+			request, _, err := readFrame(stream)
+			if err != nil {
+				return
+			}
+			switch request.Kind {
+			case "status":
+				_ = writeFrame(stream, frame{Kind: "info", Stage: &info}, nil)
+			case "reserve":
+				_ = writeFrame(stream, frame{Kind: "reserved", Stage: &info}, nil)
+				binding, _, err := readFrame(stream)
+				if err == nil && binding.Kind == "bind_upstream" && validPeerFingerprint(binding.Upstream) {
+					_ = writeFrame(stream, frame{Kind: "bound"}, nil)
+					_, _, _ = readFrame(stream)
+				}
+			}
+		})
+	}
+	ingress, incompatible, replica := listen(0, "a"), listen(1, "b"), listen(1, "a")
+	router, err := NewRouter("qwen", []string{ingress, incompatible + "|" + replica}, creds, "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := router.reserve(ctx, inference.Request{MaxTokens: 1}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer route.close()
+	if route.addresses[1] != replica {
+		t.Fatalf("egress = %s, want %s", route.addresses[1], replica)
+	}
+}
 
 func TestRouteRejectsMismatchedBundleOrMissingLayer(t *testing.T) {
 	stage := stageInfo{Bundle: "bundle", Config: "config", Model: "qwen3", Stages: 2,

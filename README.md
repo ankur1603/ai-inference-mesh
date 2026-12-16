@@ -1,6 +1,6 @@
-# MLX Inference Mesh
+# AI Inference Mesh
 
-A design for peer-to-peer inference on Apple Silicon. Each peer can serve a whole MLX model or a contiguous range of transformer layers. Any reachable peer can accept a request and coordinate that session, so clients can connect through multiple peers.
+Peer-to-peer text inference over Safetensors stages. Workers serve contiguous ranges of transformer layers, and a local requester coordinates each session.
 
 Start with the [detailed cluster architecture](docs/cluster-overview.excalidraw). Its four frames cover cluster creation and trust, peer components, inference routing, and recovery. Public and private clusters can run on a LAN or over the internet. Each cluster signs its own catalog, and peers replicate it.
 
@@ -8,46 +8,61 @@ Use **Main menu → Open** in [Excalidraw](https://excalidraw.com/) to load a sc
 
 The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recreates the shared-gateway diagram, including its model catalog, cluster manifests, model slots, and operational notes.
 
-## Run the local API
+## Install a stage runtime
 
-The local API can run one whole MLX model or a staged Qwen3 bundle on one Mac. Use Go 1.26 and a Python 3.11 or 3.12 environment on Apple Silicon.
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r worker/requirements.txt
-```
-
-If you have the sibling `distributed-mlx-poc` checkout with the cached Qwen3 model, start the daemon from this repository with:
+Use Go 1.26.12 or later and Python 3.11 or 3.12. From the repository root, run:
 
 ```sh
-go run ./cmd/mesh -python .venv/bin/python \
-  -model ../distributed-mlx-poc/models/hf/hub/models--mlx-community--Qwen3-0.6B-4bit/snapshots/73e3e38d981303bc594367cd910ea6eb48349da8 \
-  -model-id qwen3
+python3 scripts/install.py
 ```
 
-For a different model, set `-model` to the directory containing its MLX `config.json`, tokenizer, and Safetensors weights.
+On Windows, run `py -3.12 scripts/install.py` from a Visual Studio developer shell. The llama.cpp build requires Git and a C++ compiler. The installer uses the system CMake or installs CMake into the llama.cpp environment when needed.
 
-Point a text Chat Completions client at `http://127.0.0.1:8080/v1`. List the loaded model with `GET /v1/models`. To try streaming directly:
+The installer selects MLX on Apple Silicon and llama.cpp on Windows or Linux. On Apple Silicon, use `--runtime both` to test a mixed route. Preview the selection with `--plan`. Mesh reads `.mesh-runtime/runtime.json` from the repository when launching a worker. For a custom installation directory, set `MESH_RUNTIME_CONFIG` to that directory's receipt.
+
+MLX serves Qwen3 and full-attention Llama stages. The llama.cpp adapter serves Qwen3 middle stages. A mixed route still needs MLX ingress and egress workers.
+
+The [vLLM stage experiment](docs/vllm-stage-experiment.md) uses one Linux CUDA middle worker in a static Qwen3 route alongside MLX. It includes an end-to-end benchmark for comparing the two routes.
+
+### Run a prebuilt worker package
+
+Extract the package for your platform and run `./mesh portal` from the extracted directory. On Windows, use `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) and click **Join cluster**. Packages include the Mesh executable, portable Python, and the platform’s stage runtime. They use the regular [Mesh data directory](#local-data-directory) for enrollment and model data.
+
+To replace a preview manually, stop its portal, extract the newer version to a separate directory, and run its Mesh executable with the same data directory. Keep the earlier version available if you need to switch back. Preview ZIP files have a SHA-256 checksum for integrity checks.
+
+To build a preview from the checkout, run the following on the target platform with Go and `uv` installed. Windows x64 builds also need Git, CMake, and a Visual Studio developer shell.
 
 ```sh
-curl -N http://127.0.0.1:8080/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"qwen3","messages":[{"role":"user","content":"Say hello in one sentence."}],"stream":true}'
+python3 scripts/package_worker.py --version 0.1.0-preview.1 --output-dir /path/to/releases
 ```
 
-The API supports text chat, streaming or complete responses, token limits, temperature, and top-p. It uses greedy decoding by default and accepts one generation at a time.
+### Leave a cluster or uninstall Mesh
+
+Stop the local Mesh portal, launcher, and any standalone workers before cleanup. The uninstaller previews its changes unless you pass `--yes`.
+
+```sh
+python3 scripts/uninstall.py                         # Preview full local cleanup
+python3 scripts/uninstall.py --yes                   # Remove the local installation and state
+python3 scripts/uninstall.py --leave /path/to/device --yes  # Remove one local cluster profile
+```
+
+On Windows, use `py -3.12` in place of `python3`. Full cleanup removes the Mesh runtime, legacy `.venv`, local identities and cluster state, downloaded models, and Mesh's Grafana, Prometheus, and Tempo containers and volumes. If you used observability, keep Docker running so cleanup can remove those resources. It preserves the source checkout and shared system dependencies. Include any custom Mesh state directories with `--state PATH` and a custom runtime destination with `--runtime-dir PATH`. Run a preview before deleting a state directory that contains imported or prepared models you want to keep.
+
+`--leave` keeps the runtime, model library, and other cluster profiles. Pass the directory containing the local profile and its credentials. External model libraries and manually stored certificates are outside that directory. Leaving is local. Other peers retain their own membership records and any admin-side revocation is separate. Rejoin with a new enrollment if you want to participate again.
+
+## Run the local API on Apple Silicon
 
 ### Run three MLX stages
 
 Use the existing three-stage Safetensors bundle from the sibling checkout:
 
 ```sh
-go run ./cmd/mesh -python .venv/bin/python \
+go run ./cmd/mesh \
   -stage-root ../distributed-mlx-poc/models/qwen3-0.6b-3stage-v2 \
   -model-id qwen3 -listen 127.0.0.1:8081
 ```
 
-The daemon reads the number of stages from `bundle-manifest.json`. It starts one process per contiguous layer range and verifies each worker's runtime shards before opening the API. The staged daemon uses the same requests as whole-model mode at `http://127.0.0.1:8081/v1`.
+The daemon reads the number of stages from `bundle-manifest.json`. It starts one process per contiguous layer range and verifies each worker's runtime shards before opening the API. The staged daemon serves chat requests at `http://127.0.0.1:8081/v1`.
 
 The workers exchange activations over the local MLX ring, which uses consecutive loopback ports starting at 32323. Use `-stage-port` to choose another starting port for a second staged daemon. After prefill, each stage saves its own KV cache in the requesting daemon's private temporary directory. If a stage fails after all snapshots are saved, the daemon rebuilds the local ring once, reloads the checkpoint, and replays emitted token IDs without sending them twice. The same API stream stays open during the attempt. If there is no complete checkpoint or recovery fails, the stream ends with an error.
 
@@ -57,14 +72,32 @@ Checkpoint files are isolated per request. The daemon removes them after complet
 
 See the [static QUIC route guide](docs/static-quic-route.md) for starting three independent stage peers and one local API requester, including the certificate setup and an optional standby stage. The [Kademlia guide](docs/kademlia-discovery.md) shows how to find those peers from a bootstrap address and a pinned model bundle.
 
+### Create a cluster and edit its model catalog
+
+Run `go run ./cmd/mesh portal` and open [Mesh home](http://127.0.0.1:8086/). Choose **Create cluster** to start a cluster or **Join cluster** on a worker device to import an invite. Saved local clusters and their Grafana links are also accessible from the main portal on macOS. The [signed catalog guide](docs/model-catalog.md) covers model approval, membership, and staged model setup. Joined requesters fetch the catalog through Kademlia, list approved aliases at `/v1/models`, and can check serving coverage at `/catalog/status`.
+
+The portal uses the installed runtime. A compute-enabled peer can [claim, download, and verify its own stage](docs/model-artifacts.md) from the signed catalog. Devices that only need the requester can join without installing an inference runtime.
+
+### Local data directory
+
+Models, downloaded stages, and cluster state live outside the checkout. The defaults are `~/Library/Application Support/AI Inference Mesh` on macOS, `%LOCALAPPDATA%\AI Inference Mesh` on Windows, and `$XDG_DATA_HOME/ai-inference-mesh` on Linux (`~/.local/share/ai-inference-mesh` if unset). Set `MESH_DATA_DIR` to an absolute directory before starting the portal or launcher, for example `export MESH_DATA_DIR=/Volumes/Models/mesh-data`.
+
+The data directory contains `device` for the Go portal, `portal` for the cluster launcher and its saved clusters, `cluster` for the default scripted cluster, and `models` for the prepared model library. Run the uninstaller with the same `MESH_DATA_DIR` to target that installation. Use `-dir` for an individual Go portal profile or `--library` for a separate model library.
+
+### Observe requests and recovery
+
+See the [observability guide](docs/observability.md) for request IDs, structured logs, local metrics, optional OTLP traces, and a LAN failover check. The [cluster portal](docs/observability.md#start-the-cluster-portal-with-observability) opens a local workspace for saved clusters, prepared models, Test chat, and the Grafana dashboard.
+
 ## How a request moves
 
-- **Membership.** SWIM probes peers and spreads membership changes within trusted groups. Scuttlebutt is optional for reconciling slow-changing placement hints. Each worker decides whether it can take a request when the coordinator asks for a reservation.
-- **Discovery.** Kademlia returns provider candidates for a whole-model revision or for each stage in a compatible bundle. Peers publish signed, expiring records after loading their weights. The receiving peer verifies the candidate and reserves capacity before starting prefill.
-- **Execution.** A whole-model peer can run inference locally. For a partitioned model, the selected MLX peers pass hidden-state activations directly over QUIC. Each stage holds its own session KV cache. The last stage samples each token and sends its ID to the first stage for the next decode step and to the receiving peer for client streaming.
-- **Recovery.** A stale or busy provider can be replaced before prefill. The local staged runtime can restore a complete post-prefill checkpoint once after worker loss. A fresh request starts with prefill when a checkpoint is unavailable or recovery fails.
+The [user journey and request diagram](docs/user-journey.md) follow enrollment, live stage placement, chat, and worker recovery on two or more laptops.
 
-Start with manually placed model bundles and interchangeable bootstrap peers. Public internet connectivity can use QUIC with distributed relay peers where direct connections are unavailable.
+- **Membership.** Public or private enrollment issues a certificate for the peer's own key. Portal-managed LAN peers use multicast DNS and bootstrap addresses to find each other. The enrollment key stays with the peer when its network address changes.
+- **Discovery.** Cluster-scoped Kademlia returns provider candidates and locates short-lived placement claims. Candidates resolve through the advertising peer. Claims remain separate from ready stage advertisements. The requester checks compatibility and reserves live capacity.
+- **Execution.** Workers pass activations directly to the next stage. The last stage samples a token and returns it to the requester. The requester feeds the token back to the first stage and streams the output to the client.
+- **Recovery.** The requester can replace a busy or unreachable provider before prefill. A distributed decode can restore a requestor-side post-prefill checkpoint and replay the emitted tokens once after losing a stage.
+
+Peers outside the LAN can use reachable bootstrap peers and relays. Model downloads still need an origin or cache peer that can carry the artifact's full size.
 
 See the [build breakdown](docs/build-breakdown.md) for component contracts, reuse points, and milestone acceptance checks.
 
@@ -72,5 +105,5 @@ See the [build breakdown](docs/build-breakdown.md) for component contracts, reus
 
 - **Give each component one job.** Cluster policy controls admission and approves models. Discovery returns candidate peer IDs. The session coordinator reserves and releases a route. The MLX worker owns capacity and execution. Keep these as modules in one peer daemon with a local MLX worker.
 - **Keep interfaces small and owned by their callers.** The coordinator needs provider lookup, worker reservation, execution, and release. Keep Kademlia records, QUIC messages, and MLX objects inside their adapters. Add interfaces at these boundaries when they support testing or a real alternative.
-- **Preserve behavior across interchangeable implementations.** Whole-model and layer workers share reservation, cancellation, and cleanup semantics. Cluster policies share an admission contract. Test those contracts with real adapters as well as test doubles.
+- **Preserve behavior across interchangeable implementations.** MLX and llama.cpp stage workers share reservation, cancellation, and cleanup semantics. Cluster policies share an admission contract. Test those contracts with real adapters as well as test doubles.
 - **Reuse where the behavior matches.** Use the existing model partitioner and MLX stage loader. Keep the scheduler independent of the transport and runtime so it can be tested without a network or GPU.

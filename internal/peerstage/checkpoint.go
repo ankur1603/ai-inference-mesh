@@ -1,16 +1,21 @@
 package peerstage
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+
+	"ai-inference-mesh/internal/checkpoint"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 const checkpointChunk = 1 << 20
-const maxCheckpoint = int64(8 << 30)
+const maxCheckpoint = int64(256 << 20)
+const maxRouteCheckpoint = int64(512 << 20)
 
 // maxSnapshot bounds transfer and disk usage even for Float32 activations.
 func (s stageInfo) maxSnapshot(position int) int64 {
@@ -18,16 +23,28 @@ func (s stageInfo) maxSnapshot(position int) int64 {
 		return 0
 	}
 	if int64(s.Hidden) > (maxCheckpoint-checkpointChunk)/int64(position)/4 {
-		return maxCheckpoint
+		return 0
 	}
 	return int64(s.Hidden)*4*int64(position) + checkpointChunk
+}
+
+func checkpointBudget(stages []stageInfo, position int) int64 {
+	available := maxRouteCheckpoint
+	for _, stage := range stages {
+		worst := stage.maxSnapshot(position)
+		if worst == 0 || worst > available {
+			return 0
+		}
+		available -= worst
+	}
+	return maxRouteCheckpoint - available
 }
 
 func readSnapshot(src io.Reader, limit int64, advance func(), consume func(frame, []byte) error) error {
 	var total int64
 	for {
 		advance()
-		message, data, err := readFrame(src)
+		message, data, err := readFrameBounds(src, controlHeader, checkpointChunk)
 		if err != nil {
 			return err
 		}
@@ -184,6 +201,32 @@ func replaySnapshot(l *link, path string, info stageInfo, position, firstToken i
 		}
 		_, _, err := expectFrame(l.stream, "restored")
 		return err
+	}
+	return nil
+}
+
+// saveRouteCheckpoint stores a complete set of prefill inputs before streaming.
+func saveRouteCheckpoint(ctx context.Context, p *route, dir string, tokens []int, lease *checkpoint.Lease) (err error) {
+	ctx, finish := telemetry.Start(ctx, "checkpoint.save")
+	total := 0
+	defer func() {
+		telemetry.Payload(ctx, "checkpoint.save", total)
+		finish(err, telemetry.Int("checkpoint_bytes", total))
+	}()
+	for rank, peer := range p.links {
+		path := snapshotPath(dir, rank)
+		if rank == 0 {
+			err = writeTokenInputs(path, tokens)
+		} else {
+			err = downloadSnapshot(peer, path, p.stages[rank], len(tokens), lease.Touch)
+			lease.Touch()
+		}
+		if err != nil {
+			return fmt.Errorf("save stage %d checkpoint: %w", rank, err)
+		}
+		if file, statErr := os.Stat(path); statErr == nil {
+			total += int(file.Size())
+		}
 	}
 	return nil
 }

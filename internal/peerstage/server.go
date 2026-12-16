@@ -3,6 +3,7 @@ package peerstage
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,30 +14,44 @@ import (
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
-	"mlx-inference-mesh/internal/inference"
+	"golang.org/x/sync/singleflight"
+
+	"ai-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/localworker"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 type stageServer struct {
 	info        stageInfo
+	identity    PeerIdentity
 	socket      string
 	credentials Credentials
 	mu          sync.Mutex
-	active      *stageSession
+	active      map[string]*stageSession
+	limit       int
+	drained     chan struct{}
+	workerEnd   bool
+	lookup      StageLookup
+	lifetime    context.Context
+	nextLookup  singleflight.Group
 }
 
 type stageSession struct {
-	id          string
-	ctx         context.Context
-	local       net.Conn
-	control     *quic.Stream
-	next        string
-	attached    bool
-	workerIO    sync.Mutex
-	inputMu     sync.Mutex
-	inputLog    *os.File
-	inputTokens int
-	rebuilt     int
+	id                 string
+	ctx                context.Context
+	local              net.Conn
+	control            stageStream
+	next               string
+	attached           bool
+	workerIO           sync.Mutex
+	inputMu            sync.Mutex
+	inputLog           *os.File
+	inputTokens        int
+	stats              *telemetry.WorkerStats
+	rebuilt            int
+	upstream           string
+	inputBytes         int64
+	checkpointTooLarge bool
 }
 
 // Registration describes a stage only after its worker and listener are ready.
@@ -45,106 +60,159 @@ type Registration struct {
 	Bundle  string
 	Rank    int
 	Address string
+	Drain   func() <-chan struct{}
 }
 
 // Serve exposes the verified local stage to authenticated peers.
-func Serve(ctx context.Context, address, socket, model string, credentials Credentials, ready func(Registration) error) error {
-	info, err := readWorkerInfo(ctx, socket)
+func Serve(ctx context.Context, address, socket, model string, slots int, credentials Credentials, identity PeerIdentity,
+	lookup StageLookup, ready func(Registration) error) error {
+	info, workerSlots, err := readWorkerInfo(ctx, socket)
 	if err != nil {
-		return fmt.Errorf("get local MLX stage: %w", err)
+		return fmt.Errorf("get local stage: %w", err)
 	}
 	info.Model = model
-	server := &stageServer{info: info, socket: socket, credentials: credentials}
-	listener, err := quic.ListenAddr(address, credentials.config, quicConfig())
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	if ready != nil {
-		if err := ready(Registration{Model: model, Bundle: info.Bundle, Rank: info.Rank, Address: listener.Addr().String()}); err != nil {
-			return err
-		}
-	}
-	log.Printf("stage %d of %d serving %s layers [%d, %d) on QUIC %s",
-		info.Rank, info.Stages, model, info.Start, info.End, listener.Addr())
-
-	for {
-		conn, err := listener.Accept(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
+	server := &stageServer{info: info, socket: socket, credentials: credentials, identity: identity,
+		lookup: lookup, lifetime: ctx,
+		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0}
+	publish := func(address string) error {
+		if ready != nil {
+			if err := ready(Registration{Model: model, Bundle: info.Bundle, Rank: info.Rank, Address: address, Drain: server.drain}); err != nil {
+				return err
 			}
-			return err
 		}
-		go server.handle(ctx, conn)
+		log.Printf("stage %d of %d serving %s layers [%d, %d) on QUIC %s",
+			info.Rank, info.Stages, model, info.Start, info.End, address)
+		log.Printf("stage %d of %d admits up to %d concurrent sessions", info.Rank, info.Stages, server.limit)
+		return nil
+	}
+	return credentials.serveStageStreams(ctx, address, publish, server.handle)
+}
+
+func (s *stageServer) drain() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained == nil {
+		s.drained = make(chan struct{})
+		if len(s.active) == 0 {
+			close(s.drained)
+		}
+	}
+	return s.drained
+}
+
+func (s *stageServer) admit(session *stageSession) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained != nil || len(s.active) >= s.limit {
+		return inference.ErrBusy
+	}
+	if s.active[session.id] != nil {
+		return errors.New("duplicate stage reservation")
+	}
+	s.active[session.id] = session
+	return nil
+}
+
+func (s *stageServer) release(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active[id] == nil {
+		return
+	}
+	delete(s.active, id)
+	if len(s.active) == 0 && s.drained != nil {
+		close(s.drained)
 	}
 }
 
-func readWorkerInfo(ctx context.Context, socket string) (stageInfo, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "unix", socket)
+func readWorkerInfo(ctx context.Context, socket string) (stageInfo, int, error) {
+	conn, err := localworker.DialStage(ctx, socket)
 	if err != nil {
-		return stageInfo{}, err
+		return stageInfo{}, 0, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(operationTimeout))
 	if err := writeFrame(conn, frame{Kind: "info"}, nil); err != nil {
-		return stageInfo{}, err
+		return stageInfo{}, 0, err
 	}
 	info, _, err := expectFrame(conn, "info")
 	if err != nil {
-		return stageInfo{}, err
+		return stageInfo{}, 0, err
 	}
 	if info.Stage == nil || info.Stage.Stages < 2 || info.Stage.Rank < 0 ||
 		info.Stage.Rank >= info.Stage.Stages || info.Stage.Hidden <= 0 {
-		return stageInfo{}, errors.New("worker did not report a valid stage identity")
+		return stageInfo{}, 0, errors.New("worker did not report a valid stage identity")
 	}
-	return *info.Stage, nil
+	return *info.Stage, info.SessionLimit, nil
 }
 
-func (s *stageServer) handle(ctx context.Context, conn *quic.Conn) {
-	// Keep the connection alive until the caller has consumed the last reply.
-	stop := context.AfterFunc(ctx, func() { _ = conn.CloseWithError(0, "peer stopping") })
-	defer stop()
-	stream, err := conn.AcceptStream(ctx)
-	if err != nil {
-		return
-	}
-	defer stream.Close()
+func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 	_ = stream.SetReadDeadline(time.Now().Add(operationTimeout))
-	initial, payload, err := readFrame(stream)
+	initial, payload, err := readFrameBounds(stream, controlHeader, 0)
 	if err == nil && len(payload) != 0 {
 		err = errors.New("unexpected initial payload")
 	}
 	if err == nil {
 		switch initial.Kind {
 		case "reserve":
-			err = s.control(conn.Context(), stream, initial)
-			if err == nil && conn.Context().Err() == nil {
+			err = s.observeSession(ctx, stream, initial)
+			if err == nil && ctx.Err() == nil {
 				_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
 				err = writeFrame(stream, frame{Kind: "released"}, nil)
 			}
 		case "attach":
-			err = s.attach(stream, initial.Session)
+			err = s.attach(ctx, stream, initial.Session)
+		case "find_next":
+			err = s.findNext(ctx, stream, initial)
 		case "status":
-			err = writeFrame(stream, frame{Kind: "info", Stage: &s.info}, nil)
+			s.mu.Lock()
+			active := len(s.active)
+			busy := s.drained != nil || active >= s.limit
+			s.mu.Unlock()
+			_ = stream.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			err = writeFrame(stream, frame{Kind: "info", Stage: &s.info, Busy: busy, Peer: &s.identity,
+				ActiveSessions: active, SessionLimit: s.limit}, nil)
 		default:
 			err = errors.New("unknown peer operation")
 		}
 	}
 	if err != nil {
 		_ = stream.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		var peer *failedStage
+		failure := frame{Kind: "error", Error: "stage operation failed"}
+		if errors.As(err, &peer) {
+			failure.FailedRank = &peer.rank
+		}
 		if errors.Is(err, inference.ErrBusy) {
-			_ = writeFrame(stream, frame{Kind: "busy"}, nil)
+			failure.Kind, failure.Error = "busy", ""
 		} else {
-			_ = writeFrame(stream, frame{Kind: "error", Error: "stage operation failed"}, nil)
 			log.Printf("stage %d: %v", s.info.Rank, err)
 		}
+		_ = writeFrame(stream, failure, nil)
 	}
 }
 
-func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request frame) error {
-	if len(request.Session) != 32 || request.Generation == nil ||
+func (s *stageServer) observeSession(ctx context.Context, stream stageStream, request frame) (err error) {
+	ctx, cancel := context.WithCancel(telemetry.Receive(ctx, request.Telemetry))
+	defer cancel()
+	ctx, finish := telemetry.Start(ctx, "worker.session", telemetry.Int("rank", s.info.Rank),
+		telemetry.String("model", s.info.Model))
+	// Record session only after validating it. The trace carries the request
+	// ID independently of the worker's reservation ID.
+	defer func() { finish(err) }()
+	return s.control(ctx, stream, request)
+}
+
+func validSessionID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func (s *stageServer) control(ctx context.Context, stream stageStream, request frame) (err error) {
+	if !validSessionID(request.Session) || request.Generation == nil ||
 		request.Generation.MaxTokens < 1 || request.Generation.MaxTokens > 4096 ||
 		request.Generation.Temperature < 0 || request.Generation.Temperature > 2 ||
 		request.Generation.TopP <= 0 || request.Generation.TopP > 1 || request.Seed < 0 || request.Seed > 0x7fffffff ||
@@ -153,15 +221,25 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 	}
 	stageCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	session := &stageSession{id: request.Session, ctx: stageCtx, control: stream, next: request.Next}
-	s.mu.Lock()
-	if s.active != nil {
-		s.mu.Unlock()
-		return inference.ErrBusy
+	session := &stageSession{
+		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx),
 	}
-	s.active = session
-	s.mu.Unlock()
+	if err := s.admit(session); err != nil {
+		return err
+	}
+	if session.next != "" {
+		go s.credentials.warm(stageCtx, session.next)
+	}
 	defer func() {
+		session.stats.Report(err)
+		if err == nil && stageCtx.Err() == nil && s.workerEnd && session.local != nil && session.workerIO.TryLock() {
+			// Release runtime state before making this reservation available again.
+			_ = session.local.SetDeadline(time.Now().Add(time.Second))
+			if writeFrame(session.local, frame{Kind: "end"}, nil) == nil {
+				_, _, _ = expectFrame(session.local, "ended")
+			}
+			session.workerIO.Unlock()
+		}
 		cancel()
 		session.inputMu.Lock()
 		session.removeInputLog()
@@ -169,13 +247,10 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 		if session.local != nil {
 			_ = session.local.Close()
 		}
-		s.mu.Lock()
-		s.active = nil
-		s.mu.Unlock()
+		s.release(session.id)
 	}()
 
-	var dialer net.Dialer
-	local, err := dialer.DialContext(stageCtx, "unix", s.socket)
+	local, err := localworker.DialStage(stageCtx, s.socket)
 	if err != nil {
 		return err
 	}
@@ -192,7 +267,7 @@ func (s *stageServer) control(ctx context.Context, stream *quic.Stream, request 
 	}
 	stop := context.AfterFunc(stageCtx, func() {
 		_ = local.Close()
-		stream.CancelRead(0)
+		_ = stream.SetReadDeadline(time.Now())
 	})
 	defer stop()
 	_ = local.SetDeadline(time.Now().Add(operationTimeout))
@@ -240,18 +315,28 @@ func (session *stageSession) removeInputLog() {
 func (session *stageSession) captureInput(count int, raw []byte) error {
 	session.inputMu.Lock()
 	defer session.inputMu.Unlock()
+	if session.checkpointTooLarge {
+		return nil
+	}
 	if session.inputLog == nil {
 		return errors.New("stage input log is closed")
 	}
 	body, packed := packActivation(raw)
+	const inputRecordOverhead = 256
+	if int64(len(body))+inputRecordOverhead > maxCheckpoint-session.inputBytes {
+		session.checkpointTooLarge = true
+		session.removeInputLog()
+		return nil
+	}
 	if err := writeFrame(session.inputLog, frame{Kind: "input", Count: count, Packed: packed}, body); err != nil {
 		return err
 	}
 	session.inputTokens += count
+	session.inputBytes += int64(len(body)) + inputRecordOverhead
 	return nil
 }
 
-func (session *stageSession) sendInputs(stream *quic.Stream, position int) error {
+func (session *stageSession) sendInputs(stream stageStream, position int) error {
 	session.inputMu.Lock()
 	defer session.inputMu.Unlock()
 	if session.inputLog == nil || position != session.inputTokens {
@@ -281,8 +366,17 @@ func (session *stageSession) sendInputs(stream *quic.Stream, position int) error
 	return writeFrame(stream, frame{Kind: "checkpoint_done"}, nil)
 }
 
-func (s *stageServer) checkpointCommand(session *stageSession, stream *quic.Stream, message frame, payload []byte) error {
+func (s *stageServer) checkpointCommand(session *stageSession, stream stageStream, message frame, payload []byte) error {
 	switch message.Kind {
+	case "bind_upstream":
+		s.mu.Lock()
+		if s.info.Rank == 0 || session.upstream != "" || session.attached || len(payload) != 0 || !validPeerFingerprint(message.Upstream) {
+			s.mu.Unlock()
+			return errors.New("invalid upstream binding")
+		}
+		session.upstream = message.Upstream
+		s.mu.Unlock()
+		return writeFrame(stream, frame{Kind: "bound"}, nil)
 	case "snapshot":
 		if len(payload) != 0 || s.info.maxSnapshot(message.Position) == 0 {
 			return errors.New("invalid checkpoint request")
@@ -313,7 +407,7 @@ func (s *stageServer) checkpointCommand(session *stageSession, stream *quic.Stre
 		if session.next == "" {
 			kind = "result"
 		}
-		if _, _, err := session.forward(step, payload, kind); err != nil {
+		if _, _, err := session.forward(step, payload, kind, "rebuild"); err != nil {
 			return err
 		}
 		session.rebuilt += message.Count
@@ -323,7 +417,7 @@ func (s *stageServer) checkpointCommand(session *stageSession, stream *quic.Stre
 		if session.next != "" || len(payload) != 0 || message.Position <= 0 || message.Position != session.rebuilt {
 			return errors.New("cannot resume an incomplete egress checkpoint")
 		}
-		if _, _, err := session.forward(message, nil, "restored"); err != nil {
+		if _, _, err := session.forward(message, nil, "restored", ""); err != nil {
 			return err
 		}
 		_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
@@ -333,18 +427,19 @@ func (s *stageServer) checkpointCommand(session *stageSession, stream *quic.Stre
 	}
 }
 
-func (s *stageServer) attach(stream *quic.Stream, id string) error {
+func (s *stageServer) attach(ctx context.Context, stream stageStream, id string) error {
 	s.mu.Lock()
-	session := s.active
-	if s.info.Rank == 0 || session == nil || session.id != id || session.local == nil || session.attached {
+	session := s.active[id]
+	if s.info.Rank == 0 || session == nil || session.local == nil || session.attached ||
+		session.upstream == "" || session.upstream != authenticatedPeer(ctx) {
 		s.mu.Unlock()
 		return errors.New("no matching stage reservation")
 	}
 	session.attached = true
 	s.mu.Unlock()
 	stop := context.AfterFunc(session.ctx, func() {
-		stream.CancelRead(0)
-		stream.CancelWrite(0)
+		_ = stream.SetReadDeadline(time.Now())
+		_ = stream.SetWriteDeadline(time.Now())
 	})
 	defer stop()
 	if err := writeFrame(stream, frame{Kind: "attached"}, nil); err != nil {
@@ -353,7 +448,7 @@ func (s *stageServer) attach(stream *quic.Stream, id string) error {
 	return s.drive(session, stream, false)
 }
 
-func (s *stageServer) drive(session *stageSession, upstream *quic.Stream, ingress bool) error {
+func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress bool) error {
 	var downstream *link
 	defer func() {
 		if downstream != nil {
@@ -412,7 +507,11 @@ func (s *stageServer) drive(session *stageSession, upstream *quic.Stream, ingres
 		if session.next == "" {
 			kind = "result"
 		}
-		reply, data, err := session.forward(message, payload, kind)
+		phase := "decode"
+		if message.Prefill {
+			phase = "prefill"
+		}
+		reply, data, err := session.forward(message, payload, kind, phase)
 		if err != nil {
 			return err
 		}
@@ -423,25 +522,27 @@ func (s *stageServer) drive(session *stageSession, upstream *quic.Stream, ingres
 			}
 		} else {
 			if downstream == nil {
-				downstream, err = s.credentials.connect(session.ctx, session.next)
+				downstream, err = s.credentials.connect(session.ctx, session.next, "activation")
 				if err != nil {
-					return err
+					return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 				}
 				downstream.deadline()
 				if err := writeFrame(downstream.stream, frame{Kind: "attach", Session: session.id}, nil); err != nil {
-					return err
+					return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 				}
-				if _, _, err := expectFrame(downstream.stream, "attached"); err != nil {
-					return err
+				if reply, _, err := expectFrame(downstream.stream, "attached"); err != nil {
+					return s.downstreamFailure(session.ctx, downstream, reply, err)
 				}
 			}
+			started := time.Now()
 			downstream.deadline()
 			if err := writeFrame(downstream.stream, reply, data); err != nil {
-				return err
+				return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 			}
-			if _, _, err := expectFrame(downstream.stream, "ack"); err != nil {
-				return err
+			if reply, _, err := expectFrame(downstream.stream, "ack"); err != nil {
+				return s.downstreamFailure(session.ctx, downstream, reply, err)
 			}
+			session.stats.Downstream(phase, time.Since(started), len(data))
 		}
 		_ = upstream.SetWriteDeadline(time.Now().Add(operationTimeout))
 		if err := writeFrame(upstream, frame{Kind: "ack"}, nil); err != nil {
@@ -450,12 +551,21 @@ func (s *stageServer) drive(session *stageSession, upstream *quic.Stream, ingres
 	}
 }
 
-func (session *stageSession) forward(message frame, payload []byte, replyKind string) (frame, []byte, error) {
+func (session *stageSession) forward(message frame, payload []byte, replyKind, phase string) (frame, []byte, error) {
 	session.workerIO.Lock()
 	defer session.workerIO.Unlock()
+	if phase != "" && session.stats != nil {
+		started := time.Now()
+		defer func() { session.stats.IPC(phase, time.Since(started)) }()
+	}
 	_ = session.local.SetDeadline(time.Now().Add(operationTimeout))
 	if err := writeFrame(session.local, message, payload); err != nil {
 		return frame{}, nil, err
 	}
-	return expectFrame(session.local, replyKind)
+	reply, data, err := expectFrame(session.local, replyKind)
+	if err == nil {
+		session.stats.Sample(phase, reply.WorkerProfile)
+		reply.WorkerProfile = nil
+	}
+	return reply, data, err
 }

@@ -1,0 +1,508 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"ai-inference-mesh/internal/catalogui"
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/discovery"
+	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/peerstage"
+)
+
+const ownerSettingsFile = "portal-owner.json"
+
+var errPeerIP = errors.New("enter a peer IP address assigned to this laptop")
+
+type ownerSettings struct {
+	Name, Mode, IP      string
+	DiskMiB, WeightsMiB int64
+	CPUThreads          int
+	DiscoveryPort       int
+	EnrollmentPort      int
+	QUICPort            int
+	Stopped             bool `json:",omitempty"`
+}
+
+type devicePortal struct {
+	ctx                                 context.Context
+	dir, token                          string
+	stageRuntime                        installedRuntime
+	discoveryPort, enrollPort, peerPort int
+	pages                               joinedCatalog
+	mu                                  sync.Mutex
+	owner                               *ownerSettings
+	admin                               localAdmin
+	starting, stopping                  bool
+	startError                          string
+	members                             http.Handler
+	done                                chan struct{}
+	stopOwner                           context.CancelFunc
+	activeIP                            string
+	managed                             *managedClusters
+	managedUnavailable                  bool
+}
+
+func runDevicePortal(args []string) error {
+	flags := flag.NewFlagSet("mesh portal", flag.ContinueOnError)
+	dir := flags.String("dir", "", "local Mesh state directory (defaults to device under MESH_DATA_DIR or the platform data directory)")
+	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address")
+	launcher := flags.String("managed-launcher", "", "path to the saved-cluster launcher (automatically discovered from the checkout for the default device)")
+	flags.String("llama-server", "", "deprecated compatibility option")
+	python := flags.String("mlx-python", "", "override the installed stage worker Python")
+	mlxScript := flags.String("mlx-worker", "", "override the installed stage worker script")
+	flags.String("models-dir", "", "deprecated compatibility option")
+	wan := flags.Bool("wan", false, "use the invite's bootstrap peers as public relays when joining")
+	dhtPort := flags.Int("discovery-port", 41002, "owner's peer discovery TCP port")
+	enrollPort := flags.Int("enroll-port", 8094, "owner's peer enrollment HTTPS port")
+	peerPort := flags.Int("peer-port", 0, "owner's libp2p QUIC port; zero selects an available port")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 || *dhtPort < 1 || *dhtPort > 65535 ||
+		*enrollPort < 1 || *enrollPort > 65535 || *dhtPort == *enrollPort || *peerPort < 0 || *peerPort > 65535 {
+		return errors.New("provide valid distinct discovery and enrollment ports and a valid QUIC port")
+	}
+	defaultDevice := *dir == ""
+	if defaultDevice {
+		root, err := meshDataRoot()
+		if err != nil {
+			return fmt.Errorf("locate Mesh data (set MESH_DATA_DIR or -dir): %w", err)
+		}
+		*dir = filepath.Join(root, "device")
+		if os.Getenv("MESH_DATA_DIR") == "" {
+			if _, err := os.Stat(*dir); errors.Is(err, os.ErrNotExist) {
+				if prior, err := os.Stat("mesh-device"); err == nil && prior.IsDir() {
+					return errors.New("existing state found in ./mesh-device; pass -dir ./mesh-device to reopen it or move it to the new data directory")
+				}
+			}
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	lock, err := portalLock(ctx, *dir, ".device-portal.lock")
+	if err != nil {
+		return fmt.Errorf("lock local Mesh state: %w", err)
+	}
+	defer lock.Close()
+	admin, err := loadPortalAdmin(*dir)
+	if err != nil {
+		return err
+	}
+	runtimes, err := readRuntimes()
+	if err != nil {
+		return err
+	}
+	rt := runtimes.selected()
+	if *python != "" {
+		rt.Python = *python
+	}
+	if *mlxScript != "" {
+		rt.Script = *mlxScript
+	}
+	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt,
+		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin}
+	saved, err := os.ReadFile(filepath.Join(d.author(), ownerSettingsFile))
+	if err == nil {
+		if err := json.Unmarshal(saved, &d.owner); err != nil || d.owner == nil {
+			return errors.New("invalid saved cluster settings")
+		}
+		if !d.owner.Stopped {
+			d.startOwner()
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	defer func() {
+		stop()
+		d.mu.Lock()
+		done := d.done
+		d.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+	}()
+
+	script := *launcher
+	if script == "" && defaultDevice && runtime.GOOS != "windows" {
+		if info, err := os.Stat(defaultManagedLauncher); err == nil && info.Mode().IsRegular() {
+			script = defaultManagedLauncher
+		}
+	}
+	if script != "" {
+		d.managed, err = openManagedClusters(ctx, script)
+		if err != nil {
+			d.managedUnavailable = true
+			log.Printf("saved clusters unavailable: %v", err)
+		} else {
+			defer d.managed.close()
+		}
+	}
+
+	var join, manualJoin http.Handler
+	if d.owner == nil {
+		var closeJoin func()
+		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime})
+		if err != nil {
+			return err
+		}
+		defer closeJoin()
+		manualJoin = catalogui.JoinPortal(d.joinState())
+	}
+	return serveAt(ctx, *listen, "Mesh portal", "/", d.routes(join, manualJoin), nil)
+}
+
+func (d *devicePortal) author() string    { return filepath.Join(d.dir, "owner") }
+func (d *devicePortal) joinState() string { return filepath.Join(d.dir, "joined") }
+
+// hasJoin detects an active, pending, or manually imported membership in this state.
+func (d *devicePortal) hasJoin() (bool, error) {
+	for _, file := range []string{"enrollment.json", cluster.DescriptorFile} {
+		if _, err := os.Stat(filepath.Join(d.joinState(), file)); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP(), Disk: "32768"}
+	if d.owner != nil {
+		view.Saved, view.Starting, view.Name, view.Error = true, d.starting || d.stopping, d.owner.Name, d.startError
+		if d.owner.IP != view.DetectedIP && ipCanBind(net.ParseIP(d.owner.IP)) {
+			view.IP = d.owner.IP
+		}
+	} else {
+		view.Managed = d.managed != nil
+		joined, err := d.hasJoin()
+		if err != nil || joined {
+			view.Joined, view.Error = true, "This workspace already has a cluster profile. Open Mesh home to use it."
+			catalogui.RenderCreate(w, http.StatusConflict, view)
+			return
+		}
+	}
+	catalogui.RenderCreate(w, http.StatusOK, view)
+}
+
+func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
+		http.Error(w, "Invalid create cluster form", http.StatusForbidden)
+		return
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.owner != nil {
+		if !d.starting && !d.stopping {
+			settings := *d.owner
+			if r.PostForm.Has("ip") {
+				view := catalogui.CreateView{Saved: true, Token: d.token, Name: settings.Name,
+					IP: strings.TrimSpace(r.PostForm.Get("ip")), DetectedIP: defaultPeerIP()}
+				ip, err := selectedPeerIP(view.IP, view.DetectedIP)
+				if err != nil {
+					view.Error, view.PeerIPError = err.Error(), true
+					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+					return
+				}
+				settings.IP = ip
+			}
+			if settings.IP != d.owner.IP || settings.Stopped {
+				settings.Stopped = false
+				if err := writeOwnerSettings(d.author(), settings); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				d.owner = &settings
+			}
+			if d.members == nil {
+				d.startOwner()
+			} else if d.activeIP != settings.IP {
+				d.starting = true
+				d.stopOwner()
+			}
+		}
+		http.Redirect(w, r, "/create", http.StatusSeeOther)
+		return
+	}
+	if joined, err := d.hasJoin(); err != nil || joined {
+		http.Error(w, "This workspace already has a cluster profile", http.StatusConflict)
+		return
+	}
+	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),
+		IP: strings.TrimSpace(r.PostForm.Get("ip")), DetectedIP: defaultPeerIP(),
+		Disk: r.PostForm.Get("disk"), Compute: r.PostForm.Get("compute") == "on"}
+	settings, err := parseOwnerSettings(view)
+	if err == nil {
+		settings.DiscoveryPort, settings.EnrollmentPort, settings.QUICPort = d.discoveryPort, d.enrollPort, d.peerPort
+		err = d.saveOwner(settings)
+	}
+	if err != nil {
+		view.Error = err.Error()
+		view.PeerIPError = errors.Is(err, errPeerIP)
+		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		return
+	}
+	d.owner = &settings
+	d.startOwner()
+	http.Redirect(w, r, "/create", http.StatusSeeOther)
+}
+
+func parseOwnerSettings(view catalogui.CreateView) (ownerSettings, error) {
+	if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
+		return ownerSettings{}, errors.New("Enter a cluster name and choose who can join.")
+	}
+	ip, err := selectedPeerIP(view.IP, view.DetectedIP)
+	if err != nil {
+		return ownerSettings{}, err
+	}
+	disk, err := strconv.ParseInt(view.Disk, 10, 64)
+	if err != nil || disk < 1 || disk > 1<<20 {
+		return ownerSettings{}, errors.New("Enter a model cache limit from 1 to 1048576 MiB.")
+	}
+	s := ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: disk}
+	if view.Compute {
+		s.WeightsMiB, s.CPUThreads = catalogui.OwnerComputeBudgets()
+		if s.WeightsMiB == 0 {
+			return ownerSettings{}, errors.New("RAM detection is unavailable. Create a storage-only owner and enroll a compute worker.")
+		}
+	}
+	return s, nil
+}
+
+func selectedPeerIP(override, detected string) (string, error) {
+	address := override
+	if address == "" {
+		address = detected
+	}
+	ip := net.ParseIP(address)
+	if !ipCanBind(ip) {
+		return "", errPeerIP
+	}
+	return ip.String(), nil
+}
+
+func (d *devicePortal) saveOwner(settings ownerSettings) error {
+	staging, err := os.MkdirTemp(d.dir, ".create-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	author := filepath.Join(staging, "owner")
+	if _, err := cluster.Create(author, settings.Name, nil); err != nil {
+		return err
+	}
+	if err := writeOwnerSettings(author, settings); err != nil {
+		return err
+	}
+	return os.Rename(author, d.author())
+}
+
+func writeOwnerSettings(author string, settings ownerSettings) error {
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return cluster.WritePrivate(filepath.Join(author, ownerSettingsFile), raw)
+}
+
+func ipCanBind(ip net.IP) bool {
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(ip.String(), "0"))
+	if err != nil {
+		return false
+	}
+	listener.Close()
+	return true
+}
+
+func (d *devicePortal) startOwner() {
+	d.starting, d.startError = true, ""
+	done := make(chan struct{})
+	d.done = done
+	settings := *d.owner
+	ownerCtx, stop := context.WithCancel(d.ctx)
+	d.stopOwner, d.activeIP = stop, settings.IP
+	go func() {
+		defer close(done)
+		err := d.serveOwner(ownerCtx, settings)
+		stopping := ownerCtx.Err() != nil
+		stop()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.starting, d.stopping, d.members = false, false, nil
+		if d.ctx.Err() == nil && !d.owner.Stopped && d.owner.IP != settings.IP {
+			d.startOwner()
+			return
+		}
+		if !stopping {
+			d.startError = "The cluster worker stopped."
+			if err != nil {
+				d.startError = err.Error()
+			}
+		}
+	}()
+}
+
+func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) error {
+	author, ip := d.author(), net.ParseIP(settings.IP)
+	if ip == nil {
+		return errors.New("invalid saved peer IP")
+	}
+	discoveryPort, enrollPort := settings.DiscoveryPort, settings.EnrollmentPort
+	if discoveryPort == 0 {
+		discoveryPort = d.discoveryPort
+	}
+	if enrollPort == 0 {
+		enrollPort = d.enrollPort
+	}
+	peerPort := settings.QUICPort
+	if peerPort == 0 {
+		peerPort = d.peerPort
+	}
+
+	ca, caKey, err := loadEnrollmentCA(filepath.Join(author, "enrollment"), "", "")
+	if err != nil {
+		return err
+	}
+	authority, err := enrollment.NewAuthority(ca, caKey)
+	if err != nil {
+		return err
+	}
+	desc, err := cluster.ReadDescriptor(author)
+	if err != nil {
+		return err
+	}
+	existing, err := os.ReadFile(filepath.Join(author, enrollment.PeerKey))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	cert, key, err := authority.OwnerCredentials(cluster.LoginName(), settings.IP, desc.Body.ID, existing)
+	if err != nil {
+		return err
+	}
+	for file, raw := range map[string][]byte{enrollment.PeerCA: ca, enrollment.PeerCert: cert, enrollment.PeerKey: key} {
+		if err := cluster.WritePrivate(filepath.Join(author, file), raw); err != nil {
+			return err
+		}
+	}
+	bindIP := ip
+	if !ip.IsLoopback() {
+		bindIP = net.IPv4zero
+		if ip.To4() == nil {
+			bindIP = net.IPv6zero
+		}
+	}
+	config := managedWorkerConfig(author, bindIP, discoveryPort, nil, false)
+	config.memberLeaf = ownerMembership(authority, cluster.LoginName(), settings.IP, desc.Body.ID, key, cert)
+	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, d.stageRuntime)
+	family := "ip6"
+	if bindIP.To4() != nil {
+		family = "ip4"
+	}
+	config.discovery.ListenQUIC = fmt.Sprintf("/%s/%s/udp/%d/quic-v1", family, bindIP, peerPort)
+	config.source = filepath.Join(author, cluster.CatalogFile)
+	return config.runAutomatic(ctx, execution, func(store *cluster.Store, node *discovery.Node, creds peerstage.Credentials, identity peerstage.PeerIdentity, workerCache func() map[string]string) (func(), error) {
+		editor, err := catalogui.New(author, store, node.CapacityOffers)
+		if err != nil {
+			return nil, err
+		}
+		endpoint := net.JoinHostPort(settings.IP, strconv.Itoa(enrollPort))
+		family := "ip6"
+		if ip.To4() != nil {
+			family = "ip4"
+		}
+		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
+		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
+			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode, seeds: []string{seed},
+		}, "/cluster")
+		if err != nil {
+			return nil, err
+		}
+		detach, err := d.pages.attachEditor(store, node, creds, identity, d.admin.protect(editor), workerCache)
+		if err != nil {
+			closeIssuer()
+			return nil, err
+		}
+		d.mu.Lock()
+		d.members, d.starting = members, false
+		d.mu.Unlock()
+		return func() { closeIssuer(); detach() }, nil
+	})
+}
+
+func ownerMembership(authority enrollment.Authority, name, ip, id string, key, initial []byte) func() ([]byte, error) {
+	var mu sync.Mutex
+	var leaf *x509.Certificate
+	raw := initial
+	return func() ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if leaf == nil || time.Until(leaf.NotAfter) <= time.Hour {
+			if leaf != nil {
+				next, _, err := authority.OwnerCredentials(name, ip, id, key)
+				if err != nil {
+					return nil, err
+				}
+				raw = next
+			}
+			block, _ := pem.Decode(raw)
+			if block == nil {
+				return nil, errors.New("invalid owner certificate")
+			}
+			next, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return nil, err
+			}
+			leaf = next
+		}
+		return leaf.Raw, nil
+	}
+}
+
+func defaultPeerIP() string {
+	ifaces, _ := net.Interfaces()
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, _ := iface.Addrs()
+		for _, addr := range addresses {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.To4() != nil && ip.IsPrivate() {
+				return ip.String()
+			}
+		}
+	}
+	return "127.0.0.1"
+}

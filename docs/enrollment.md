@@ -1,0 +1,51 @@
+# Enroll a Mesh device
+
+Install a runtime on devices that will run model stages.
+
+## Join through the browser
+
+On the cluster owner's machine, the requester can serve **Join**, **Members**, **Cluster status**, **Test Chat**, and the OpenAI-compatible API from one local address. Use the running cluster's peer CA and choose an enrollment address reachable by the joining laptops.
+
+```sh
+mesh -cluster-state "$MESH_REQUESTER" -listen 127.0.0.1:8085 \
+  -discovery-seeds "$MESH_SEED" \
+  -peer-ca "$MESH_TLS/ca.pem" -peer-cert "$MESH_TLS/requestor.pem" \
+  -peer-key "$MESH_TLS/requestor.key" -peer-ca-key "$MESH_TLS/ca.key" \
+  -enrollment-author "$MESH_AUTHOR" -enroll-mode private \
+  -enroll-listen 192.168.1.20:8093 -enroll-url https://192.168.1.20:8093 \
+  -join-state ./local-worker-state
+```
+
+Open [Mesh home](http://127.0.0.1:8085/) and choose **Members and invites**. The same requester can use **Join a cluster** to enroll its local worker into the configured cluster. Set `-enroll-mode public` for automatic issuance. Shut down a standalone issuer before launching a requester that takes over its peer enrollment address and author state.
+
+For standalone membership administration, use `mesh cluster enrollment-portal` with the existing CA and bootstrap address.
+
+```sh
+mesh cluster enrollment-portal -dir "$MESH_AUTHOR" \
+  -listen 127.0.0.1:8092 -enroll-listen 192.168.1.20:8093 \
+  -enroll-url https://192.168.1.20:8093 -mode private \
+  -discovery-seeds "$MESH_SEED" \
+  -peer-ca "$MESH_TLS/ca.pem" -peer-ca-key "$MESH_TLS/ca.key"
+```
+
+Open [Enrollment admin](http://127.0.0.1:8092/members), download the invite, and share it with the joining laptop. Share the trusted cluster ID through a separate trusted channel. With `-mode private`, approve the request on that page. With `-mode public`, the enrollment endpoint automatically issues a certificate to a laptop presenting a valid invite. Public enrollment requires a reachable endpoint and distribution of the public invite.
+
+Run the join portal on the joining laptop.
+
+```sh
+mesh cluster join-portal -dir ./node-state
+```
+
+```powershell
+.\mesh.exe cluster join-portal -dir .\node-state
+```
+
+Open [Join a cluster](http://127.0.0.1:8086/enroll), upload the invite, enter the cluster ID, and choose a node name and resource budgets. The form shows the logical CPUs available on the joining device and how many inference threads each option offers. **Light** defaults to 25% of logical CPUs and **More compute** uses 50%, both rounded down with a minimum of one thread. **Custom** accepts any whole number from one to the number of logical CPUs. These settings control llama.cpp inference threads.
+
+The model cache defaults to **32 GiB**. Adjust the limit to the size of the models you expect to cache and the drive's free space. Mesh uses the space as it downloads models.
+
+The memory selector shows detected RAM. **Light** offers 25% of RAM for model weights, **More compute** offers 50%, and **Custom** takes a model-weight limit in MiB. **Requester only** is selected initially. Choose a memory budget to serve stages. The budget limits the model weight file size. The runtime and KV cache need additional RAM, and the disk budget must accommodate the downloaded model.
+
+The laptop generates and keeps its own private key. Once the issuer signs its certificate, the portal can start a staged worker using the installed runtime. Open [Cluster status and Test Chat](http://127.0.0.1:8086/catalog/status) or use the local OpenAI-compatible API at `http://127.0.0.1:8086/v1`. Keep the portal running to keep the worker online.
+
+Portal-managed peers use the enrollment key for transport identity. A LAN address change can be recovered through multicast discovery where the network permits it, or through a reachable bootstrap peer. On the owner, use **Cluster network address** to update the issuer and download a current invite. An existing member can import it under **Refresh connection settings** to update addresses while keeping the same enrolled key and resource budgets. If its certificate has expired, the portal uses the same key to request a replacement and follows the cluster's approval policy. The issuer rotates expired invite downloads and its HTTPS certificate.

@@ -1,0 +1,195 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"time"
+
+	"ai-inference-mesh/internal/discovery"
+	"ai-inference-mesh/internal/localworker"
+	"ai-inference-mesh/internal/peerstage"
+	"ai-inference-mesh/internal/placement"
+	"ai-inference-mesh/internal/telemetry"
+)
+
+type stageWorker struct {
+	python, script, listen, advertise string
+	backend                           string
+	options                           []string
+	creds                             peerstage.Credentials
+	identity                          peerstage.PeerIdentity
+	node                              *discovery.Node
+}
+
+// serveStageProcess owns the private IPC endpoint and stops peer listeners when the
+// stage runtime exits.
+func serveStageProcess(ctx context.Context, python string, args []string, slots int, serve func(context.Context, string) error) error {
+	base := "/tmp"
+	if runtime.GOOS == "windows" {
+		base = ""
+	}
+	scratch, err := os.MkdirTemp(base, "mesh-stage-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	socket := filepath.Join(scratch, "worker.sock")
+	process := localworker.NewProcess(python, args, socket, "MESH_STAGE_RESERVED_SESSIONS="+strconv.Itoa(slots))
+	defer process.Close()
+	if err := process.Ensure(ctx); err != nil {
+		return err
+	}
+	serveCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- serve(serveCtx, socket) }()
+	select {
+	case err := <-done:
+		return err
+	case <-process.Done():
+		stop()
+		<-done
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("stage worker stopped")
+	}
+}
+
+type stagePublication struct {
+	stage discovery.Stage
+	drain func() <-chan struct{}
+}
+
+func (w stageWorker) serve(ctx context.Context, root, model string, rank int, retire <-chan struct{}) error {
+	lease, slots, err := stageAdmission(ctx, root, rank, w.backend)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	args := []string{w.script, "--stage-root", root, "--stage-index", strconv.Itoa(rank),
+		"--context-limit", strconv.Itoa(placement.ContextTokens)}
+	args = append(args, w.options...)
+	return serveStageProcess(ctx, w.python, args, slots, func(ctx context.Context, socket string) error {
+		stageCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		published := make(chan stagePublication, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- peerstage.Serve(stageCtx, w.listen, socket, model, slots, w.creds, w.identity, freshStageLookup(w.node), func(reg peerstage.Registration) error {
+				select {
+				case <-retire:
+					return context.Canceled
+				default:
+				}
+				if w.node == nil {
+					return nil
+				}
+				stage := discovery.Stage{Model: reg.Model, Bundle: reg.Bundle, Rank: reg.Rank}
+				address := reg.Address
+				if w.advertise != "" {
+					address = w.advertise
+				}
+				if err := w.node.Publish(stage, address); err != nil {
+					return err
+				}
+				published <- stagePublication{stage, reg.Drain}
+				telemetry.Placement(ctx, telemetry.PlacementReady)
+				return nil
+			})
+		}()
+		unpublish := func() {
+			select {
+			case p := <-published:
+				w.node.Unpublish(p.stage)
+			default:
+			}
+		}
+		defer unpublish()
+		select {
+		case err := <-done:
+			return err
+		case <-retire:
+			select {
+			case p := <-published:
+				w.node.Unpublish(p.stage)
+				select {
+				case <-p.drain():
+				case <-ctx.Done():
+				}
+			default:
+			}
+			stop()
+			return <-done
+		}
+	})
+}
+
+func (w stageWorker) run(ctx context.Context, p provisioner) error {
+	if p.rank == -1 && len(w.options) == 0 {
+		host, err := placement.OpenHost()
+		if err != nil {
+			return err
+		}
+		cluster, _ := p.store.Current()
+		clusterID := cluster.Body.Cluster
+		if clusterID == "" {
+			clusterID = p.store.Descriptor.Body.ID
+		}
+		p.node.AdvertiseCapacity(ctx, func(ctx context.Context) (placement.Offer, error) {
+			return host.Offer(ctx, clusterID, p.cache, p.weights, p.disk)
+		})
+	}
+	p.retry = make(map[discovery.Stage]time.Time)
+	for ctx.Err() == nil {
+		prepared, err := p.wait(ctx)
+		if err != nil {
+			return err
+		}
+		err = w.serveAssignment(ctx, p, prepared)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("stage %s/%d stopped: %v", prepared.stage.Model, prepared.stage.Rank, err)
+			p.retry[prepared.stage] = time.Now().Add(30 * time.Second)
+		}
+	}
+	return ctx.Err()
+}
+
+func (w stageWorker) serveAssignment(ctx context.Context, p provisioner, prepared provisionedStage) error {
+	if prepared.claim != nil {
+		defer prepared.claim.Release()
+	}
+	session, stop := context.WithCancel(ctx)
+	defer stop()
+	result := make(chan error, 1)
+	retire := make(chan struct{})
+	go func() { result <- w.serve(session, prepared.root, prepared.stage.Model, prepared.stage.Rank, retire) }()
+	for {
+		changed := p.store.Changed()
+		catalog, _ := p.store.Current()
+		if !slices.Contains(catalog.Body.Models, prepared.model) {
+			close(retire)
+			<-result
+			return nil
+		}
+		select {
+		case err := <-result:
+			if err == nil && ctx.Err() == nil {
+				return fmt.Errorf("stage listener stopped")
+			}
+			return err
+		case <-ctx.Done():
+			stop()
+			<-result
+			return ctx.Err()
+		case <-changed:
+		}
+	}
+}

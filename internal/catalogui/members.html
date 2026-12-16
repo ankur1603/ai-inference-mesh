@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Members and invites · AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+{{template "device-shell"}}
+<main id="main" class="members-page stack">
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    {{if .ClusterPage}}<a href="/">Clusters</a><span aria-hidden="true">/</span><a href="{{.ClusterPage}}">{{.Cluster}}</a><span aria-hidden="true">/</span>{{end}}
+    <span aria-current="page">Members and invites</span>
+  </nav>
+  <header class="heading">
+    <div><h1>Members and invites</h1><p>{{.Cluster}}</p></div>
+    <span class="pill">{{if eq .Mode "private"}}Private cluster{{else}}Public cluster{{end}}</span>
+  </header>
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+
+  <section class="members-invite" aria-labelledby="invite-heading">
+    <div>
+      <h2 id="invite-heading">Invite a device</h2>
+      <p>Send the invite file and share the trusted cluster ID separately.</p>
+      <p class="hint">{{if eq .Mode "private"}}You’ll approve each join request below.{{else}}Devices with a valid invite are approved automatically.{{end}}</p>
+      <a class="button" href="/members/invite">Download invite</a>
+    </div>
+    <div class="cluster-id-block">
+      <h3>Trusted cluster ID</h3>
+      <code>{{.ClusterID}}</code>
+    </div>
+  </section>
+
+  <section id="join-requests" aria-labelledby="requests-heading">
+    <div class="section-heading">
+      <h2 id="requests-heading">Join requests{{if .Pending}} <span class="pill">{{len .Pending}} pending</span>{{end}}</h2>
+      <a href="/members#join-requests">Refresh requests</a>
+    </div>
+    {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+    {{$token := .Token}}
+    <ul class="member-list">
+      {{range .Pending}}
+      <li class="member-row">
+        {{template "member-summary" .}}
+        <form class="actions" method="post" action="/members" aria-label="Decide join request for {{.Request.Name}}">
+          <input type="hidden" name="token" value="{{$token}}">
+          <input type="hidden" name="id" value="{{.ID}}">
+          <button name="decision" value="approve">Approve</button>
+          <button name="decision" value="reject" class="secondary">Decline</button>
+        </form>
+      </li>
+      {{end}}
+    </ul>
+    {{if not .Pending}}<p class="muted">No pending requests.</p>{{end}}
+  </section>
+
+  <section aria-labelledby="approved-heading">
+    <div class="section-heading"><h2 id="approved-heading">Approved devices{{if .Approved}} <span class="pill">{{len .Approved}}</span>{{end}}</h2></div>
+    {{if .Approved}}<p class="hint">These devices have enrollment approval. Check Cluster status for serving availability.</p>{{end}}
+    <ul class="member-list">
+      {{range .Approved}}<li class="member-row">{{template "member-summary" .}}</li>{{end}}
+    </ul>
+    {{if not .Approved}}<p class="muted">No other devices have been approved yet.</p>{{end}}
+  </section>
+
+  {{if .History}}
+  <section aria-label="Request history">
+    <details>
+      <summary>Declined and expired requests ({{len .History}})</summary>
+      <ul class="member-list">
+        {{range .History}}<li class="member-row">{{template "member-summary" .Entry}}<span class="pill">{{.Label}}</span></li>{{end}}
+      </ul>
+    </details>
+  </section>
+  {{end}}
+</main>
+</body>
+</html>
+
+{{define "member-summary"}}
+<div class="member-summary">
+  <h3>{{.Request.Name}}</h3>
+  <p class="muted">{{if .Request.Platform}}{{.Request.Platform}} · {{end}}<code>{{.Status.IP}}</code>
+    {{if not .Created.IsZero}} · Requested <time datetime="{{.Created.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Created.UTC.Format "02 Jan 2006, 15:04 UTC"}}</time>{{end}}</p>
+  {{if .Request.WeightsMiB}}
+    <p class="hint">{{memorySize .Request.WeightsMiB}} for model weights · {{memorySize .Request.DiskMiB}} for model cache{{if .Request.CPUThreads}} · {{.Request.CPUThreads}} CPU threads{{end}}</p>
+  {{else}}<p class="hint">Requester only</p>{{end}}
+</div>
+{{end}}

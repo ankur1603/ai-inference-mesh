@@ -1,0 +1,325 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"ai-inference-mesh/internal/catalogui"
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/discovery"
+	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/filelock"
+	"ai-inference-mesh/internal/localapi"
+)
+
+func portalLock(ctx context.Context, dir, name string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := filelock.Acquire(ctx, file); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func runJoinPortal(dir, listen string, wan bool) error {
+	runtimes, err := readRuntimes()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	pages := &joinedCatalog{}
+	join, closeJoin, err := openJoin(ctx, joinOptions{dir: dir, connected: pages.attach, wan: wan, stageRuntime: runtimes.selected()})
+	if err != nil {
+		return err
+	}
+	defer closeJoin()
+	admin, err := loadLocalAdmin(dir)
+	if err != nil {
+		return err
+	}
+	handler := meshPages(pages, admin.protect(join), admin.protect(catalogui.JoinPortal(dir)), nil, "")
+	return serveAt(ctx, listen, "cluster join portal", "/enroll", handler, nil)
+}
+
+type joinOptions struct {
+	dir, clusterID    string
+	connected         workerConnection
+	wan, legacyDirect bool
+	stageRuntime      installedRuntime
+}
+
+func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), error) {
+	lock, err := portalLock(ctx, options.dir, ".join-portal.lock")
+	if err != nil {
+		return nil, nil, fmt.Errorf("join portal state: %w", err)
+	}
+	join, stopWorker, err := catalogui.EnrollmentJoin(ctx, options.dir, options.clusterID, options.launch)
+	if err != nil {
+		lock.Close()
+		return nil, nil, err
+	}
+	return join, func() { stopWorker(); lock.Close() }, nil
+}
+
+func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (<-chan error, error) {
+	bind := net.IPv4zero
+	if enrolled := net.ParseIP(job.Status.IP); enrolled != nil && enrolled.To4() == nil {
+		bind = net.IPv6zero
+	}
+	config := managedWorkerConfig(o.dir, bind, 0, job.Invite.Body.Seeds, o.wan)
+	execution := managedRuntimeConfig(o.dir, job.Request.DiskMiB, job.Request.WeightsMiB, job.Request.CPUThreads, o.stageRuntime)
+	if o.legacyDirect {
+		ip := net.ParseIP(job.Status.IP)
+		if ip == nil {
+			return nil, errors.New("worker certificate has no usable address")
+		}
+		config = managedWorkerConfig(o.dir, ip, 0, job.Invite.Body.Seeds, false)
+		config.memberStreams, config.discovery.DiscoverLAN = false, false
+		execution.listen = net.JoinHostPort(ip.String(), "0")
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- config.runAutomatic(ctx, execution, o.connected)
+	}()
+	return done, nil
+}
+
+func managedWorkerConfig(dir string, ip net.IP, port int, seeds []string, wan bool) workerNodeConfig {
+	family := "ip6"
+	if ip.To4() != nil {
+		family = "ip4"
+	}
+	host, _ := os.Hostname()
+	if len(host) > 80 {
+		host = ""
+	}
+	config := workerNodeConfig{state: dir, host: host, memberStreams: true,
+		ca: filepath.Join(dir, enrollment.PeerCA), cert: filepath.Join(dir, enrollment.PeerCert), key: filepath.Join(dir, enrollment.PeerKey),
+		discovery: discovery.Config{Listen: "/" + family + "/" + ip.String() + "/tcp/" + strconv.Itoa(port),
+			ListenQUIC: "/" + family + "/" + ip.String() + "/udp/0/quic-v1", Seeds: seeds, DiscoverLAN: !wan}}
+	if wan {
+		config.discovery.RelaySeeds = seeds
+	}
+	return config
+}
+
+func managedRuntimeConfig(dir string, disk, weights int64, threads int, rt installedRuntime) workerRuntimeConfig {
+	if threads <= 0 {
+		threads = max(1, runtime.NumCPU()/4)
+	}
+	return workerRuntimeConfig{stageRuntime: rt, stageCache: filepath.Join(dir, "stage-cache"),
+		disk: disk << 20, weights: weights << 20, threads: threads, managedCache: true}
+}
+
+func enrollmentFlags(flags *flag.FlagSet, dir *string) func() error {
+	admin := flags.String("listen", "127.0.0.1:8092", "local administration portal")
+	listen := flags.String("enroll-listen", "127.0.0.1:8093", "HTTPS enrollment listener")
+	endpoint := flags.String("enroll-url", "", "reachable HTTPS enrollment origin")
+	mode := flags.String("mode", "private", "private approval or public automatic enrollment")
+	seeds := flags.String("discovery-seeds", "", "comma-separated discovery seed multiaddresses")
+	ca := flags.String("peer-ca", "", "certificate for the cluster's existing CA")
+	key := flags.String("peer-ca-key", "", "private key for the cluster's existing CA")
+	return func() error {
+		if *endpoint == "" {
+			return errors.New("provide -enroll-url with the reachable HTTPS origin")
+		}
+		return serveEnrollment(*dir, *admin, *listen, *endpoint, *mode, *ca, *key, splitSeeds(*seeds))
+	}
+}
+
+func loadEnrollmentCA(dir, certPath, keyPath string) ([]byte, []byte, error) {
+	if (certPath == "") != (keyPath == "") {
+		return nil, nil, errors.New("provide both -peer-ca and -peer-ca-key")
+	}
+	if certPath != "" {
+		cert, err := os.ReadFile(certPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		key, err := os.ReadFile(keyPath)
+		return cert, key, err
+	}
+	path := filepath.Join(dir, "authority.json")
+	var saved struct{ Cert, Key []byte }
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &saved)
+		return saved.Cert, saved.Key, err
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	saved.Cert, saved.Key, err = enrollment.CreateAuthority("Mesh peer CA")
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err = json.Marshal(saved)
+	if err != nil {
+		return nil, nil, err
+	}
+	return saved.Cert, saved.Key, cluster.WritePrivate(path, raw)
+}
+
+func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []string, desc cluster.Descriptor, now time.Time) (cluster.Invite, []byte, error) {
+	path := filepath.Join(dir, "cluster.mesh-invite")
+	if len(seeds) == 0 {
+		seeds = desc.Body.Seeds
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		invite, _, err := cluster.ParseInvite(raw, desc.Body.ID, now)
+		if err == nil && invite.Body.Endpoint == endpoint && invite.Body.Mode == mode && bytes.Equal(invite.Body.CA, ca) && slices.Equal(invite.Body.Seeds, seeds) {
+			return invite, raw, nil
+		}
+	}
+	invite, err := cluster.NewInvite(author, endpoint, mode, ca, seeds, now.Add(7*24*time.Hour))
+	if err != nil {
+		return invite, nil, err
+	}
+	raw, err := json.MarshalIndent(invite, "", "  ")
+	if err != nil {
+		return invite, nil, err
+	}
+	if len(raw) > cluster.MaxInviteBytes {
+		return invite, nil, errors.New("signed invite is too large")
+	}
+	return invite, raw, cluster.WritePrivate(path, raw)
+}
+
+type enrollmentConfig struct {
+	author, listen, endpoint, mode, caPath, keyPath string
+	seeds                                           []string
+}
+
+func serveEnrollment(author, admin, listen, endpoint, mode, caPath, keyPath string, seeds []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{author, listen, endpoint, mode, caPath, keyPath, seeds}, "")
+	if err != nil {
+		return err
+	}
+	defer closeIssuer()
+	auth, err := loadLocalAdmin(author)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", auth.protect(members))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/members", http.StatusSeeOther)
+	})
+	return serveAt(ctx, admin, "enrollment admin", "/members", localapi.LoopbackOnly(mux), nil)
+}
+
+func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string) (http.Handler, func(), error) {
+	author, endpoint, mode := config.author, config.endpoint, config.mode
+	desc, err := cluster.ReadDescriptor(author)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cluster.RequireAuthor(author, desc); err != nil {
+		return nil, nil, err
+	}
+	dir := filepath.Join(author, "enrollment")
+	lock, err := portalLock(ctx, dir, ".issuer.lock")
+	if err != nil {
+		return nil, nil, fmt.Errorf("enrollment portal state: %w", err)
+	}
+	var keepLock bool
+	defer func() {
+		if !keepLock {
+			lock.Close()
+		}
+	}()
+	ca, key, err := loadEnrollmentCA(dir, config.caPath, config.keyPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	authority, err := enrollment.NewAuthority(ca, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	renew := func(now time.Time) (cluster.Invite, []byte, error) {
+		return enrollmentInvite(dir, author, endpoint, mode, ca, config.seeds, desc, now)
+	}
+	invite, raw, err := renew(time.Now())
+	if err != nil {
+		return nil, nil, err
+	}
+	issuer, err := enrollment.OpenIssuer(invite, authority, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	issuer.ManageInvites(raw, renew)
+	origin, _ := url.Parse(invite.Body.Endpoint)
+	cert, err := authority.ServerCertificate(origin.Hostname())
+	if err != nil {
+		return nil, nil, err
+	}
+	var certMu sync.Mutex
+	getCertificate := func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		certMu.Lock()
+		defer certMu.Unlock()
+		if cert.Leaf == nil || time.Until(cert.Leaf.NotAfter) <= time.Hour {
+			next, err := authority.ServerCertificate(origin.Hostname())
+			if err != nil {
+				return nil, err
+			}
+			cert = next
+		}
+		current := cert
+		return &current, nil
+	}
+	listener, err := net.Listen("tcp", config.listen)
+	if err != nil {
+		return nil, nil, err
+	}
+	server := &http.Server{Handler: issuer.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, GetCertificate: getCertificate}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := server.Serve(tls.NewListener(listener, server.TLSConfig)); !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("peer enrollment listener: %v", err)
+		}
+	}()
+	keepLock = true
+	log.Printf("%s enrollment at %s, cluster ID %s", mode, endpoint, desc.Body.ID)
+	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage), func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			server.Close()
+		}
+		<-done
+		lock.Close()
+	}, nil
+}

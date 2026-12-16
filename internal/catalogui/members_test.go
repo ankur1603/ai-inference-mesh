@@ -1,0 +1,38 @@
+package catalogui
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"ai-inference-mesh/internal/enrollment"
+)
+
+func TestMembersPageSeparatesActionableRequestsFromMembershipHistory(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	entry := func(name, state string, age time.Duration) enrollment.Entry {
+		return enrollment.Entry{ID: name, Request: enrollment.Request{Name: name, WeightsMiB: 1024, DiskMiB: 2048},
+			Status: enrollment.Status{State: state, IP: "192.168.0.1"}, Created: now.Add(-age)}
+	}
+	view := membersView{Cluster: "Lab mesh", Mode: "private", Token: "member-token", ClusterID: strings.Repeat("a", 64)}
+	view.group([]enrollment.Entry{
+		entry("Awaiting review", enrollment.Pending, time.Hour),
+		entry("Enrolled laptop", enrollment.Approved, 2*time.Hour),
+		entry("Declined laptop", enrollment.Rejected, 3*time.Hour),
+		entry("Expired laptop", enrollment.Pending, 25*time.Hour),
+	}, now)
+	response := httptest.NewRecorder()
+	renderEnrollmentPage(response, http.StatusOK, membersPage, view)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || strings.Count(body, `name="decision" value="approve"`) != 1 ||
+		strings.Count(body, `name="decision" value="reject"`) != 1 || !strings.Contains(body, `name="id" value="Awaiting review"`) {
+		t.Fatalf("expected approval and decline controls for the current pending request only: %d", response.Code)
+	}
+	for _, want := range []string{"Download invite", "Approved devices", "Enrolled laptop", "Declined laptop", "Expired laptop", "1 GiB for model weights"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("members page does not contain %q", want)
+		}
+	}
+}

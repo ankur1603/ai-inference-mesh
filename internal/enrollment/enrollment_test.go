@@ -1,0 +1,198 @@
+package enrollment
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"ai-inference-mesh/internal/cluster"
+)
+
+func TestSignedPolicyAndEnrollment(t *testing.T) {
+	root := t.TempDir()
+	author := filepath.Join(root, "author")
+	desc, err := cluster.Create(author, "Office", []string{"/ip4/127.0.0.1/tcp/41001/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, key, err := CreateAuthority("Test CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := NewAuthority(ca, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"private", "public"} {
+		t.Run(mode, func(t *testing.T) {
+			invite, err := cluster.NewInvite(author, "https://127.0.0.1:8093", mode, ca, nil, time.Now().Add(time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tampered := invite
+			tampered.Body.Endpoint = "https://127.0.0.1:9000"
+			altered, _ := json.Marshal(tampered)
+			if _, _, err := cluster.ParseInvite(altered, desc.Body.ID, time.Now()); err == nil {
+				t.Fatal("unsigned endpoint change accepted")
+			}
+			raw, _ := json.Marshal(invite)
+			joining := filepath.Join(root, mode+"-device")
+			job, err := NewJob(joining, raw, desc.Body.ID, Request{Name: "Laptop", Platform: "windows/amd64", DiskMiB: 1024, WeightsMiB: 512, CPUThreads: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(joining, cluster.DescriptorFile)); !os.IsNotExist(err) {
+				t.Fatalf("profile installed before approval: %v", err)
+			}
+			issuerPath := filepath.Join(root, mode+"-issuer")
+			issuer, err := OpenIssuer(invite, authority, issuerPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := json.Marshal(map[string]any{"request": job.Request, "claim": job.Claim})
+			post := func(token string) int {
+				request := httptest.NewRequest(http.MethodPost, Endpoint, bytes.NewReader(body))
+				request.RemoteAddr = "192.168.1.40:31002"
+				request.Header.Set("Authorization", "Bearer "+token)
+				response := httptest.NewRecorder()
+				issuer.Handler().ServeHTTP(response, request)
+				return response.Code
+			}
+			if code := post("wrong"); code != http.StatusForbidden {
+				t.Fatalf("bad invite status = %d", code)
+			}
+			for range 2 {
+				if code := post(invite.Body.Token); code != http.StatusOK {
+					t.Fatalf("submit status = %d", code)
+				}
+			}
+			entries := issuer.Entries()
+			if len(entries) != 1 {
+				t.Fatalf("repeated submit saved %d jobs", len(entries))
+			}
+			if entries[0].Request.CPUThreads != 2 {
+				t.Fatalf("wrong CPU thread budget: %d", entries[0].Request.CPUThreads)
+			}
+			if mode == "private" {
+				if entries[0].Status.State != Pending || len(entries[0].Status.Certificate) != 0 {
+					t.Fatal("private request bypassed approval")
+				}
+				if err := issuer.Decide(entries[0].ID, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := OpenIssuer(invite, authority, issuerPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, Endpoint, nil)
+			request.Header.Set("Authorization", "Bearer "+job.Claim)
+			response := httptest.NewRecorder()
+			reopened.Handler().ServeHTTP(response, request)
+			if err := json.Unmarshal(response.Body.Bytes(), &job.Status); err != nil {
+				t.Fatal(err)
+			}
+			if job.Status.State != Approved || job.Status.IP != "192.168.1.40" {
+				t.Fatalf("wrong enrollment status: %s", job.Status.State)
+			}
+			if err := job.Install(joining); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cluster.ReadDescriptor(joining); err != nil {
+				t.Fatal(err)
+			}
+			keyBefore, err := os.ReadFile(filepath.Join(joining, PeerKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			claim := job.Claim
+			updated, err := cluster.NewInvite(author, "https://127.0.0.1:8094", mode, ca, nil, time.Now().Add(8*24*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			newRaw, err := json.Marshal(updated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := job.RefreshInvite(joining, newRaw, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if job.Invite.Body.Endpoint != updated.Body.Endpoint || job.Claim != claim || job.Status.State != Approved {
+				t.Fatal("address refresh changed an approved enrollment")
+			}
+			if err := job.RefreshInvite(joining, newRaw, time.Now().Add(7*24*time.Hour+time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			if job.Claim == claim || job.Status.State == Approved {
+				t.Fatal("expired peer certificate did not return to enrollment")
+			}
+			keyAfter, err := os.ReadFile(filepath.Join(joining, PeerKey))
+			if err != nil || !bytes.Equal(keyBefore, keyAfter) {
+				t.Fatal("address refresh and renewal must preserve the peer key")
+			}
+		})
+	}
+}
+
+func TestIssuerRotatesExpiredInviteWhileRunning(t *testing.T) {
+	author := filepath.Join(t.TempDir(), "author")
+	desc, err := cluster.Create(author, "Office", []string{"/ip4/127.0.0.1/tcp/41001/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, key, err := CreateAuthority("Test CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := NewAuthority(ca, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	issue := func(now time.Time) (cluster.Invite, []byte, error) {
+		invite, err := cluster.NewInvite(author, "https://127.0.0.1:8093", "public", ca, nil, now.Add(time.Hour))
+		if err != nil {
+			return invite, nil, err
+		}
+		raw, err := json.Marshal(invite)
+		return invite, raw, err
+	}
+	old, raw, err := issue(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := OpenIssuer(old, authority, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer.now = func() time.Time { return now }
+	issuer.ManageInvites(raw, issue)
+	now = old.Body.Expires.Add(time.Second)
+	fresh, err := issuer.DownloadInvite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, _, err := cluster.ParseInvite(fresh, desc.Body.ID, now)
+	if err != nil || replacement.Body.Token == old.Body.Token {
+		t.Fatalf("fresh invite has not rotated: %v", err)
+	}
+	job, err := NewJob(t.TempDir(), fresh, desc.Body.ID, Request{Name: "Member", DiskMiB: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{"request": job.Request, "claim": job.Claim})
+	for token, want := range map[string]int{old.Body.Token: http.StatusForbidden, replacement.Body.Token: http.StatusOK} {
+		request := httptest.NewRequest(http.MethodPost, Endpoint, bytes.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		recorder := httptest.NewRecorder()
+		issuer.Handler().ServeHTTP(recorder, request)
+		if recorder.Code != want {
+			t.Fatalf("got %d, want %d: %s", recorder.Code, want, recorder.Body.String())
+		}
+	}
+}

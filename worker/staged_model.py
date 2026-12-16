@@ -1,4 +1,4 @@
-"""Run a persistent local Qwen3 pipeline on the MLX ring backend."""
+"""Run a persistent staged text pipeline on the MLX ring backend."""
 
 from enum import IntEnum
 import os
@@ -6,12 +6,10 @@ from secrets import randbits
 import sys
 
 import mlx.core as mx
-from mlx_lm.models.cache import KVCache
 from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 
 from stage_bundle import load_stage
-from stage_compute import run_layers, sample_token
 from stage_checkpoint import load_checkpoint, save_checkpoint
 
 
@@ -28,14 +26,10 @@ class StagedModel:
         self.group = mx.distributed.init(backend="ring", strict=True)
         self.rank = self.group.rank()
         self.size = self.group.size()
-        self.model, config, stage_dir, start, end, self.identity = load_stage(root, self.rank, self.size)
+        self.adapter, config, stage_dir, start, end, self.identity = load_stage(root, self.rank, self.size)
         self.checkpoint_root = checkpoint_root
         self.checkpoint_id = 0
-        self.backbone = self.model.model
         self.hidden_size = config["hidden_size"]
-        # For quantized Qwen3, activations use the dtype of the model's
-        # unquantized normalization weights on the preceding stages.
-        self.dtype = self.backbone.layers[0].input_layernorm.weight.dtype
         self.tokenizer = load_tokenizer(stage_dir) if self.rank == 0 else None
         self.caches = []
         self.sampler = None
@@ -54,7 +48,7 @@ class StagedModel:
 
     def _start(self, checkpoint_id, temperature=0.0, top_p=0.0):
         self.checkpoint_id = checkpoint_id
-        self.caches = [KVCache() for _ in self.backbone.layers]
+        self.caches = self.adapter.new_caches()
         temperature, top_p = self._sum([temperature, top_p], mx.float32)
         if self.rank == self.size - 1:
             self.sampler = make_sampler(temp=temperature, top_p=top_p)
@@ -63,13 +57,13 @@ class StagedModel:
 
     def _forward(self, length, sample, tokens=None):
         if self.rank == 0:
-            hidden = self.backbone.embed_tokens(mx.array([tokens], dtype=mx.uint32))
+            hidden = self.adapter.embed(tokens)
         else:
-            template = mx.zeros((1, length, self.hidden_size), dtype=self.dtype)
+            template = mx.zeros((1, length, self.hidden_size), dtype=self.adapter.dtype)
             hidden = mx.distributed.recv_like(template, self.rank - 1, group=self.group)
             mx.eval(hidden)
 
-        hidden = run_layers(self.backbone, hidden, self.caches)
+        hidden = self.adapter.forward(hidden, self.caches)
         last = self.rank == self.size - 1
         token = 0
         if not last:
@@ -79,7 +73,7 @@ class StagedModel:
                 # The egress worker owns sampling. Derive each step's random
                 # stream from the session seed so a new process can resume it.
                 mx.random.seed(self.sampler_seed + self.sample_index)
-            token = sample_token(self.model, hidden, self.sampler)
+            token = self.adapter.sample(hidden, self.sampler)
             self.sample_index += 1
         else:
             mx.eval([cache.state for cache in self.caches])
@@ -109,7 +103,8 @@ class StagedModel:
             egress = self.rank == self.size - 1
             if restore:
                 self.caches, token, seed = load_checkpoint(
-                    path, self.identity, position, len(self.backbone.layers), egress and self.sampler_seed is not None,
+                    path, self.identity, position, self.adapter.layer_count,
+                    egress and self.sampler_seed is not None, cache_type=self.adapter.cache_type,
                 )
                 if egress:
                     self.sampler_seed = seed

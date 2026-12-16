@@ -1,0 +1,120 @@
+package cluster
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/multiformats/go-multiaddr"
+)
+
+const MaxInviteBytes = 128 << 10
+const inviteDomain = "mlx-mesh-enrollment-v1"
+
+// Invite binds an enrollment endpoint and policy to a trusted cluster ID.
+type Invite struct {
+	Body struct {
+		Version    int       `json:"version"`
+		Descriptor []byte    `json:"descriptor"`
+		Endpoint   string    `json:"endpoint"`
+		CA         []byte    `json:"ca"`
+		Seeds      []string  `json:"seeds"`
+		Mode       string    `json:"mode"`
+		Token      string    `json:"token"`
+		Expires    time.Time `json:"expires"`
+	} `json:"invite"`
+	Signature []byte `json:"signature"`
+}
+
+func NewInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time) (Invite, error) {
+	var invite Invite
+	invite.Body.Version, invite.Body.Endpoint, invite.Body.Mode = 1, endpoint, mode
+	invite.Body.CA, invite.Body.Seeds, invite.Body.Expires = ca, seeds, expires.UTC()
+	invite.Body.Token = rand.Text()
+	var err error
+	invite.Body.Descriptor, err = readRecord(filepath.Join(dir, DescriptorFile))
+	if err != nil {
+		return invite, err
+	}
+	desc, err := ReadDescriptor(dir)
+	if err != nil {
+		return invite, err
+	}
+	if len(invite.Body.Seeds) == 0 {
+		invite.Body.Seeds = desc.Body.Seeds
+	}
+	if err := invite.validate(time.Now()); err != nil {
+		return invite, err
+	}
+	key, err := loadSigningKey(dir, desc)
+	if err != nil {
+		return invite, err
+	}
+	message, err := signedBytes(inviteDomain, invite.Body)
+	if err != nil {
+		return invite, err
+	}
+	invite.Signature = ed25519.Sign(key, message)
+	return invite, nil
+}
+
+func ParseInvite(raw []byte, expectedID string, now time.Time) (Invite, Descriptor, error) {
+	var invite Invite
+	if len(raw) > MaxInviteBytes || json.Unmarshal(raw, &invite) != nil {
+		return invite, Descriptor{}, errors.New("invalid Mesh invitation")
+	}
+	desc, err := VerifyDescriptor(invite.Body.Descriptor, expectedID)
+	if err != nil {
+		return invite, desc, err
+	}
+	message, err := signedBytes(inviteDomain, invite.Body)
+	if err != nil || !ed25519.Verify(desc.Body.Key, message, invite.Signature) {
+		return invite, desc, errors.New("invalid invitation signature")
+	}
+	return invite, desc, invite.validate(now)
+}
+
+func (i Invite) validate(now time.Time) error {
+	if i.Body.Version != 1 || len(i.Body.Token) < 24 || (i.Body.Mode != "private" && i.Body.Mode != "public") {
+		return errors.New("invalid invitation policy")
+	}
+	if !now.Before(i.Body.Expires) {
+		return errors.New("invitation has expired")
+	}
+	endpoint, err := url.Parse(i.Body.Endpoint)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
+		(endpoint.Path != "" && endpoint.Path != "/") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return errors.New("enrollment endpoint must be an HTTPS origin")
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(i.Body.CA) {
+		return errors.New("invalid invitation CA")
+	}
+	if len(i.Body.Seeds) == 0 || len(i.Body.Seeds) > 16 {
+		return errors.New("provide one to sixteen discovery seeds")
+	}
+	for _, seed := range i.Body.Seeds {
+		address, err := multiaddr.NewMultiaddr(seed)
+		if err != nil {
+			return err
+		}
+		if info, err := peer.AddrInfoFromP2pAddr(address); err != nil || len(info.Addrs) == 0 {
+			return errors.New("discovery seed requires a network address and peer ID")
+		}
+	}
+	return nil
+}
+
+// WritePrivate saves a local credential or enrollment record atomically.
+func WritePrivate(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return writeFile(path, data)
+}

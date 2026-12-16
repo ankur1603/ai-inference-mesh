@@ -1,0 +1,25 @@
+{{define "shell"}}
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="app-shell">
+  <div class="shell-inner">
+    <a class="brand" href="{{.Home}}"><span class="brand-mark" aria-hidden="true">M</span>AI Inference Mesh</a>
+    <nav class="app-nav" aria-label="Main navigation">
+      <a href="{{.Home}}">Clusters</a>
+      <a href="/catalog/status"{{if eq .Page "Cluster status"}} aria-current="page"{{end}}>Cluster status</a>
+      {{if .CanEdit}}<a href="/catalog"{{if eq .Page "Model catalog"}} aria-current="page"{{end}}>Model catalog</a>{{end}}
+      <a href="/catalog/status#mesh-chat-title">Test chat</a>
+      {{if .Grafana}}<a href="{{.Grafana}}/d/mlx-mesh/mlx-mesh">Grafana</a>{{end}}
+    </nav>
+  </div>
+</header>
+{{end}}
+
+{{define "breadcrumb"}}
+<nav class="breadcrumbs" aria-label="Breadcrumb">
+  <a href="{{.Home}}">Clusters</a>
+  <span aria-hidden="true">/</span>
+  {{if .ClusterURL}}<a href="{{.ClusterURL}}">{{.Cluster}}</a>{{else}}<span>{{.Cluster}}</span>{{end}}
+  <span aria-hidden="true">/</span>
+  <span aria-current="page">{{.Page}}</span>
+</nav>
+{{end}}

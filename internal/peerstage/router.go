@@ -11,11 +11,16 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
-	"mlx-inference-mesh/internal/checkpoint"
-	"mlx-inference-mesh/internal/inference"
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
+
+	"ai-inference-mesh/internal/checkpoint"
+	"ai-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 // Router coordinates a request across an ordered set of provider candidates.
@@ -23,10 +28,13 @@ type Router struct {
 	model          string
 	bundle         string
 	candidates     func(context.Context) ([][]string, error)
+	refresh        StageLookup
 	credentials    Credentials
 	checkpointRoot string
 	checkpointTTL  time.Duration
 }
+
+var requestorCheckpoints = semaphore.NewWeighted(maxRouteCheckpoint)
 
 func NewRouter(model string, slots []string, credentials Credentials, checkpointRoot string, checkpointTTL time.Duration) (*Router, error) {
 	if len(slots) < 2 {
@@ -52,8 +60,9 @@ func NewRouter(model string, slots []string, credentials Credentials, checkpoint
 }
 
 type route struct {
-	links  []*link
-	stages []stageInfo
+	links     []*link
+	stages    []stageInfo
+	addresses []string
 }
 
 func (p *route) close() {
@@ -64,62 +73,238 @@ func (p *route) close() {
 	}
 }
 
-func (r *Router) reserve(ctx context.Context, request inference.Request, expected []stageInfo, seed int64) (*route, error) {
-	candidates, err := r.candidates(ctx)
+func (r *Router) reserve(ctx context.Context, request inference.Request, recovery *routeRecovery, seed int64) (_ *route, err error) {
+	ctx, finish := telemetry.Start(ctx, "route.reserve", telemetry.String("model", r.model))
+	defer func() { finish(err) }()
+	lookupCtx, lookupDone := telemetry.Start(ctx, "route.lookup")
+	candidates, err := r.candidates(lookupCtx)
+	lookupDone(err, telemetry.Int("stages", len(candidates)))
 	if err != nil {
 		return nil, err
 	}
+	candidates = slices.Clone(candidates)
+	if recovery != nil && recovery.refreshRank >= 0 {
+		rank := recovery.refreshRank
+		if !recovery.lookedUp {
+			if rank > 0 {
+				// Ask the upstream worker from the interrupted route first.
+				previous := recovery.previous.addresses[rank-1]
+				if !recovery.excluded[previous] {
+					candidates[rank-1] = nextAddresses([]string{previous}, candidates[rank-1])
+				}
+			}
+			recovery.alternates = r.findAlternates(ctx, candidates, rank)
+			recovery.lookedUp = true
+		}
+		candidates[rank] = nextAddresses(recovery.alternates, candidates[rank])
+	}
+	p, err := r.reserveCandidates(ctx, request, recovery, seed, candidates, nil)
+	if err == nil || recovery != nil || ctx.Err() != nil {
+		return p, err
+	}
+	var layout *invalidRouteLayout
+	var failure *stageReservationError
+	if !errors.As(err, &layout) &&
+		!(errors.As(err, &failure) && slices.ContainsFunc(candidates, func(addrs []string) bool { return len(addrs) > 1 })) {
+		return p, err
+	}
+	// Keep the healthy route fast. Use the status planner when a route
+	// reservation failed and there may be a compatible alternative.
+	return r.reserveCompatible(ctx, request, seed, candidates, err)
+}
+
+type invalidRouteLayout struct{ error }
+
+type stageReservationError struct {
+	rank int
+	err  error
+}
+
+func (e *stageReservationError) Error() string {
+	return fmt.Sprintf("reserve stage %d: %v", e.rank, e.err)
+}
+func (e *stageReservationError) Unwrap() error { return e.err }
+
+func (r *Router) reserveCompatible(ctx context.Context, request inference.Request, seed int64, candidates [][]string, initial error) (*route, error) {
+	stages := make([]StageAvailability, len(candidates))
+	query := StatusQuery{Model: r.model, Bundle: r.bundle, Stages: len(candidates)}
+	var probes errgroup.Group
+	probes.SetLimit(8)
+	for rank, addresses := range candidates {
+		stages[rank].Peers = make([]PeerAvailability, len(addresses))
+		for i, address := range addresses {
+			probes.Go(func() error {
+				stages[rank].Peers[i] = probePeer(ctx, r.credentials, query, rank, address, false)
+				return nil
+			})
+		}
+	}
+	_ = probes.Wait()
+	failed := make(map[string]bool)
+	ready := func(peer PeerAvailability) bool { return peer.State == readyState && !failed[peer.Address] }
+	for ctx.Err() == nil {
+		path := compatibleRoute(r.model, stages, ready)
+		if path == nil {
+			if compatibleRoute(r.model, stages, func(peer PeerAvailability) bool {
+				return ready(peer) || (peer.State == busyState && !failed[peer.Address])
+			}) != nil {
+				return nil, errors.Join(inference.ErrBusy, initial)
+			}
+			break
+		}
+		addresses := make([][]string, len(path))
+		expected := make([]stageInfo, len(path))
+		for rank, peer := range path {
+			addresses[rank] = []string{peer.Address}
+			expected[rank] = peer.stage
+		}
+		p, err := r.reserveCandidates(ctx, request, nil, seed, addresses, expected)
+		if err == nil {
+			return p, nil
+		}
+		initial = err
+		var failure *stageReservationError
+		if !errors.As(err, &failure) || failed[path[failure.rank].Address] {
+			break
+		}
+		failed[path[failure.rank].Address] = true
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, initial
+}
+
+func (r *Router) reserveCandidates(ctx context.Context, request inference.Request, recovery *routeRecovery,
+	seed int64, candidates [][]string, expected []stageInfo) (*route, error) {
 	var key [16]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return nil, err
 	}
 	session := hex.EncodeToString(key[:])
-	p := &route{links: make([]*link, len(candidates)), stages: make([]stageInfo, len(candidates))}
+	p := &route{links: make([]*link, len(candidates)), stages: make([]stageInfo, len(candidates)),
+		addresses: make([]string, len(candidates))}
 	settings := request
 	settings.Messages = nil
 	next := ""
 	// Reserve from the egress backwards so a stage always gets its actual next address.
 	for index := len(candidates) - 1; index >= 0; index-- {
 		var lastErr error
-		for _, address := range candidates[index] {
-			peer, info, err := r.reservePeer(ctx, address, frame{
+		addresses := candidates[index]
+		lookedUp := expected != nil || (recovery != nil && recovery.refreshRank == index)
+		if recovery != nil {
+			addresses = recovery.candidates(index, addresses)
+		}
+		find := func() {
+			alternates := r.findAlternates(ctx, candidates, index)
+			lookedUp = true
+			candidates[index] = nextAddresses(alternates, candidates[index])
+			if recovery != nil {
+				alternates = recovery.candidates(index, alternates)
+			}
+			addresses = nextAddresses(alternates, addresses)
+		}
+		attempted := make(map[string]bool, len(addresses))
+		busy := false
+		for ctx.Err() == nil {
+			if len(addresses) == 0 {
+				if lookedUp || r.bundle == "" {
+					break
+				}
+				find()
+				continue
+			}
+			address := addresses[0]
+			addresses = addresses[1:]
+			if attempted[address] {
+				continue
+			}
+			attempted[address] = true
+			peerCtx, peerDone := telemetry.Start(ctx, "peer.reserve", telemetry.String("peer", address),
+				telemetry.Int("rank", index))
+			peer, info, err := r.reservePeer(peerCtx, address, frame{
 				Kind: "reserve", Session: session, Next: next, Generation: &settings, Seed: seed,
 			})
 			if err != nil {
+				peerDone(err)
 				lastErr = err
+				if errors.Is(err, inference.ErrBusy) {
+					busy = true
+					if !lookedUp && r.bundle != "" {
+						find()
+					}
+				}
 				continue
 			}
 			if info.Rank != index || info.Model != r.model || (r.bundle != "" && info.Bundle != r.bundle) ||
-				(expected != nil && info != expected[index]) {
+				(expected != nil && info != expected[index]) ||
+				(recovery != nil && info != recovery.previous.stages[index]) {
+				releaseRoute([]*link{peer})
 				peer.close()
 				lastErr = fmt.Errorf("peer %s has an incompatible identity for stage %d", address, index)
+				peerDone(lastErr)
 				continue
 			}
-			p.links[index], p.stages[index] = peer, info
+			peerDone(nil)
+			if busy || (recovery != nil && recovery.previous.addresses[index] != address) {
+				telemetry.Event(ctx, "route.redirected", telemetry.Int("rank", index), telemetry.String("peer", address))
+			}
+			p.links[index], p.stages[index], p.addresses[index] = peer, info, address
 			next = address
 			break
 		}
 		if p.links[index] == nil {
+			releaseRoute(p.links)
 			p.close()
-			if r.bundle != "" && !errors.Is(lastErr, inference.ErrBusy) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if busy && !errors.Is(lastErr, inference.ErrBusy) {
+				lastErr = errors.Join(inference.ErrBusy, lastErr)
+			} else if !busy {
 				lastErr = errors.Join(inference.ErrUnavailable, lastErr)
 			}
-			return nil, fmt.Errorf("reserve stage %d: %w", index, lastErr)
+			return nil, &stageReservationError{rank: index, err: lastErr}
 		}
 	}
 	if err := validateRoute(r.model, p.stages); err != nil {
+		releaseRoute(p.links)
 		p.close()
-		return nil, err
+		return nil, &invalidRouteLayout{err}
+	}
+	for rank := 1; rank < len(p.links); rank++ {
+		link := p.links[rank]
+		link.deadline()
+		err := writeFrame(link.stream, frame{Kind: "bind_upstream", Upstream: p.links[rank-1].identity}, nil)
+		if err == nil {
+			_, _, err = expectFrame(link.stream, "bound")
+		}
+		if err != nil {
+			releaseRoute(p.links)
+			p.close()
+			return nil, &stageReservationError{rank: rank, err: err}
+		}
 	}
 	return p, nil
 }
 
+func nextAddresses(preferred, previous []string) []string {
+	merged := slices.Clone(preferred)
+	for _, address := range previous {
+		if !slices.Contains(merged, address) {
+			merged = append(merged, address)
+		}
+	}
+	return merged
+}
+
 func (r *Router) reservePeer(ctx context.Context, address string, request frame) (*link, stageInfo, error) {
-	peer, err := r.credentials.connect(ctx, address)
+	peer, err := r.credentials.connect(ctx, address, "reserve")
 	if err != nil {
 		return nil, stageInfo{}, err
 	}
 	peer.deadline()
+	request.Telemetry = telemetry.Peer(ctx)
 	if err := writeFrame(peer.stream, request, nil); err != nil {
 		peer.close()
 		return nil, stageInfo{}, err
@@ -162,7 +347,11 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 		return nil, frame{}, err
 	}
 	length := len(prompt.Tokens)
-	if length == 0 || length+request.MaxTokens > p.stages[0].ContextLimit {
+	limit := p.stages[0].ContextLimit
+	for _, stage := range p.stages[1:] {
+		limit = min(limit, stage.ContextLimit)
+	}
+	if length == 0 || length+request.MaxTokens > limit {
 		return nil, frame{}, errors.New("prompt and requested output exceed the stage route's context limit")
 	}
 	var result frame
@@ -182,18 +371,23 @@ func (p *route) step(tokens []int, sample bool, forced *int, prefill bool) (fram
 	first.deadline()
 	last.deadline()
 	if err := writeFrame(first.stream, frame{Kind: "forward", Tokens: tokens, Count: len(tokens), Sample: sample, ForcedToken: forced, Prefill: prefill}, nil); err != nil {
-		return frame{}, err
+		return frame{}, stageTransportFailure(0, err)
 	}
-	if _, _, err := expectFrame(first.stream, "ack"); err != nil {
-		return frame{}, err
+	if ack, _, err := expectFrame(first.stream, "ack"); err != nil {
+		if rank, ok := reportedFailedRank(ack, 0, len(p.links)); ok {
+			return frame{}, &failedStage{rank: rank, cause: err}
+		}
+		return frame{}, stageTransportFailure(0, err)
 	}
 	result, _, err := expectFrame(last.stream, "result")
-	return result, err
+	return result, stageTransportFailure(len(p.links)-1, err)
 }
 
-func (r *Router) Generate(ctx context.Context, request inference.Request, emit func(inference.Event) error) error {
+func (r *Router) Generate(ctx context.Context, request inference.Request, emit func(inference.Event) error) (err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	ctx, finish := telemetry.Start(ctx, "route.generate", telemetry.String("model", r.model))
+	defer func() { finish(err) }()
 	var random [4]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return err
@@ -204,35 +398,50 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 		return err
 	}
 	defer func() { p.close() }()
+	_, prefillDone := telemetry.Start(ctx, "route.prefill")
 	tokens, next, err := p.prefill(request)
+	var failed *failedStage
+	if err != nil && ctx.Err() == nil && errors.As(err, &failed) {
+		// No tokens have reached the client. Restart prefill on the replacement
+		// route so no worker skips or duplicates part of the prompt.
+		recovery := p.recovery(ctx, err)
+		releaseRoute(p.links)
+		p.close()
+		replacement, reserveErr := r.reserve(ctx, request, recovery, seed)
+		if reserveErr == nil {
+			p = replacement
+			tokens, next, err = p.prefill(request)
+		} else {
+			err = reserveErr
+		}
+	}
 	position := len(tokens)
+	prefillDone(err, telemetry.Int("prompt_tokens", position))
 	if err != nil {
 		return err
 	}
 
 	var lease *checkpoint.Lease
 	var dir string
-	if next.Event != nil && next.Event.FinishReason == "" && r.checkpointRoot != "" {
+	budget := checkpointBudget(p.stages, position)
+	if next.Event != nil && next.Event.FinishReason == "" && r.checkpointRoot != "" && budget > 0 && requestorCheckpoints.TryAcquire(budget) {
+		defer requestorCheckpoints.Release(budget)
 		dir, err = os.MkdirTemp(r.checkpointRoot, "session-")
 		if err != nil {
 			return fmt.Errorf("create requestor checkpoint: %w", err)
 		}
 		lease = checkpoint.NewLease(dir, r.checkpointTTL)
 		defer lease.Close()
-		if err := writeTokenInputs(snapshotPath(dir, 0), tokens); err != nil {
-			return fmt.Errorf("save prompt token checkpoint: %w", err)
-		}
-		for rank, peer := range p.links[1:] {
-			rank++
-			if err := downloadSnapshot(peer, snapshotPath(dir, rank), p.stages[rank], position, lease.Touch); err != nil {
-				return fmt.Errorf("save stage %d checkpoint: %w", rank, err)
-			}
-			lease.Touch()
+		if err := saveRouteCheckpoint(ctx, p, dir, tokens, lease); err != nil {
+			return err
 		}
 	}
 
 	delivered := make([]int, 0, request.MaxTokens)
 	recovered := false
+	var firstOutput, lastOutput, recoveryStarted time.Time
+	outputs := 0
+	defer func() { telemetry.DecodeAverage(ctx, firstOutput, lastOutput, outputs) }()
 	for index := 0; index < request.MaxTokens; index++ {
 		if next.Event == nil || next.Event.CompletionTokens != index+1 {
 			return errors.New("egress returned an invalid token event")
@@ -243,6 +452,15 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 		if err := emit(*next.Event); err != nil {
 			return err
 		}
+		lastOutput = time.Now()
+		if !recoveryStarted.IsZero() {
+			telemetry.RecoveryGap(ctx, lastOutput.Sub(recoveryStarted))
+			recoveryStarted = time.Time{}
+		}
+		if outputs == 0 {
+			firstOutput = lastOutput
+		}
+		outputs++
 		if next.Event.FinishReason != "" {
 			releaseRoute(p.links)
 			return nil
@@ -255,11 +473,14 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 		if err == nil {
 			continue
 		}
+		telemetry.Event(ctx, "route.interrupted", telemetry.Int("emitted_tokens", len(delivered)))
 		if recovered || lease == nil || !lease.Touch() || ctx.Err() != nil {
 			return err
 		}
+		recoveryStarted = lastOutput
+		recovery := p.recovery(ctx, err)
 		p.close()
-		replacement, err := r.restore(ctx, request, p.stages, dir, position, delivered, lease, seed)
+		replacement, err := r.restore(ctx, request, recovery, dir, position, delivered, lease, seed)
 		if err != nil {
 			return err
 		}
@@ -273,14 +494,16 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 	return errors.New("egress exceeded the requested token limit")
 }
 
-func (r *Router) restore(ctx context.Context, request inference.Request, expected []stageInfo,
-	dir string, position int, delivered []int, lease *checkpoint.Lease, seed int64) (*route, error) {
+func (r *Router) restore(ctx context.Context, request inference.Request, recovery *routeRecovery,
+	dir string, position int, delivered []int, lease *checkpoint.Lease, seed int64) (_ *route, err error) {
+	ctx, finish := telemetry.Start(ctx, "checkpoint.restore", telemetry.Int("position", position),
+		telemetry.Int("emitted_tokens", len(delivered)))
+	defer func() { finish(err) }()
 	log.Printf("restoring QUIC route from %d-token prefill checkpoint (%d emitted tokens)", position, len(delivered))
 	var p *route
-	var err error
 	// Healthy stages may still be releasing the old control streams.
 	for attempt := 0; attempt < 4; attempt++ {
-		p, err = r.reserve(ctx, request, expected, seed)
+		p, err = r.reserve(ctx, request, recovery, seed)
 		if err == nil || (!errors.Is(err, inference.ErrBusy) && !errors.Is(err, inference.ErrUnavailable)) {
 			break
 		}
@@ -317,10 +540,16 @@ func (r *Router) restore(ctx context.Context, request inference.Request, expecte
 func releaseRoute(peers []*link) {
 	deadline := time.Now().Add(2 * time.Second)
 	for _, peer := range peers {
+		if peer == nil {
+			continue
+		}
 		_ = peer.stream.SetDeadline(deadline)
 		_ = writeFrame(peer.stream, frame{Kind: "release"}, nil)
 	}
 	for _, peer := range peers {
+		if peer == nil {
+			continue
+		}
 		_, _, _ = expectFrame(peer.stream, "released")
 	}
 }
@@ -329,10 +558,7 @@ func validateRoute(model string, parts []stageInfo) error {
 	first := parts[0]
 	end := 0
 	for index, part := range parts {
-		if part.Rank != index || part.Stages != len(parts) || part.Start != end || part.End <= part.Start ||
-			part.Bundle == "" || part.Bundle != first.Bundle || part.Config == "" || part.Config != first.Config ||
-			part.Hidden <= 0 || part.Hidden != first.Hidden || part.ContextLimit <= 0 ||
-			part.ContextLimit != first.ContextLimit || part.Layers != first.Layers || part.Model != model {
+		if !compatibleStage(model, first, part, index, len(parts), end) {
 			return fmt.Errorf("incompatible stage %d for model %s", index, model)
 		}
 		end = part.End
@@ -341,4 +567,12 @@ func validateRoute(model string, parts []stageInfo) error {
 		return errors.New("stage route does not cover all model layers")
 	}
 	return nil
+}
+
+func compatibleStage(model string, first, part stageInfo, rank, stages, start int) bool {
+	return part.Rank == rank && part.Stages == stages && part.Start == start && part.End > start &&
+		part.End <= part.Layers && part.Bundle != "" && part.Bundle == first.Bundle &&
+		part.Config != "" && part.Config == first.Config && part.Hidden > 0 && part.Hidden == first.Hidden &&
+		part.ContextLimit > 0 && part.Layers == first.Layers &&
+		part.Model == model
 }

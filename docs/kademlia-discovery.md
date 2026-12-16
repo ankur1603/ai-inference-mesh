@@ -38,4 +38,4 @@ Send the same [chat request](static-quic-route.md#try-it-on-one-mac) to port `80
 
 Give each stage a reachable libp2p address and put the full addresses of one or more existing peers in `-discovery-seeds`. Configure the existing QUIC TLS certificates for the actual LAN hostnames or IPs. If the stage binds its QUIC socket to a wildcard address, use `-peer-advertise` to publish its routable address.
 
-Discovery uses a cluster-specific protocol namespace. The QUIC stage connections continue to require certificates issued by the configured CA. Use this discovery mode within a trusted LAN or VPN. Signed catalog distribution and cluster admission are separate milestones.
+Discovery uses a cluster-specific protocol namespace. The QUIC stage connections continue to require certificates issued by the configured CA. Use this discovery mode within a trusted LAN or VPN. The [signed catalog workflow](model-catalog.md) lets joined requesters discover model aliases using a cluster descriptor. QUIC certificate provisioning remains separate.

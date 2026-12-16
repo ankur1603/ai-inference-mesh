@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"time"
 
-	"mlx-inference-mesh/internal/checkpoint"
-	"mlx-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/checkpoint"
+	"ai-inference-mesh/internal/inference"
 )
 
 type Client struct {

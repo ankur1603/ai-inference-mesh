@@ -1,0 +1,219 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"os"
+	"strings"
+	"time"
+
+	"ai-inference-mesh/internal/artifact"
+	"ai-inference-mesh/internal/bundle"
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/discovery"
+	"ai-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/localapi"
+	"ai-inference-mesh/internal/peerstage"
+)
+
+func runCluster(args []string) error {
+	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|add-hub-model|index-bundle|stage-budgets} [flags]"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	flags := flag.NewFlagSet("mesh cluster "+args[0], flag.ContinueOnError)
+	dir := flags.String("dir", "", "cluster state directory")
+	var execute func() error
+	switch args[0] {
+	case "create":
+		name := flags.String("name", "", "cluster name")
+		seeds := flags.String("seeds", "", "comma-separated bootstrap multiaddresses with peer IDs")
+		execute = func() error {
+			desc, err := cluster.Create(*dir, *name, splitSeeds(*seeds))
+			if err == nil {
+				fmt.Println(desc.Body.ID)
+			}
+			return err
+		}
+	case "join":
+		descriptor := flags.String("descriptor", "", "signed cluster.json to import")
+		id := flags.String("cluster-id", "", "trusted cluster ID fingerprint")
+		name := flags.String("node-name", "", "display name in this cluster (defaults to login name)")
+		execute = func() error {
+			if *descriptor == "" || *id == "" {
+				return errors.New("-descriptor and a trusted -cluster-id are required")
+			}
+			_, err := cluster.JoinNamed(*dir, *descriptor, *id, *name)
+			return err
+		}
+	case "join-portal":
+		listen := flags.String("listen", "127.0.0.1:8086", "loopback port for joining a cluster")
+		flags.String("llama-server", "", "deprecated compatibility option")
+		wan := flags.Bool("wan", false, "use the invite's bootstrap peers as public relays")
+		execute = func() error {
+			return runJoinPortal(*dir, *listen, *wan)
+		}
+	case "enrollment-portal":
+		execute = enrollmentFlags(flags, dir)
+	case "index-bundle":
+		execute = func() error {
+			if err := artifact.WriteIndex(*dir); err != nil {
+				return err
+			}
+			fmt.Println(artifact.IndexFile)
+			return nil
+		}
+	case "stage-budgets":
+		alias := flags.String("model-id", "", "approved downloadable staged model")
+		execute = func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			return printStageBudgets(ctx, *dir, *alias)
+		}
+	case "add-hub-model":
+		alias := flags.String("model-id", "", "catalog model alias")
+		repo := flags.String("repo", "", "public Hugging Face repository as owner/name")
+		revision := flags.String("revision", "main", "Hub revision to pin")
+		stages := flags.Int("stages", 3, "number of contiguous layer stages")
+		execute = func() error {
+			if *alias == "" {
+				return errors.New("provide -model-id and -repo")
+			}
+			cat, err := cluster.AddHubModel(context.Background(), *dir, *alias, *repo, *revision, *stages)
+			if err == nil {
+				fmt.Printf("catalog revision %d\n", cat.Body.Revision)
+			}
+			return err
+		}
+	case "add-model":
+		alias := flags.String("model-id", "", "catalog model alias")
+		manifest := flags.String("bundle", "", "bundle-manifest.json for the staged model")
+		source := flags.String("artifact-url", "", "published mesh-artifacts.json URL")
+		execute = func() error {
+			if *alias == "" || (*manifest == "") == (*source == "") {
+				return errors.New("provide -model-id and exactly one of -bundle or -artifact-url")
+			}
+			var cat cluster.Catalog
+			var err error
+			if *source != "" {
+				cat, err = cluster.AddRemoteModel(context.Background(), *dir, *alias, *source)
+			} else {
+				cat, err = cluster.AddModel(*dir, *alias, *manifest)
+			}
+			if err == nil {
+				fmt.Printf("catalog revision %d\n", cat.Body.Revision)
+			}
+			return err
+		}
+	default:
+		return errors.New(usage)
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *dir == "" || flags.NArg() != 0 {
+		return errors.New("provide -dir and use flags for all other arguments")
+	}
+	return execute()
+}
+
+func printStageBudgets(ctx context.Context, dir, alias string) error {
+	if alias == "" {
+		return errors.New("provide -model-id")
+	}
+	desc, err := cluster.ReadDescriptor(dir)
+	if err != nil {
+		return err
+	}
+	catalog, err := cluster.ReadCatalog(dir, desc)
+	if err != nil {
+		return err
+	}
+	p := provisioner{alias: alias, rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: dir}
+	stages, err := p.downloadable(ctx, catalog)
+	if err != nil {
+		return err
+	}
+	type budget struct {
+		Rank    int   `json:"rank"`
+		Disk    int64 `json:"disk_bytes"`
+		Weights int64 `json:"weight_bytes"`
+	}
+	budgets := make([]budget, 0, len(stages))
+	for _, stage := range stages {
+		var disk, weights int64
+		if stage.hub != nil {
+			disk, weights, _ = stage.hub.Sizes(stage.rank)
+		} else {
+			disk, weights = stage.index.Sizes(stage.rank)
+		}
+		budgets = append(budgets, budget{stage.rank, disk, weights})
+	}
+	return json.NewEncoder(os.Stdout).Encode(budgets)
+}
+
+func splitSeeds(value string) []string {
+	var seeds []string
+	for seed := range strings.SplitSeq(value, ",") {
+		if seed = strings.TrimSpace(seed); seed != "" {
+			seeds = append(seeds, seed)
+		}
+	}
+	return seeds
+}
+
+func stageLookup(node *discovery.Node) peerstage.StageLookup {
+	return func(ctx context.Context, model, bundle string, rank int) ([]string, error) {
+		return node.FindCached(ctx, discovery.Stage{Model: model, Bundle: bundle, Rank: rank})
+	}
+}
+
+func freshStageLookup(node *discovery.Node) peerstage.StageLookup {
+	if node == nil {
+		return nil
+	}
+	return func(ctx context.Context, model, bundle string, rank int) ([]string, error) {
+		return node.Find(ctx, discovery.Stage{Model: model, Bundle: bundle, Rank: rank})
+	}
+}
+
+type catalogAPI struct {
+	store          *cluster.Store
+	lookup         peerstage.StageLookup
+	refresh        peerstage.StageLookup
+	credentials    peerstage.Credentials
+	checkpointRoot string
+	checkpointTTL  time.Duration
+}
+
+func (api catalogAPI) Models() []string {
+	cat, _ := api.store.Current()
+	aliases := make([]string, 0, len(cat.Body.Models))
+	for _, model := range cat.Body.Models {
+		if model.Capability == "" {
+			aliases = append(aliases, model.Alias)
+		}
+	}
+	return aliases
+}
+
+func (api catalogAPI) Resolve(alias string) (localapi.Generator, error) {
+	cat, ok := api.store.Current()
+	if !ok {
+		return nil, inference.ErrUnavailable
+	}
+	for _, model := range cat.Body.Models {
+		if model.Alias == alias && model.Capability == "" {
+			manifest := bundle.Manifest{Digest: model.Bundle, Stages: model.Stages}
+			return peerstage.NewCatalogRouter(alias, manifest, api.lookup, api.refresh, api.credentials, api.checkpointRoot, api.checkpointTTL), nil
+		}
+	}
+	return nil, localapi.ErrModelNotFound
+}

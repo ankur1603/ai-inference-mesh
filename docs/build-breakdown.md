@@ -1,4 +1,4 @@
-# MLX inference mesh build breakdown
+# AI Inference Mesh build breakdown
 
 Start with a CLI, one Go peer daemon per node, and a long-lived Python/MLX worker on each serving Mac. Any admitted peer can coordinate a request. The first implementation uses a private LAN, manually provisioned bundles, and authenticated peer connections. Public internet operation follows once the same pipeline works across real machines and survives failures. Contribution accounting and priority are outside this build scope.
 

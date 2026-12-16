@@ -1,0 +1,295 @@
+package enrollment
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"ai-inference-mesh/internal/cluster"
+)
+
+const Endpoint = "/v1/enrollment"
+const MaxModelWeightsMiB = 1 << 20
+const Pending = "pending"
+const Approved = "approved"
+const Rejected = "rejected"
+
+type Request struct {
+	Name       string `json:"name"`
+	Platform   string `json:"platform"`
+	DiskMiB    int64  `json:"disk_mib"`
+	WeightsMiB int64  `json:"weights_mib"`
+	CPUThreads int    `json:"cpu_threads,omitempty"`
+	CSR        []byte `json:"csr"`
+}
+
+type Status struct {
+	State       string `json:"state"`
+	IP          string `json:"ip"`
+	Certificate []byte `json:"certificate,omitempty"`
+}
+
+type Entry struct {
+	ID      string    `json:"id"`
+	Request Request   `json:"request"`
+	Status  Status    `json:"status"`
+	Created time.Time `json:"created"`
+}
+
+// RequestExpired reports whether the approval window has closed.
+func (e Entry) RequestExpired(now time.Time) bool {
+	return now.Sub(e.Created) > 24*time.Hour
+}
+
+type Issuer struct {
+	invite    cluster.Invite
+	inviteRaw []byte
+	renew     func(time.Time) (cluster.Invite, []byte, error)
+	now       func() time.Time
+	authority Authority
+	clusterID string
+	path      string
+	mu        sync.Mutex
+	entries   map[string]Entry
+}
+
+func OpenIssuer(invite cluster.Invite, ca Authority, dir string) (*Issuer, error) {
+	var descriptor cluster.Descriptor
+	if err := json.Unmarshal(invite.Body.Descriptor, &descriptor); err != nil {
+		return nil, err
+	}
+	i := &Issuer{invite: invite, authority: ca, clusterID: descriptor.Body.ID, path: filepath.Join(dir, "requests.json"), entries: make(map[string]Entry), now: time.Now}
+	raw, err := os.ReadFile(i.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return i, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(raw, &i.entries); err != nil {
+		return nil, err
+	}
+	if i.entries == nil {
+		return nil, errors.New("invalid enrollment queue")
+	}
+	return i, nil
+}
+
+// ManageInvites configures rotation before the issuer begins serving requests.
+func (i *Issuer) ManageInvites(raw []byte, renew func(time.Time) (cluster.Invite, []byte, error)) {
+	i.inviteRaw, i.renew = raw, renew
+}
+
+func (i *Issuer) rotateInvite() error {
+	now := i.now()
+	if now.Before(i.invite.Body.Expires) || i.renew == nil {
+		return nil
+	}
+	invite, raw, err := i.renew(now)
+	if err != nil {
+		return err
+	}
+	i.invite, i.inviteRaw = invite, raw
+	return nil
+}
+
+func (i *Issuer) DownloadInvite() ([]byte, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if err := i.rotateInvite(); err != nil {
+		return nil, err
+	}
+	return slices.Clone(i.inviteRaw), nil
+}
+
+func (i *Issuer) Entries() []Entry {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	result := make([]Entry, 0, len(i.entries))
+	for _, entry := range i.entries {
+		result = append(result, entry)
+	}
+	slices.SortFunc(result, func(a, b Entry) int { return b.Created.Compare(a.Created) })
+	return result
+}
+
+func (i *Issuer) save(entry Entry) error {
+	previous, exists := i.entries[entry.ID]
+	i.entries[entry.ID] = entry
+	raw, err := json.Marshal(i.entries)
+	if err == nil {
+		err = cluster.WritePrivate(i.path, raw)
+	}
+	if err != nil {
+		if exists {
+			i.entries[entry.ID] = previous
+		} else {
+			delete(i.entries, entry.ID)
+		}
+	}
+	return err
+}
+
+func (r Request) validate() (*x509.CertificateRequest, error) {
+	if len(r.Name) < 1 || len(r.Name) > 80 || strings.IndexFunc(r.Name, func(c rune) bool { return !unicode.IsPrint(c) }) >= 0 ||
+		len(r.Platform) > 40 || r.DiskMiB < 1 || r.DiskMiB > 1<<20 || r.WeightsMiB < 0 || r.WeightsMiB > MaxModelWeightsMiB ||
+		r.CPUThreads < 0 || r.CPUThreads > 1<<16 || len(r.CSR) > 4096 {
+		return nil, errors.New("invalid enrollment request fields")
+	}
+	csr, err := x509.ParseCertificateRequest(r.CSR)
+	if err != nil || csr.CheckSignature() != nil || csr.PublicKeyAlgorithm != x509.Ed25519 {
+		return nil, errors.New("invalid certificate request signature or key")
+	}
+	return csr, nil
+}
+
+func (i *Issuer) approve(entry *Entry, csr *x509.CertificateRequest) error {
+	key, ok := csr.PublicKey.(ed25519.PublicKey)
+	if !ok || net.ParseIP(entry.Status.IP) == nil {
+		return errors.New("invalid peer key or address")
+	}
+	cert, err := i.authority.issue(entry.Request.Name, entry.Status.IP, key,
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, i.clusterID)
+	if err != nil {
+		return err
+	}
+	entry.Status.State = Approved
+	entry.Status.Certificate = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})
+	return nil
+}
+
+func (i *Issuer) Decide(id string, approve bool) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	entry, ok := i.entries[id]
+	if !ok || entry.Status.State != Pending {
+		return errors.New("request is no longer pending")
+	}
+	if entry.RequestExpired(i.now()) {
+		return errors.New("join request has expired")
+	}
+	if approve {
+		csr, err := entry.Request.validate()
+		if err != nil {
+			return err
+		}
+		if err := i.approve(&entry, csr); err != nil {
+			return err
+		}
+	} else {
+		entry.Status.State = Rejected
+	}
+	return i.save(entry)
+}
+
+func identity(claim string) string {
+	hash := sha256.Sum256([]byte(claim))
+	return hex.EncodeToString(hash[:])
+}
+
+func (i *Issuer) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+Endpoint, i.submit)
+	mux.HandleFunc("GET "+Endpoint, i.status)
+	return mux
+}
+
+func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
+	i.mu.Lock()
+	authorized := subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+i.invite.Body.Token)) == 1 &&
+		i.now().Before(i.invite.Body.Expires)
+	i.mu.Unlock()
+	if !authorized {
+		http.Error(w, "invitation is invalid or expired", http.StatusForbidden)
+		return
+	}
+	var input struct {
+		Request Request `json:"request"`
+		Claim   string  `json:"claim"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil || len(input.Claim) < 24 || len(input.Claim) > 128 {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	input.Request.Name = strings.TrimSpace(input.Request.Name)
+	csr, err := input.Request.validate()
+	ip, _, ipErr := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || ipErr != nil || net.ParseIP(ip) == nil {
+		http.Error(w, "invalid certificate request", http.StatusBadRequest)
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	id := identity(input.Claim)
+	if existing, ok := i.entries[id]; ok {
+		if !slices.Equal(existing.Request.CSR, input.Request.CSR) {
+			http.Error(w, "enrollment claim already used", http.StatusConflict)
+			return
+		}
+		writeStatus(w, existing.Status)
+		return
+	}
+	now := time.Now()
+	count := 0
+	for key, entry := range i.entries {
+		if now.Sub(entry.Created) > 24*time.Hour {
+			delete(i.entries, key)
+			continue
+		}
+		if entry.Status.IP == ip && now.Sub(entry.Created) < time.Hour {
+			count++
+		}
+	}
+	if len(i.entries) >= 512 || count >= 20 {
+		http.Error(w, "enrollment capacity reached", http.StatusTooManyRequests)
+		return
+	}
+	entry := Entry{ID: id, Request: input.Request, Status: Status{State: Pending, IP: ip}, Created: now}
+	if i.invite.Body.Mode == "public" {
+		if err := i.approve(&entry, csr); err != nil {
+			http.Error(w, "certificate issuance failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := i.save(entry); err != nil {
+		http.Error(w, "could not save join request", http.StatusInternalServerError)
+		return
+	}
+	writeStatus(w, entry.Status)
+}
+
+func (i *Issuer) status(w http.ResponseWriter, r *http.Request) {
+	claim, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || len(claim) < 24 || len(claim) > 128 {
+		http.NotFound(w, r)
+		return
+	}
+	i.mu.Lock()
+	entry, ok := i.entries[identity(claim)]
+	i.mu.Unlock()
+	if !ok || time.Since(entry.Created) > 24*time.Hour {
+		http.NotFound(w, r)
+		return
+	}
+	writeStatus(w, entry.Status)
+}
+
+func writeStatus(w http.ResponseWriter, status Status) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(status)
+}

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if .Waiting}}<meta http-equiv="refresh" content="3">{{end}}
+  <title>Join a cluster · AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+{{template "device-shell"}}
+<main id="main">
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Mesh home</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
+
+  <h1>Join a cluster</h1>
+  {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{.Mode}}</p>{{end}}
+  {{if .Status}}<p class="notice" role="status">{{.Status}}</p>{{end}}
+  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if .CanJoin}}
+  <p class="intro">Use the invite file and trusted cluster ID shared by the owner.</p>
+  <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <label for="invite">Cluster invite</label>
+    <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
+    <label for="cluster-id">Trusted cluster ID</label>
+    <input id="cluster-id" name="cluster_id" maxlength="64" autocomplete="off" required>
+    <label for="name">Node name</label>
+    <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
+    <details class="details"{{if .Error}} open{{end}}>
+      <summary>Share compute and disk</summary>
+      <div class="budget-group">
+        <label for="disk">Model cache limit (MiB)</label>
+        <input id="disk" name="disk" type="number" min="1" max="1048576" value="32768" aria-describedby="disk-hint" required>
+        <p class="hint" id="disk-hint">The default is 32 GiB. Mesh uses this space as it downloads models. Choose a limit that fits the free space on this drive.</p>
+        <fieldset aria-describedby="memory-total memory-hint">
+          <legend>Memory for model weights</legend>
+          <p class="hint" id="memory-total">{{if .Memory.Total}}This device has {{memorySize .Memory.Total}} of RAM.{{else}}This device did not report its total RAM.{{end}}</p>
+          <label class="choice"><input type="radio" name="memory_preset" value="storage" checked> Requester only</label>
+          {{if .Memory.Light}}<label class="choice"><input type="radio" name="memory_preset" value="light"> Light (~25%) · {{memorySize .Memory.Light}}</label>{{end}}
+          {{if .Memory.More}}<label class="choice"><input type="radio" name="memory_preset" value="more"> More compute (~50%) · {{memorySize .Memory.More}}</label>{{end}}
+          <label class="choice"><input type="radio" name="memory_preset" value="custom"> Custom</label>
+          <div class="custom-budget">
+            <label for="weights">Model weights (MiB)</label>
+            <input id="weights" name="weights" inputmode="numeric">
+          </div>
+          <p class="hint" id="memory-hint">Inference also uses RAM for the KV cache and runtime. The disk budget must fit any model the worker downloads.</p>
+        </fieldset>
+        <fieldset aria-describedby="cpu-available">
+          <legend>CPU threads to offer for inference</legend>
+          <p class="hint" id="cpu-available">This device has {{.CPU.Available}} logical CPU{{if ne .CPU.Available 1}}s{{end}} available.</p>
+          <label class="choice"><input type="radio" name="cpu_preset" value="light" checked> Light (~25%) · {{.CPU.Light}} thread{{if ne .CPU.Light 1}}s{{end}}</label>
+          <label class="choice"><input type="radio" name="cpu_preset" value="more"> More compute (~50%) · {{.CPU.More}} thread{{if ne .CPU.More 1}}s{{end}}</label>
+          <label class="choice"><input type="radio" name="cpu_preset" value="custom"> Custom</label>
+          <div class="custom-budget">
+            <label for="cpu-threads">Threads (1–{{.CPU.Available}})</label>
+            <input id="cpu-threads" name="cpu_threads" inputmode="numeric">
+          </div>
+        </fieldset>
+      </div>
+    </details>
+    <p class="hint">Join as a requester by default. To serve stages too, choose a memory budget under <strong>Share compute and disk</strong>.</p>
+    <button type="submit">Join cluster</button>
+  </form>
+  <p class="home-settings"><a href="/join">Import a descriptor manually</a></p>
+  {{else if .CanRefresh}}
+  <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="action" value="refresh">
+    <label for="invite">Updated invite for this cluster</label>
+    <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
+    <button type="submit">Refresh connection settings</button>
+  </form>
+  {{end}}
+</main>
+</body>
+</html>

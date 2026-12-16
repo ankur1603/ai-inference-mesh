@@ -13,17 +13,24 @@ import (
 	"math/rand/v2"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/ipfs/go-cid"
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
+	record "github.com/libp2p/go-libp2p-record"
+	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
+	relay "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multihash"
+	"golang.org/x/sync/errgroup"
+	"ai-inference-mesh/internal/placement"
 )
 
 type Stage struct {
@@ -33,18 +40,37 @@ type Stage struct {
 }
 
 type Config struct {
-	Cluster  string
-	Listen   string
-	Identity string
-	Seeds    []string
+	Cluster          string
+	Listen           string
+	ListenQUIC       string
+	Identity         string
+	Seeds            []string
+	CatalogValidator record.Validator
+	PeerKey          libcrypto.PrivKey
+	RelaySeeds       []string
+	ServeRelay       bool
+	DiscoverLAN      bool
+	Membership       *Membership
 }
 
 type Node struct {
-	host     host.Host
-	dht      *dht.IpfsDHT
-	protocol protocol.ID
-	ctx      context.Context
-	cancel   context.CancelFunc
+	host      host.Host
+	dht       *dht.IpfsDHT
+	protocol  protocol.ID
+	whole     protocol.ID
+	stageData protocol.ID
+	lan       mdns.Service
+	ctx       context.Context
+	cancel    context.CancelFunc
+	providers sync.Map
+	claims    sync.Map
+	capacity  sync.Map
+	lookups   providerLookups
+}
+
+type provider struct {
+	address string
+	cancel  context.CancelFunc
 }
 
 const (
@@ -56,41 +82,98 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	if config.Cluster == "" || config.Identity == "" {
 		return nil, errors.New("discovery needs both a cluster ID and an identity file")
 	}
-	var seeds []peer.AddrInfo
-	for _, value := range config.Seeds {
-		address, err := multiaddr.NewMultiaddr(value)
-		if err != nil {
-			return nil, fmt.Errorf("invalid discovery seed %q: %w", value, err)
-		}
-		info, err := peer.AddrInfoFromP2pAddr(address)
-		if err != nil {
-			return nil, fmt.Errorf("seed %q needs a peer ID: %w", value, err)
-		}
-		if len(info.Addrs) == 0 {
-			return nil, fmt.Errorf("seed %q needs a transport address", value)
-		}
-		seeds = append(seeds, *info)
-	}
-	key, err := loadIdentity(config.Identity)
+	seeds, err := parseAddresses(config.Seeds)
 	if err != nil {
 		return nil, err
 	}
+	relays, err := parseAddresses(config.RelaySeeds)
+	if err != nil {
+		return nil, err
+	}
+	key := config.PeerKey
+	if key == nil {
+		key, err = loadIdentity(config.Identity)
+		if err != nil {
+			return nil, err
+		}
+	}
+	listen := []string{config.Listen}
+	if config.ListenQUIC != "" {
+		listen = append(listen, config.ListenQUIC)
+	}
+	if config.Membership == nil {
+		for _, value := range listen {
+			addr, err := multiaddr.NewMultiaddr(value)
+			if err != nil {
+				return nil, err
+			}
+			ip, err := addr.ValueForProtocol(multiaddr.P_IP4)
+			if err != nil {
+				ip, _ = addr.ValueForProtocol(multiaddr.P_IP6)
+			}
+			if !net.ParseIP(ip).IsLoopback() {
+				return nil, errors.New("non-loopback discovery requires enrolled membership credentials")
+			}
+		}
+	}
+	opts := []libp2p.Option{libp2p.Identity(key), libp2p.ListenAddrStrings(listen...)}
+	switch {
+	case config.ServeRelay:
+		resources := relay.DefaultResources()
+		resources.Limit.Data = 16 << 20
+		resources.Limit.Duration = 5 * time.Minute
+		opts = append(opts, libp2p.EnableRelayService(relay.WithResources(resources)), libp2p.ForceReachabilityPublic())
+	case len(relays) > 0:
+		if len(relays) > 4 {
+			return nil, errors.New("configure up to four static relays")
+		}
+		opts = append(opts, libp2p.EnableRelay(), libp2p.EnableHolePunching(), libp2p.ForceReachabilityPrivate())
+	default:
+		opts = append(opts, libp2p.DisableRelay())
+	}
 	ctx, cancel := context.WithCancel(ctx)
-	local, err := libp2p.New(libp2p.Identity(key), libp2p.ListenAddrStrings(config.Listen), libp2p.DisableRelay())
+	local, err := libp2p.New(opts...)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
 	hash := sha256.Sum256([]byte(config.Cluster))
 	prefix := protocol.ID("/mlx-mesh/" + hex.EncodeToString(hash[:]))
-	table, err := dht.New(local, dht.Mode(dht.ModeServer),
-		dht.ProtocolPrefix(prefix), dht.BootstrapPeers(seeds...), dht.DisableValues())
+	if config.Membership != nil {
+		local = protectHost(local, prefix+"/admission/1", *config.Membership)
+	}
+	options := []dht.Option{dht.Mode(dht.ModeServer), dht.ProtocolPrefix(prefix), dht.BootstrapPeers(seeds...)}
+	if protected, ok := local.(*memberHost); ok {
+		options = append(options, dht.RoutingTableFilter(func(_ any, id peer.ID) bool {
+			return protected.verify(ctx, id) == nil
+		}))
+	}
+	if config.CatalogValidator == nil {
+		options = append(options, dht.DisableValues())
+	} else {
+		options = append(options, dht.Validator(config.CatalogValidator))
+	}
+	table, err := dht.New(local, options...)
 	if err != nil {
 		cancel()
 		_ = local.Close()
 		return nil, err
 	}
-	node := &Node{host: local, dht: table, protocol: prefix + "/stage-address/1", ctx: ctx, cancel: cancel}
+	node := &Node{host: local, dht: table, protocol: prefix + "/stage-address/1", whole: prefix + "/whole-model/1",
+		stageData: prefix + "/stage-data/1", ctx: ctx, cancel: cancel}
+	local.SetStreamHandler(node.protocol, node.resolveEndpoint)
+	if config.DiscoverLAN {
+		node.lan = mdns.NewMdnsService(local, "_mesh-"+hex.EncodeToString(hash[:4])+"._udp", node)
+		if err := node.lan.Start(); err != nil {
+			log.Printf("LAN peer discovery unavailable: %v", err)
+		}
+	}
+	if len(relays) > 0 {
+		if err := node.startRelayReservations(relays); err != nil {
+			node.Close()
+			return nil, err
+		}
+	}
 	if err := table.Bootstrap(ctx); err != nil {
 		node.Close()
 		return nil, err
@@ -103,6 +186,59 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 		go node.maintainSeeds(seeds)
 	}
 	return node, nil
+}
+
+func parseAddresses(values []string) ([]peer.AddrInfo, error) {
+	var seeds []peer.AddrInfo
+	for _, value := range values {
+		address, err := multiaddr.NewMultiaddr(value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid discovery address %q: %w", value, err)
+		}
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || len(info.Addrs) == 0 {
+			return nil, fmt.Errorf("discovery address %q requires a transport address and peer ID", value)
+		}
+		seeds = append(seeds, *info)
+	}
+	return seeds, nil
+}
+
+// Streams adapts a cluster-scoped libp2p protocol to the inference transport.
+type Streams struct {
+	node     *Node
+	protocol protocol.ID
+}
+
+func (n *Node) WholeStreams() Streams { return Streams{n, n.whole} }
+func (n *Node) StageStreams() Streams { return Streams{n, n.stageData} }
+
+func (s Streams) OpenStream(ctx context.Context, id peer.ID) (network.Stream, error) {
+	return s.node.host.NewStream(network.WithAllowLimitedConn(ctx, "mesh inference"), id, s.protocol)
+}
+
+func (s Streams) ServeStreams(handle network.StreamHandler) func() {
+	s.node.host.SetStreamHandler(s.protocol, handle)
+	return func() { s.node.host.RemoveStreamHandler(s.protocol) }
+}
+
+func (n *Node) HandlePeerFound(info peer.AddrInfo) {
+	if info.ID == n.host.ID() || n.ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(n.ctx, 3*time.Second)
+	defer cancel()
+	_ = n.host.Connect(ctx, info)
+}
+
+func (n *Node) ID() string { return n.host.ID().String() }
+
+func (n *Node) PutCatalog(ctx context.Context, key string, raw []byte) error {
+	return n.dht.PutValue(ctx, key, raw)
+}
+
+func (n *Node) FetchCatalog(ctx context.Context, key string) ([]byte, error) {
+	return n.dht.GetValue(ctx, key)
 }
 
 func (n *Node) connectSeeds(seeds []peer.AddrInfo) {
@@ -138,6 +274,9 @@ func (n *Node) maintainSeeds(seeds []peer.AddrInfo) {
 
 func (n *Node) Close() {
 	n.cancel()
+	if n.lan != nil {
+		_ = n.lan.Close()
+	}
 	_ = n.dht.Close()
 	_ = n.host.Close()
 }
@@ -167,36 +306,75 @@ func validEndpoint(address string) bool {
 	return err == nil && value != 0
 }
 
-// Publish installs one endpoint resolver and periodically advertises the stage.
-// Each stage daemon owns one stage and its advertisement for its lifetime.
+// Publish periodically advertises one service endpoint for this peer's lifetime.
 func (n *Node) Publish(stage Stage, address string) error {
 	key, err := stageKey(stage)
 	if err != nil {
 		return err
 	}
-	if !validEndpoint(address) {
+	if !validProviderAddress(address, n.host.ID()) {
 		return errors.New("stage discovery requires a routable QUIC address; set -peer-advertise when binding a wildcard")
 	}
-	n.host.SetStreamHandler(n.protocol, func(stream network.Stream) {
-		defer stream.Close()
-		_ = stream.SetDeadline(time.Now().Add(resolveTimeout))
-		var queried string
-		if err := json.NewDecoder(io.LimitReader(stream, 512)).Decode(&queried); err == nil && queried == key.String() {
-			_ = json.NewEncoder(stream).Encode(address)
-		}
-	})
-	go n.publishLoop(key, stage.Rank)
+	ctx, cancel := context.WithCancel(n.ctx)
+	previous, exists := n.providers.Swap(key.String(), provider{address, cancel})
+	if exists {
+		previous.(provider).cancel()
+	}
+	value, _ := n.claims.Load(placementKey(key).String())
+	claim, _ := value.(*StageClaim)
+	go n.publishLoop(ctx, key, stage.Rank, claim)
 	return nil
 }
 
-func (n *Node) publishLoop(key cid.Cid, rank int) {
+// Unpublish removes the endpoint immediately. DHT records may persist until
+// expiry, but the endpoint resolver no longer returns an address for them.
+func (n *Node) Unpublish(stage Stage) {
+	key, err := stageKey(stage)
+	if err != nil {
+		return
+	}
+	if previous, ok := n.providers.LoadAndDelete(key.String()); ok {
+		previous.(provider).cancel()
+	}
+}
+
+func (n *Node) resolveEndpoint(stream network.Stream) {
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(resolveTimeout))
+	var queried string
+	if err := json.NewDecoder(io.LimitReader(stream, 512)).Decode(&queried); err != nil {
+		return
+	}
+	if value, ok := n.capacity.Load(queried); ok {
+		ctx, cancel := context.WithTimeout(n.ctx, resolveTimeout)
+		defer cancel()
+		if offer, err := value.(func(context.Context) (placement.Offer, error))(ctx); err == nil && offer.Valid() {
+			raw, _ := json.Marshal(offer)
+			_ = json.NewEncoder(stream).Encode(string(raw))
+		}
+		return
+	}
+	if value, ok := n.providers.Load(queried); ok {
+		_ = json.NewEncoder(stream).Encode(value.(provider).address)
+	} else if value, ok := n.claims.Load(queried); ok {
+		if status := value.(*StageClaim).status(); status != "" {
+			_ = json.NewEncoder(stream).Encode(status)
+		}
+	}
+}
+
+func (n *Node) publishLoop(ctx context.Context, key cid.Cid, rank int, claim *StageClaim) {
 	published := false
-	for n.ctx.Err() == nil {
-		ctx, cancel := context.WithTimeout(n.ctx, 10*time.Second)
-		err := n.dht.Provide(ctx, key, true)
+	for ctx.Err() == nil {
+		announce, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := n.dht.Provide(announce, key, true)
 		cancel()
 		delay := 2 * time.Second
 		if err == nil {
+			if claim != nil {
+				claim.Release()
+				claim = nil
+			}
 			if !published {
 				log.Printf("discovery published stage %d", rank)
 			}
@@ -208,7 +386,7 @@ func (n *Node) publishLoop(key cid.Cid, rank int) {
 		}
 		timer := time.NewTimer(delay)
 		select {
-		case <-n.ctx.Done():
+		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
@@ -222,23 +400,64 @@ func (n *Node) Find(ctx context.Context, stage Stage) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	var addresses []string
 	seen := make(map[string]bool)
-	for provider := range n.dht.FindProvidersAsync(ctx, key, maxProviders) {
-		address, err := n.resolve(ctx, provider, key)
-		if err == nil && !seen[address] {
+	if local, ok := n.providers.Load(key.String()); ok {
+		address := local.(provider).address
+		seen[address] = true
+		addresses = append(addresses, address)
+	}
+	for _, answer := range n.providerResponses(ctx, key, maxProviders) {
+		address := answer.value
+		if validProviderAddress(address, answer.id) && !seen[address] {
 			seen[address] = true
 			addresses = append(addresses, address)
+			if len(addresses) == maxProviders {
+				break
+			}
 		}
 	}
 	return addresses, nil
 }
 
-func (n *Node) resolve(ctx context.Context, provider peer.AddrInfo, key cid.Cid) (string, error) {
+type providerResponse struct {
+	id    peer.ID
+	value string
+}
+
+func (n *Node) providerResponses(ctx context.Context, key cid.Cid, limit int) []providerResponse {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var entries []providerResponse
+	var mu sync.Mutex
+	var lookups errgroup.Group
+	lookups.SetLimit(8)
+	for info := range n.dht.FindProvidersAsync(ctx, key, limit) {
+		if info.ID == n.host.ID() {
+			continue
+		}
+		lookups.Go(func() error {
+			value, err := n.queryProvider(ctx, info, key)
+			if err == nil {
+				mu.Lock()
+				entries = append(entries, providerResponse{info.ID, value})
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+	_ = lookups.Wait()
+	return entries
+}
+
+func validProviderAddress(address string, id peer.ID) bool {
+	return validEndpoint(address) || address == "p2p:"+id.String() || address == "stage-p2p:"+id.String()
+}
+
+func (n *Node) queryProvider(ctx context.Context, provider peer.AddrInfo, key cid.Cid) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
+	ctx = network.WithAllowLimitedConn(ctx, "mesh provider resolution")
 	if err := n.host.Connect(ctx, provider); err != nil {
 		return "", err
 	}
@@ -252,12 +471,7 @@ func (n *Node) resolve(ctx context.Context, provider peer.AddrInfo, key cid.Cid)
 	if err := json.NewEncoder(stream).Encode(key.String()); err != nil {
 		return "", err
 	}
-	var address string
-	if err := json.NewDecoder(io.LimitReader(stream, 512)).Decode(&address); err != nil {
-		return "", err
-	}
-	if !validEndpoint(address) {
-		return "", errors.New("invalid advertised endpoint")
-	}
-	return address, nil
+	var answer string
+	err = json.NewDecoder(io.LimitReader(stream, 512)).Decode(&answer)
+	return answer, err
 }

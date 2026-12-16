@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -15,6 +14,7 @@ type Process struct {
 	mu     sync.Mutex
 	python string
 	args   []string
+	env    []string
 	socket string
 	active *runningWorker
 }
@@ -25,8 +25,8 @@ type runningWorker struct {
 	err  error
 }
 
-func NewProcess(python string, args []string, socket string) *Process {
-	return &Process{python: python, args: append(args, "--socket", socket), socket: socket}
+func NewProcess(python string, args []string, socket string, env ...string) *Process {
+	return &Process{python: python, args: append(args, "--socket", socket), socket: socket, env: env}
 }
 
 func (p *Process) Ensure(ctx context.Context) error {
@@ -66,14 +66,7 @@ func (p *Process) stop() {
 	if p.active == nil {
 		return
 	}
-	// The launcher can exit before its ranks have released the ring ports.
-	group := -p.active.cmd.Process.Pid
-	_ = syscall.Kill(group, syscall.SIGKILL)
-	<-p.active.done
-	deadline := time.Now().Add(2 * time.Second)
-	for syscall.Kill(group, 0) == nil && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	stopProcess(p.active)
 	p.active = nil
 }
 
@@ -85,10 +78,13 @@ func (p *Process) start(ctx context.Context) error {
 		return fmt.Errorf("remove stale worker socket: %w", err)
 	}
 	cmd := exec.Command(p.python, p.args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if len(p.env) > 0 {
+		cmd.Env = append(os.Environ(), p.env...)
+	}
+	configureProcess(cmd)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start MLX worker: %w", err)
+		return fmt.Errorf("start worker: %w", err)
 	}
 	worker := &runningWorker{cmd: cmd, done: make(chan struct{})}
 	p.active = worker
@@ -106,14 +102,14 @@ func (p *Process) start(ctx context.Context) error {
 		case <-worker.done:
 			p.stop()
 			if worker.err == nil {
-				return fmt.Errorf("MLX worker exited unexpectedly during startup")
+				return fmt.Errorf("worker exited unexpectedly during startup")
 			}
-			return fmt.Errorf("MLX worker exited during startup: %w", worker.err)
+			return fmt.Errorf("worker exited during startup: %w", worker.err)
 		case <-ctx.Done():
 			p.stop()
-			return fmt.Errorf("wait for MLX worker: %w", ctx.Err())
+			return fmt.Errorf("wait for worker: %w", ctx.Err())
 		case <-ticker.C:
-			if info, err := os.Stat(p.socket); err == nil && info.Mode()&os.ModeSocket != 0 {
+			if endpointReady(p.socket) {
 				return nil
 			}
 		}

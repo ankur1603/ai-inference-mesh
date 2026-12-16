@@ -1,0 +1,136 @@
+package telemetry
+
+import (
+	"context"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+type infrastructure struct {
+	hostUsage, hostAvailable *prometheus.GaugeVec
+	kvLive, kvPeak           prometheus.Gauge
+	rtt, packetLoss          *prometheus.HistogramVec
+	connections, packets     *prometheus.CounterVec
+	poolReuse                *prometheus.CounterVec
+	placement                *prometheus.GaugeVec
+	artifactProgress         *prometheus.GaugeVec
+	artifactDownloaded       prometheus.Counter
+}
+
+func newInfrastructure(registry *prometheus.Registry) infrastructure {
+	m := infrastructure{
+		hostUsage: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "mesh_host_utilization_ratio", Help: "Sampled utilization across the host, from zero to one.",
+		}, []string{"resource"}),
+		hostAvailable: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "mesh_host_sample_available", Help: "Whether the daemon has a valid utilization sample for this resource.",
+		}, []string{"resource"}),
+		kvLive: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mesh_worker_kv_allocated_bytes", Help: "Allocated K/V array bytes for the active staged session.",
+		}),
+		kvPeak: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "mesh_worker_kv_peak_allocated_bytes", Help: "Peak observed allocated K/V array bytes since the daemon started.",
+		}),
+		rtt: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "mesh_quic_rtt_seconds", Help: "Last smoothed RTT reported by a completed outbound QUIC connection.",
+			Buckets: []float64{.0005, .001, .002, .005, .01, .025, .05, .1, .25, .5, 1, 2},
+		}, []string{"purpose"}),
+		packetLoss: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "mesh_quic_packet_loss_ratio", Help: "Last reported lost-to-sent packet ratio on a completed outbound connection.",
+			Buckets: []float64{0, .001, .005, .01, .025, .05, .1, .25, .5, 1},
+		}, []string{"purpose"}),
+		connections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mesh_quic_connections_total", Help: "Outbound QUIC connection attempts by result.",
+		}, []string{"purpose", "outcome"}),
+		poolReuse: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mesh_quic_pool_reuses_total", Help: "Acquisitions that reused an authenticated peer connection.",
+		}, []string{"purpose"}),
+		packets: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mesh_quic_packets_total", Help: "Final outbound QUIC connection packet observations by state.",
+		}, []string{"purpose", "state"}),
+		placement: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "mesh_placement_state", Help: "Current automatic stage provisioning state of the daemon.",
+		}, []string{"state"}),
+		artifactProgress: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "mesh_placement_artifact_bytes", Help: "Transferred and expected artifact bytes in the current placement.",
+		}, []string{"kind"}),
+		artifactDownloaded: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "mesh_artifact_download_bytes_total", Help: "Bytes written by the stage downloader, including partial downloads.",
+		}),
+	}
+	registry.MustRegister(m.hostUsage, m.hostAvailable, m.kvLive, m.kvPeak, m.rtt, m.packetLoss,
+		m.connections, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded)
+	return m
+}
+
+func QUICConnection(ctx context.Context, purpose string, err error) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.connections.WithLabelValues(purpose, outcome(err)).Inc()
+	}
+}
+
+func QUICPoolReuse(ctx context.Context, purpose string) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.poolReuse.WithLabelValues(purpose).Inc()
+	}
+}
+
+func QUICStats(ctx context.Context, purpose string, rtt time.Duration, sent, lost uint64) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		if rtt > 0 {
+			rt.infra.rtt.WithLabelValues(purpose).Observe(rtt.Seconds())
+		}
+		rt.infra.packets.WithLabelValues(purpose, "sent").Add(float64(sent))
+		rt.infra.packets.WithLabelValues(purpose, "lost").Add(float64(lost))
+		if sent > 0 {
+			rt.infra.packetLoss.WithLabelValues(purpose).Observe(float64(lost) / float64(sent))
+		}
+	}
+}
+
+type PlacementState string
+
+const (
+	PlacementWaiting     PlacementState = "waiting"
+	PlacementSelecting   PlacementState = "selecting"
+	PlacementDownloading PlacementState = "downloading"
+	PlacementVerifying   PlacementState = "verifying"
+	PlacementLoading     PlacementState = "loading"
+	PlacementReady       PlacementState = "ready"
+)
+
+func Placement(ctx context.Context, state PlacementState) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		for _, value := range []PlacementState{
+			PlacementWaiting, PlacementSelecting, PlacementDownloading, PlacementVerifying, PlacementLoading, PlacementReady,
+		} {
+			active := float64(0)
+			if state == value {
+				active = 1
+			}
+			rt.infra.placement.WithLabelValues(string(value)).Set(active)
+		}
+	}
+}
+
+func ArtifactStart(ctx context.Context, expected int64) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactProgress.WithLabelValues("transferred").Set(0)
+		rt.infra.artifactProgress.WithLabelValues("expected").Set(float64(expected))
+	}
+}
+
+// ArtifactExpected revises the estimate without resetting downloaded bytes.
+func ArtifactExpected(ctx context.Context, bytes int64) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactProgress.WithLabelValues("expected").Set(float64(bytes))
+	}
+}
+
+func ArtifactProgress(ctx context.Context, count int) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactProgress.WithLabelValues("transferred").Add(float64(count))
+		rt.infra.artifactDownloaded.Add(float64(count))
+	}
+}

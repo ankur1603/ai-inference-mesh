@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  {{if .Transitioning}}<meta http-equiv="refresh" content="2">{{end}}
+  <title>AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+  {{template "device-shell"}}
+  <main id="main" class="mesh-home">
+    {{if or .Details .JoiningWorker}}
+    <nav class="breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Clusters</a><span aria-hidden="true">/</span>
+      <span aria-current="page">{{if .JoiningWorker}}Join cluster{{else if .Cluster}}{{.Cluster}}{{else}}Cluster details{{end}}</span>
+    </nav>
+    {{end}}
+    <header class="heading">
+      <div>
+        <h1>{{if .JoiningWorker}}Join cluster{{else if .Details}}{{if .Cluster}}{{.Cluster}}{{else}}Cluster details{{end}}{{else}}Clusters{{end}}</h1>
+        {{if and .Details .Detail}}<p>{{.Detail}}</p>{{end}}
+      </div>
+      {{if and .Details .State}}{{template "cluster-state" .}}{{end}}
+      {{if and (not .Details) (not .JoiningWorker)}}
+      <div class="actions">
+        {{if .CreateURL}}<a class="button" href="{{.CreateURL}}">Create cluster</a>{{end}}
+        {{if .JoinURL}}<a class="button secondary" href="{{.JoinURL}}">Join cluster</a>{{end}}
+      </div>
+      {{end}}
+    </header>
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if .JoiningWorker}}
+      <section aria-label="Join from a worker device">
+        <p>To join <strong>{{.Cluster}}</strong>, open Mesh on the worker device and click <strong>Join cluster</strong>. Import the invite file and enter the cluster ID.</p>
+        <div class="actions">
+          {{if .Members}}<a class="button" href="/members">Open Members and invites</a>
+          {{else}}<a class="button" href="/cluster">Open cluster details</a>{{end}}
+        </div>
+      </section>
+    {{else if not .Details}}
+      {{if .ManagedError}}<p class="error" role="alert">{{.ManagedError}}</p>{{end}}
+      {{if or .Cluster .State .Managed.Rows}}
+      <ul class="cluster-list">
+        {{if or .Cluster .State}}
+        <li class="cluster-row">
+          <div class="cluster-row-name">
+            <a href="/cluster">{{if .Cluster}}{{.Cluster}}{{else}}Cluster enrollment{{end}}</a>
+            {{if .Role}}<span class="muted">{{.Role}}</span>{{end}}
+          </div>
+          {{template "cluster-state" .}}
+          <div class="actions">{{template "cluster-control" .Control}}</div>
+        </li>
+        {{end}}
+        {{range .Managed.Rows}}
+        <li class="cluster-row">
+          <div class="cluster-row-name"><a href="{{.URL}}">{{.Name}}</a><span class="muted">{{.Role}}</span></div>
+          <span class="pill{{if .Online}} online{{end}}" role="status">{{.Status}}</span>
+          <div class="actions">{{template "cluster-control" .Control}}</div>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+        <p>No clusters saved on this device.</p>
+      {{end}}
+    {{else}}
+      <div class="stack">
+      {{if .Control.Path}}<div class="actions">{{template "cluster-control" .Control}}</div>{{end}}
+      {{if .Tools.Coverage}}
+      <div class="action-grid">
+        <section class="action-card">
+          <h2>Models</h2>
+          {{if .Tools.Catalog}}
+          <p>Add models and choose what this cluster serves.</p>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Catalog}}">Model catalog</a></div>
+          {{else}}
+          <p>See which models this cluster can serve.</p>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}">View availability</a></div>
+          {{end}}
+        </section>
+        {{if .Tools.Members}}
+        <section class="action-card">
+          <h2>Members and invites</h2>
+          <p>Download an invite or review requests to join.</p>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Members}}">Manage members</a></div>
+        </section>
+        {{end}}
+        <section class="action-card">
+          <h2>Test chat</h2>
+          <p>Send a message to a model with a complete serving route.</p>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}#mesh-chat-title">Open chat</a>{{if .Tools.Catalog}}<a href="{{.Tools.Coverage}}">Cluster status</a>{{end}}</div>
+        </section>
+        {{if .Tools.Grafana}}
+        <section class="action-card">
+          <h2>Observability</h2>
+          <p>View request metrics and inference traces.</p>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Grafana}}">Grafana dashboard</a></div>
+        </section>
+        {{end}}
+      </div>
+      {{end}}
+      {{with .Saved}}
+        {{if .Tools.API}}
+        <section>
+          <h2>Access</h2>
+          <p>OpenAI API <code>{{.Tools.API}}</code></p>
+          <details><summary>Local state</summary><code>{{.State}}</code></details>
+        </section>
+        {{end}}
+        {{with .Workers}}
+        <section>
+          <h2>Local workers</h2>
+          <p role="status">{{.Message}}</p>
+          {{if .Error}}
+          <p class="error" role="alert">{{.Error}}</p>
+          <details><summary>Worker launcher log</summary><pre>{{.Log}}</pre></details>
+          {{end}}
+          {{if not .Pending}}
+          <div class="cluster-controls">
+            {{if .Options}}
+            <form class="worker-select" method="post" action="/local-model">
+              {{template "saved-cluster-fields" $.Saved}}
+              <label for="local-model">Approved staged model</label>
+              <select id="local-model" name="model" required>
+                {{range .Options}}<option value="{{.}}">{{.}}</option>{{end}}
+              </select>
+              <button type="submit">Serve model locally</button>
+            </form>
+            {{end}}
+            {{if .Model}}
+            <form class="inline" method="post" action="/local-model">
+              {{template "saved-cluster-fields" $.Saved}}
+              <input type="hidden" name="model" value="">
+              <button class="secondary" type="submit">Offload local model</button>
+            </form>
+            {{end}}
+          </div>
+          {{end}}
+        </section>
+        {{end}}
+        {{if .StartupLog}}<details><summary>Startup log</summary><pre>{{.StartupLog}}</pre></details>{{end}}
+        {{if .DeleteURL}}<section><h2>Manage cluster</h2><a class="text-danger" href="{{.DeleteURL}}">Delete cluster</a></section>{{end}}
+      {{end}}
+      {{if or .Join .Network}}
+      <div class="actions">
+        {{if .Join}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
+        {{if and .Network (not .Transitioning)}}<a href="/create">Cluster network settings</a>{{end}}
+      </div>
+      {{end}}
+      </div>
+    {{end}}
+  </main>
+</body>
+</html>
+{{define "cluster-state"}}<span class="pill{{if .Status}} online{{end}}" role="status">{{.State}}</span>{{end}}
+{{define "cluster-control"}}
+  {{if .Path}}
+    <form class="inline" method="post" action="{{.Path}}">
+      <input type="hidden" name="token" value="{{.Token}}">
+      {{if .State}}<input type="hidden" name="state" value="{{.State}}">{{end}}
+      {{if .Details}}<input type="hidden" name="details" value="1">{{end}}
+      <button class="secondary" type="submit">{{.Label}}</button>
+    </form>
+  {{end}}
+{{end}}
+{{define "saved-cluster-fields"}}
+  <input type="hidden" name="token" value="{{.Token}}">
+  <input type="hidden" name="state" value="{{.State}}">
+  <input type="hidden" name="details" value="1">
+{{end}}

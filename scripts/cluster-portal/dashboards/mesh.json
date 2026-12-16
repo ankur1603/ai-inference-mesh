@@ -1,0 +1,856 @@
+{
+  "uid": "mlx-mesh",
+  "title": "AI Inference Mesh",
+  "schemaVersion": 39,
+  "version": 3,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 2,
+      "title": "Online nodes",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(max by (node, node_name, peer_id, role) (mesh_node_info and on (job, instance) (up{job=\"mlx-mesh\"} == 1))) or vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      },
+      "description": "Distinct requester and worker identities with a successful metrics scrape. Check Cluster status for model and backup-stage coverage."
+    },
+    {
+      "id": 1,
+      "title": "Completed requests",
+      "type": "stat",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(mesh_requests_total and on (job, instance) (up{job=\"mlx-mesh\"} == 1)) or vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      },
+      "description": "Completed inference API calls across the currently reachable daemons since each daemon last started."
+    },
+    {
+      "id": 22,
+      "title": "Unsuccessful requests",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(mesh_requests_total{outcome!=\"ok\"} and on (job, instance) (up{job=\"mlx-mesh\"} == 1)) or vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      },
+      "description": "Completed inference API calls with an outcome other than ok, including busy, warming, timeout, and canceled. Counts apply to the currently reachable daemons since their last startup."
+    },
+    {
+      "id": 7,
+      "title": "Online node details",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 24,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (node, node_name, peer_id, role) (mesh_node_info and on (job, instance) (up{job=\"mlx-mesh\"} == 1))",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "node"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Node"
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "node_name"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Name"
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "role"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Role"
+              },
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "peer_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Peer ID"
+              },
+              {
+                "id": "custom.width",
+                "value": 460
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "Node",
+            "desc": false
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "node",
+                "node_name",
+                "peer_id",
+                "role"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "node": 0,
+              "node_name": 1,
+              "role": 2,
+              "peer_id": 3
+            }
+          }
+        }
+      ],
+      "description": "Each identity appears once, even if the scrape port changed after a restart."
+    },
+    {
+      "id": 6,
+      "title": "Request rate by outcome",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(mesh_requests_total[5m])) * 60",
+          "instant": false,
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: req/min"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "description": "Completed inference API calls per minute, averaged over five minutes and grouped by outcome."
+    },
+    {
+      "id": 3,
+      "title": "First response latency",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 10,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(mesh_time_to_first_output_seconds_bucket[5m])))",
+          "instant": false,
+          "legendFormat": "P95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "description": "P95 time from request start to the first visible text. The chart uses a five-minute window and leaves gaps when there are no text samples."
+    },
+    {
+      "id": 23,
+      "title": "Worker and runtime diagnostics",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 4,
+          "title": "P95 inference operations",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 18,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(mesh_operation_duration_seconds_bucket{operation=~\"route.prefill|route.reserve|checkpoint.save|checkpoint.restore\"}[5m])))",
+              "instant": false,
+              "legendFormat": "{{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 8,
+          "title": "Worker handlers in flight",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 12,
+            "y": 18,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (node) (mesh_operations_in_flight{operation=~\"worker[.](session|speech)\"})",
+              "instant": false,
+              "legendFormat": "{{node}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 9,
+          "title": "Mean stage IPC time per session phase",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 26,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(node,operation) (mesh_operation_duration_seconds_sum{operation=~\"worker[.]ipc[.].+\"}) / clamp_min(sum by(node,operation) (mesh_operation_duration_seconds_count{operation=~\"worker[.]ipc[.].+\"}), 1)",
+              "instant": false,
+              "legendFormat": "{{node}} {{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 10,
+          "title": "Mean downstream wait per session phase",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 12,
+            "y": 26,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(node,operation) (mesh_operation_duration_seconds_sum{operation=~\"worker[.]downstream[.].+\"}) / clamp_min(sum by(node,operation) (mesh_operation_duration_seconds_count{operation=~\"worker[.]downstream[.].+\"}), 1)",
+              "instant": false,
+              "legendFormat": "{{node}} {{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 12,
+          "title": "Worker outcomes by node",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(node,operation,outcome) (mesh_operation_duration_seconds_count{operation=~\"worker[.](session|speech)\"})",
+              "instant": false,
+              "legendFormat": "{{node}} {{operation}} {{outcome}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 13,
+          "title": "Host CPU and GPU utilization",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 34,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_host_utilization_ratio",
+              "legendFormat": "{{node}} {{resource}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 14,
+          "title": "Host telemetry availability",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 42,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_host_sample_available",
+              "legendFormat": "{{node}} {{resource}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 15,
+          "title": "Staged KV allocation",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 42,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_worker_kv_allocated_bytes{role=\"worker\"}",
+              "legendFormat": "{{node}} live"
+            },
+            {
+              "refId": "B",
+              "expr": "mesh_worker_kv_peak_allocated_bytes{role=\"worker\"}",
+              "legendFormat": "{{node}} peak"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 16,
+          "title": "Mean MLX execution time per session phase",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 50,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(node,operation) (mesh_operation_duration_seconds_sum{operation=~\"worker[.]compute[.].+\"}) / clamp_min(sum by(node,operation) (mesh_operation_duration_seconds_count{operation=~\"worker[.]compute[.].+\"}), 1)",
+              "legendFormat": "{{node}} {{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 17,
+          "title": "Mean tensor conversion time per session phase",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 50,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(node,operation) (mesh_operation_duration_seconds_sum{operation=~\"worker[.]tensor_(input|output)[.].+\"}) / clamp_min(sum by(node,operation) (mesh_operation_duration_seconds_count{operation=~\"worker[.]tensor_(input|output)[.].+\"}), 1)",
+              "legendFormat": "{{node}} {{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {}
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "Network and placement diagnostics",
+      "type": "row",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 5,
+          "title": "Scrape targets by node",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 19,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "up{job=\"mlx-mesh\"}",
+              "instant": false
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 18,
+          "title": "QUIC P95 RTT by node and purpose",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 19,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by(le,node,purpose) (mesh_quic_rtt_seconds_bucket))",
+              "legendFormat": "{{node}} {{purpose}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 19,
+          "title": "QUIC packet loss by node and purpose",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 27,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(node,purpose) (mesh_quic_packets_total{state=\"lost\"}) / clamp_min(sum by(node,purpose) (mesh_quic_packets_total{state=\"sent\"}), 1)",
+              "legendFormat": "{{node}} {{purpose}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 11,
+          "title": "Payload throughput",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 12,
+            "y": 27,
+            "w": 12,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (node, operation) (rate(mesh_payload_bytes_sum[5m]))",
+              "instant": false,
+              "legendFormat": "{{node}} {{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "Bps"
+            },
+            "overrides": []
+          },
+          "options": {},
+          "description": "Transferred bytes per second, averaged over five minutes."
+        },
+        {
+          "id": 20,
+          "title": "Artifact transfer progress",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 35,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_placement_artifact_bytes",
+              "legendFormat": "{{node}} {{kind}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 21,
+          "title": "Automatic placement states",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 35,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_placement_state == 1",
+              "legendFormat": "{{node}} {{state}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {}
+        }
+      ]
+    }
+  ],
+  "description": "Online nodes, inference traffic, and response latency. Expand diagnostics for worker timing, resource use, and transport."
+}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .Starting}}<meta http-equiv="refresh" content="2">{{end}}
+<title>Create cluster · AI Inference Mesh</title>
+{{template "device-styles"}}
+</head>
+<body>
+{{template "device-shell"}}<main id="main">
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Mesh home</a><span aria-hidden="true">/</span><span aria-current="page">Create cluster</span></nav>
+
+<h1>Create cluster</h1>
+{{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .Starting}}<p role="status">Starting {{.Name}}…</p>
+{{else if .Saved}}
+  <form class="wide" action="/create" method="post">
+    <input type="hidden" name="token" value="{{.Token}}">
+    {{template "peer-address" .}}
+    <button type="submit">Apply address and start cluster</button>
+  </form>
+{{else if not .Joined}}
+  <form class="wide" action="/create" method="post">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <label for="name">Cluster name</label>
+    <input id="name" name="name" maxlength="80" value="{{.Name}}" required>
+    <label for="mode">Who can join</label>
+    <select id="mode" name="mode">
+      <option value="private" {{if eq .Mode "private"}}selected{{end}}>Private · Approve each request</option>
+      <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Automatically approve holders of the invite</option>
+    </select>
+    {{template "peer-address" .}}
+    <label for="disk">Model cache limit (MiB)</label>
+    <input id="disk" name="disk" type="number" min="1" max="1048576" value="{{.Disk}}" required>
+    {{if .LightMemory}}
+    <label class="choice"><input type="checkbox" name="compute" {{if .Compute}}checked{{end}}> Run inference on this laptop</label>
+    <p class="hint">Offers {{.LightMemory}} for model weights, with up to {{.LightThreads}} llama.cpp CPU threads. Mesh uses the installed stage runtime.</p>
+    {{end}}
+    <button type="submit">Create cluster</button>
+  </form>
+{{end}}
+</main></body></html>
+{{define "peer-address"}}
+  <p>Detected peer IP <code>{{.DetectedIP}}</code></p>
+  {{if eq .DetectedIP "127.0.0.1"}}<p class="hint">The detected address is reachable from this laptop only.</p>{{end}}
+  <details class="details"{{if or .IP .PeerIPError}} open{{end}}>
+    <summary>Advanced</summary>
+    <label for="ip">Override peer IP</label>
+    <input id="ip" name="ip" value="{{.IP}}" placeholder="{{.DetectedIP}}" aria-describedby="peer-ip-hint"{{if .PeerIPError}} aria-invalid="true"{{end}}>
+    <p class="hint" id="peer-ip-hint">Leave blank to use the detected address. Choose another address if peers connect through a different network.</p>
+  </details>
+{{end}}

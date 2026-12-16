@@ -52,7 +52,13 @@ class GenerationHandler(socketserver.StreamRequestHandler):
 
 class WholeModel:
     def __init__(self, path):
-        self.model, self.tokenizer = load(path)
+        config = json.loads((path / "config.json").read_text())
+        if not isinstance(config, dict) or "model_file" in config:
+            raise ValueError("Whole-model inference requires a built-in MLX architecture")
+        self.model, self.tokenizer = load(
+            path, tokenizer_config={"trust_remote_code": False},
+            model_config={"model_file": None},
+        )
 
     def generate(self, prompt, request, check_client):
         sampler = make_sampler(temp=request["temperature"], top_p=request["top_p"])
@@ -79,6 +85,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", type=Path)
     source.add_argument("--stage-root", type=Path)
+    parser.add_argument("--context-limit", type=int)
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--checkpoint-root", type=Path)
     parser.add_argument("--stage-index", type=int)
@@ -89,7 +96,7 @@ def main():
             parser.error("--stage-index requires --stage-root")
         from peer_stage import serve
 
-        serve(args.stage_root, args.stage_index, args.socket)
+        serve(args.stage_root, args.stage_index, args.socket, args.context_limit)
         return
     if args.stage_root:
         from staged_model import StagedModel

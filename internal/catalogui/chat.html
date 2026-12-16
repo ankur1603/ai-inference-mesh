@@ -1,0 +1,20 @@
+{{define "chat"}}
+<section class="mesh-chat" aria-labelledby="mesh-chat-title" data-grafana="{{.Grafana}}">
+
+  <h2 id="mesh-chat-title">Test chat</h2>
+  {{if .Models}}
+  <form data-chat method="post" action="/v1/chat/completions">
+    <label for="mesh-chat-model">Text model</label>
+    <select id="mesh-chat-model" name="model" required>{{range .Models}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+    <label for="mesh-chat-prompt">Message</label>
+    <textarea id="mesh-chat-prompt" name="prompt" rows="3" maxlength="10000" required></textarea>
+    <button type="submit">Send</button>
+  </form>
+  <div class="chat-reply" data-reply aria-live="polite"></div>
+  <p data-result role="status"></p>
+  <p class="chat-request" data-request hidden></p>
+  <a data-trace hidden target="_blank" rel="noopener noreferrer">View trace in Grafana</a>
+  <script src="/catalog/chat.js" defer></script>
+  {{else}}<p>{{.Empty}}</p>{{end}}
+</section>
+{{end}}

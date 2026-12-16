@@ -1,0 +1,13 @@
+{{define "access"}}
+<section class="section-gap access" aria-labelledby="mesh-access-title">
+
+  <h2 id="mesh-access-title">Access</h2>
+  <dl class="access-list">
+    <dt>OpenAI API base URL</dt><dd><code>{{.API}}</code></dd>
+    <dt>Chat completions</dt><dd><code>POST {{.API}}/chat/completions</code></dd>
+    {{range .Links}}
+    <dt>{{.Label}}</dt><dd>{{if eq .Label "OTLP trace receiver (POST)"}}<code>{{.URL}}</code>{{else}}<a href="{{.URL}}">{{.URL}}</a>{{end}}</dd>
+    {{end}}
+  </dl>
+</section>
+{{end}}
