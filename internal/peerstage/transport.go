@@ -204,10 +204,10 @@ func (c Credentials) connect(ctx context.Context, address, purpose string) (*lin
 		}
 	}
 	if id, ok := strings.CutPrefix(address, "stage-p2p:"); ok {
-		return c.connectPeerStream(ctx, c.stageStreams, id)
+		return c.connectPeerStream(ctx, c.stageStreams, id, purpose)
 	}
 	if id, ok := strings.CutPrefix(address, "p2p:"); ok {
-		return c.connectPeerStream(ctx, c.wholeStreams, id)
+		return c.connectPeerStream(ctx, c.wholeStreams, id, purpose)
 	}
 	var streamErr error
 	for attempt := 0; attempt < 2; attempt++ {

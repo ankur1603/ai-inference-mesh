@@ -6,7 +6,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=1d
     volumes:
-      - ./prometheus.yaml:/etc/prometheus/mesh.yaml:ro
+      - ${MESH_PROMETHEUS_CONFIG:-./prometheus.yaml}:/etc/prometheus/mesh.yaml:ro
       - ${MESH_DEMO_STATE}/targets:/etc/prometheus/targets:ro
       - prometheus:/prometheus
   tempo:

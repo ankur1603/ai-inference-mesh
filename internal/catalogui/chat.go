@@ -38,13 +38,7 @@ func Pages(editor, status http.Handler, config AccessConfig) http.Handler {
 	}
 	mux.Handle("GET /catalog/status", status)
 	mux.HandleFunc("GET /catalog/app.css", ServeAppCSS)
-	config.Setup = baseURL(config.Setup)
-	config.ClusterURL = clusterPageURL(config.Setup, config.ClusterURL)
-	config.Grafana = baseURL(config.Grafana)
-	config.Prometheus = baseURL(config.Prometheus)
-	config.Tempo = baseURL(config.Tempo)
-	config.OTLP = baseURL(config.OTLP)
-	config.Metrics = baseURL(config.Metrics)
+	config = config.Normalized()
 	mux.HandleFunc("GET /catalog/chat.js", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

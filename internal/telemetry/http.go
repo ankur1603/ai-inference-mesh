@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -80,8 +81,12 @@ func FirstOutput(ctx context.Context) {
 }
 
 func DecodeAverage(ctx context.Context, first, last time.Time, tokens int) {
-	if rt := runtimeFrom(ctx); rt != nil && tokens > 1 {
-		rt.decode.Observe(last.Sub(first).Seconds() / float64(tokens-1))
+	if rt := runtimeFrom(ctx); rt != nil && tokens > 1 && last.After(first) {
+		seconds := last.Sub(first).Seconds()
+		intervals := float64(tokens - 1)
+		rt.decode.Observe(seconds / intervals)
+		Event(ctx, "decode.summary", Int("output_tokens", tokens),
+			attribute.Float64("elapsed_seconds", seconds), attribute.Float64("tokens_per_second", intervals/seconds))
 	}
 }
 

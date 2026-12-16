@@ -248,7 +248,7 @@ class Demo:
         temp.write_text(json.dumps([{"targets": [f"{SCRAPE_HOST}:{port}"], "labels": {"node": name, "role": role}}]))
         temp.chmod(0o644)
         temp.replace(path)
-        return path
+        return path, port
 
     def stage(self, rank, name, seed=None, node_name="", wait_ready=True, model=None, budget=None):
         work = self.state / name
@@ -268,7 +268,8 @@ class Demo:
         address = self.read_log(daemon, r"discovery address (/ip4/127\.0\.0\.1/tcp/\d+/p2p/\w+)")
         if wait_ready:
             self.read_log(daemon, r"on QUIC (127\.0\.0\.1:\d+)")
-        return address, self.target(name, "worker", daemon)
+        target, _ = self.target(name, "worker", daemon)
+        return address, target
 
     def start_stages(self, model, budgets):
         for rank, budget in budgets.items():
@@ -552,7 +553,7 @@ def start(args, bundle_config=None):
         wait_for("Tempo", lambda: demo.backend("tempo", "/ready"), 90)
         requester = demo.spawn("requester", "-cluster-state", author, "-catalog-admin", "-host-metrics",
                                "-listen", f"127.0.0.1:{ports['api']}")
-        demo.target("requester", "requester", requester)
+        _, requester_metrics_port = demo.target("requester", "requester", requester)
         demo.config["seed"] = demo.read_log(requester, r"discovery address (/ip4/127\.0\.0\.1/tcp/\d+/p2p/\w+)")
         initial = not (args.state / "local-model.json").exists()
         initial_budgets = {rank: (disk[rank], weights[rank]) for rank in ranks} if initial else {}
@@ -577,6 +578,8 @@ def start(args, bundle_config=None):
         write_ready(args.state, {
             "name": args.name, "api": demo.url("api") + "/v1", "catalog": demo.url("api") + "/catalog",
             "status": demo.url("api") + "/catalog/status", "grafana": demo.url("grafana") + "/d/mlx-mesh/mlx-mesh",
+            "metrics": f"http://127.0.0.1:{requester_metrics_port}/metrics",
+            "otlp": demo.url("otlp") + "/v1/traces",
         })
         print("Keep this launcher running. Press Ctrl-C to stop.", flush=True)
         supervise(demo.processes, tick)

@@ -45,7 +45,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 }
 
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
-	view := d.homeView()
+	view := d.clusterView(r.Host)
 	if d.managedUnavailable {
 		view.ManagedError = "The saved-cluster service could not start. Check the Mesh portal log."
 	}
@@ -75,13 +75,22 @@ func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Reques
 		})).ServeHTTP(w, r)
 		return
 	}
-	view := d.homeView()
+	view := d.clusterView(r.Host)
 	if view.State == "" {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	view.Details = true
 	renderMeshHome(w, view)
+}
+
+func (d *devicePortal) clusterView(host string) meshHomeView {
+	view := d.homeView()
+	if view.Status {
+		view.Tools = d.pages.access(host)
+		view.Tools.Logs = "/debug/logs"
+	}
+	return view
 }
 
 func (d *devicePortal) serveJoinWorker(w http.ResponseWriter, r *http.Request) {

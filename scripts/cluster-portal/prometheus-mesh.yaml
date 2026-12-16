@@ -1,0 +1,14 @@
+global:
+  scrape_interval: 2s
+  scrape_timeout: 1s
+scrape_configs:
+  - job_name: mlx-mesh
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.json"]
+        refresh_interval: 2s
+  - job_name: mlx-mesh-peers
+    scrape_interval: 15s
+    scrape_timeout: 6s
+    http_sd_configs:
+      - url: http://host.docker.internal:9091/mesh/targets
+        refresh_interval: 15s

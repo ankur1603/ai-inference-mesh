@@ -199,7 +199,7 @@ func run() error {
 			return errors.New("-cluster-id requires either -peer-listen or -discovery-bundle")
 		}
 	}
-	ctx, observability, metricsURL, closeObservability, err := openObservability(ctx, *metricsListen, *metricsHost, *hostMetrics)
+	ctx, observability, metricsURL, closeObservability, err := openObservability(ctx, *metricsListen, *metricsHost, *hostMetrics, nil)
 	if err != nil {
 		return err
 	}

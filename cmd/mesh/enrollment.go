@@ -69,12 +69,13 @@ func runJoinPortal(dir, listen string, wan bool) error {
 }
 
 type joinOptions struct {
-	dir, clusterID    string
-	connected         workerConnection
-	wan, legacyDirect bool
-	stageRuntime      installedRuntime
-	advertiseQUIC     string
-	quicPort          int
+	dir, clusterID       string
+	metrics, metricsHost string
+	connected            workerConnection
+	wan, legacyDirect    bool
+	stageRuntime         installedRuntime
+	advertiseQUIC        string
+	quicPort             int
 }
 
 func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), error) {
@@ -112,6 +113,7 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (<-chan err
 		config.memberStreams, config.discovery.DiscoverLAN = false, false
 		execution.listen = net.JoinHostPort(ip.String(), "0")
 	}
+	config.metrics, config.metricsHost = o.metrics, o.metricsHost
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
@@ -225,6 +227,7 @@ type enrollmentConfig struct {
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
 	devices                                         catalogui.MemberDevices
+	onIssuer                                        func(*enrollment.Issuer)
 }
 
 func serveEnrollment(author, admin, listen, endpoint, mode, caPath, keyPath string, seeds []string) error {
@@ -323,6 +326,9 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 		}
 	}()
 	keepLock = true
+	if config.onIssuer != nil {
+		config.onIssuer(issuer)
+	}
 	log.Printf("%s enrollment at %s, cluster ID %s", mode, endpoint, desc.Body.ID)
 	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage, config.devices), func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

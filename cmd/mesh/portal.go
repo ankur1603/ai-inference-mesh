@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/localapi"
 	"ai-inference-mesh/internal/peerstage"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 func requesterPages(store *cluster.Store, node *discovery.Node, credentials peerstage.Credentials, identity peerstage.PeerIdentity,
@@ -28,11 +30,15 @@ func requesterPages(store *cluster.Store, node *discovery.Node, credentials peer
 			Model: model.Alias, Bundle: model.Bundle, Stages: model.Stages, Capability: model.Capability,
 		}, lookup, credentials)
 	}, editor != nil, identity, workerCache...)
-	pages := catalogui.Pages(editor, status, catalogui.AccessConfig{
+	pages := catalogui.Pages(editor, status, portalAccessConfig(metricsURL))
+	return localapi.NewCatalog(api, pages)
+}
+
+func portalAccessConfig(metricsURL string) catalogui.AccessConfig {
+	return catalogui.AccessConfig{
 		Setup: os.Getenv("MESH_SETUP_URL"), ClusterURL: os.Getenv("MESH_CLUSTER_URL"), Grafana: os.Getenv("MESH_GRAFANA_URL"), Prometheus: os.Getenv("MESH_PROMETHEUS_URL"),
 		Tempo: os.Getenv("MESH_TEMPO_URL"), OTLP: os.Getenv("MESH_OTLP_URL"), Metrics: metricsURL,
-	})
-	return localapi.NewCatalog(api, pages)
+	}
 }
 
 // joinedCatalog exposes the requester's API through the enrolled worker's discovery node.
@@ -40,6 +46,7 @@ type joinedCatalog struct {
 	mu      sync.RWMutex
 	handler http.Handler
 	cluster string
+	metrics string
 }
 
 func (c *joinedCatalog) connection() (string, bool) {
@@ -48,25 +55,48 @@ func (c *joinedCatalog) connection() (string, bool) {
 	return c.cluster, c.handler != nil
 }
 
-func (c *joinedCatalog) attach(store *cluster.Store, node *discovery.Node, credentials peerstage.Credentials, identity peerstage.PeerIdentity, workerCache func() map[string]string) (func(), error) {
-	return c.attachEditor(store, node, credentials, identity, nil, workerCache)
+func (c *joinedCatalog) access(host string) clusterToolLinks {
+	c.mu.RLock()
+	metrics := c.metrics
+	c.mu.RUnlock()
+	base := url.URL{Scheme: "http", Host: host}
+	config := portalAccessConfig(metrics).Normalized()
+	tools := clusterToolLinks{API: base.String() + "/v1", Grafana: config.GrafanaDashboard()}
+	if config.Metrics != "" {
+		tools.Metrics = config.Metrics + "/metrics"
+	}
+	if config.Prometheus != "" {
+		tools.Prometheus = config.Prometheus + "/targets"
+	}
+	if config.Tempo != "" {
+		tools.Tempo = config.Tempo + "/ready"
+	}
+	if config.OTLP != "" {
+		tools.OTLP = config.OTLP + "/v1/traces"
+	}
+	return tools
 }
 
-func (c *joinedCatalog) attachEditor(store *cluster.Store, node *discovery.Node, credentials peerstage.Credentials, identity peerstage.PeerIdentity, editor http.Handler, workerCache func() map[string]string) (func(), error) {
+func (c *joinedCatalog) attach(service context.Context, worker workerNode, workerCache func() map[string]string) (func(), error) {
+	return c.attachEditor(service, worker, nil, workerCache)
+}
+
+func (c *joinedCatalog) attachEditor(service context.Context, worker workerNode, editor http.Handler, workerCache func() map[string]string) (func(), error) {
 	checkpoints, err := os.MkdirTemp("", "mlx-quic-checkpoints-")
 	if err != nil {
 		return nil, err
 	}
-	session, stop := context.WithCancel(context.Background())
-	pages := requesterPages(store, node, credentials, identity, editor, checkpoints, 5*time.Minute, "", workerCache)
+	session, stop := context.WithCancel(service)
+	pages := requesterPages(worker.store, worker.node, worker.creds, worker.identity, editor, checkpoints, 5*time.Minute, worker.metrics, workerCache)
 	c.mu.Lock()
-	c.cluster = store.Descriptor.Body.Name
+	c.cluster = worker.store.Descriptor.Body.Name
+	c.metrics = worker.metrics
 	c.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		unlink := context.AfterFunc(session, cancel)
 		defer cancel()
 		defer unlink()
-		pages.ServeHTTP(w, r.WithContext(ctx))
+		pages.ServeHTTP(w, r.WithContext(telemetry.WithRuntimeFrom(ctx, session)))
 	})
 	c.mu.Unlock()
 	return func() {
@@ -75,6 +105,7 @@ func (c *joinedCatalog) attachEditor(store *cluster.Store, node *discovery.Node,
 		defer c.mu.Unlock()
 		c.handler = nil
 		c.cluster = ""
+		c.metrics = ""
 		os.RemoveAll(checkpoints)
 	}, nil
 }
@@ -156,6 +187,9 @@ func meshPages(requester, join, manualJoin, members http.Handler, clusterName st
 			Details: r.URL.Path == "/cluster"}
 		if pages, ok := requester.(*joinedCatalog); ok {
 			view.Cluster, view.Status = pages.connection()
+			if view.Status {
+				view.Tools = pages.access(r.Host)
+			}
 		}
 		if view.Status {
 			view.State = "Connected"

@@ -17,6 +17,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/prometheus/common/expfmt"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -171,6 +172,14 @@ func (rt *Runtime) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runtimeKey{}, rt)
 }
 
+// WithRuntimeFrom carries the service's telemetry runtime into an incoming request.
+func WithRuntimeFrom(ctx, service context.Context) context.Context {
+	if rt := runtimeFrom(service); rt != nil {
+		return rt.Context(ctx)
+	}
+	return ctx
+}
+
 func (rt *Runtime) Close() {
 	if rt.provider != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -189,7 +198,7 @@ func (rt *Runtime) Close() {
 }
 
 // ListenMetrics enables an independent, loopback-only scrape endpoint.
-func (rt *Runtime) ListenMetrics(address, scrapeHost string) (string, func(), error) {
+func (rt *Runtime) ListenMetrics(address, scrapeHost string, routes *http.ServeMux) (string, func(), error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
 		return "", nil, errors.New("-metrics-listen must use a loopback IP")
@@ -201,9 +210,12 @@ func (rt *Runtime) ListenMetrics(address, scrapeHost string) (string, func(), er
 	if err != nil {
 		return "", nil, err
 	}
-	mux := http.NewServeMux()
+	if routes == nil {
+		routes = http.NewServeMux()
+	}
 	scrape := promhttp.HandlerFor(rt.registry, promhttp.HandlerOpts{})
-	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("GET /metrics", scrape)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			host = r.Host
@@ -213,14 +225,28 @@ func (rt *Runtime) ListenMetrics(address, scrapeHost string) (string, func(), er
 			http.Error(w, "metrics require a loopback host", http.StatusForbidden)
 			return
 		}
-		scrape.ServeHTTP(w, r)
+		routes.ServeHTTP(w, r)
 	})
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 5 * time.Second}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 7 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	return listener.Addr().String(), func() {
 		_ = listener.Close()
 		_ = server.Close()
 	}, nil
+}
+
+// WriteMetrics exposes the same registry to an authenticated Mesh scrape.
+func (rt *Runtime) WriteMetrics(w io.Writer) error {
+	families, err := rt.registry.Gather()
+	if err != nil {
+		return err
+	}
+	for _, family := range families {
+		if _, err := expfmt.MetricFamilyToText(w, family); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func runtimeFrom(ctx context.Context) *Runtime {

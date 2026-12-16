@@ -14,6 +14,24 @@ type AccessConfig struct {
 	Setup, ClusterURL, Grafana, Prometheus, Tempo, OTLP, Metrics string
 }
 
+func (config AccessConfig) Normalized() AccessConfig {
+	config.Setup = baseURL(config.Setup)
+	config.ClusterURL = clusterPageURL(config.Setup, config.ClusterURL)
+	config.Grafana = baseURL(config.Grafana)
+	config.Prometheus = baseURL(config.Prometheus)
+	config.Tempo = baseURL(config.Tempo)
+	config.OTLP = baseURL(config.OTLP)
+	config.Metrics = baseURL(config.Metrics)
+	return config
+}
+
+func (config AccessConfig) GrafanaDashboard() string {
+	if config.Grafana == "" {
+		return ""
+	}
+	return config.Grafana + "/d/mlx-mesh/mlx-mesh"
+}
+
 type accessKey struct{}
 
 type accessLink struct {
@@ -32,8 +50,8 @@ func accessInfo(ctx context.Context, host string) accessView {
 		{"Cluster status", base + "/catalog/status"},
 		{"Model list", base + "/v1/models"},
 	}}
-	if config.Grafana != "" {
-		view.Links = append(view.Links, accessLink{"Grafana dashboard", config.Grafana + "/d/mlx-mesh/mlx-mesh"})
+	if dashboard := config.GrafanaDashboard(); dashboard != "" {
+		view.Links = append(view.Links, accessLink{"Grafana dashboard", dashboard})
 	}
 	if config.Prometheus != "" {
 		view.Links = append(view.Links, accessLink{"Prometheus", config.Prometheus},

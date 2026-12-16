@@ -15,6 +15,10 @@ Add a loopback metrics listener to the requester and each worker, using a differ
 curl -fsS http://127.0.0.1:9091/metrics
 ```
 
+For a device portal that owns or joins a cluster, use `bash scripts/start-portal.sh -metrics-listen 127.0.0.1:9091`. When the device is connected, the endpoint includes metrics for its chat requests and local worker. The port is local to each laptop. Use a local collector on each laptop for cross-device dashboards.
+
+For a dashboard on the cluster owner, use `prometheus-mesh.yaml` with the portal metrics listener on `127.0.0.1:9091` and `-metrics-host host.docker.internal` when Prometheus runs in Docker Desktop. This config discovers approved workers through `/mesh/targets` and scrapes each worker through the owner's authenticated Mesh connection. Workers running the updated portal export their metrics over Mesh automatically. They need neither a local collector nor an open metrics port. Grafana lists reachable scrapes as online and counts enrolled workers whose metrics could not be fetched separately. A worker on an older build can still serve inference while its metrics scrape is unavailable.
+
 | Metric | Meaning |
 |---|---|
 | `mesh_node_info` | One identity series per daemon with the chosen node name, peer ID, and role. |
@@ -23,6 +27,7 @@ curl -fsS http://127.0.0.1:9091/metrics
 | `mesh_operation_duration_seconds` | Histograms for discovery, reservations, prefill, checkpoint save and restore, and worker phase summaries. |
 | `mesh_time_to_first_output_seconds` | Request ingress to the first visible chat text flushed by the API. |
 | `mesh_decode_seconds_per_token` | Mean time between emitted decode tokens for one staged request, including time spent recovering. |
+| `mesh_peer_streams_total` | Authenticated libp2p streams opened by purpose and direct or relay path. |
 | `mesh_payload_bytes` | Checkpoint, activation, and speech payload sizes by operation. |
 | `mesh_worker_kv_allocated_bytes`, `mesh_worker_kv_peak_allocated_bytes` | Current and peak observed allocated K/V tensor bytes on a staged worker. Live bytes return to zero when the reservation ends. |
 | `mesh_host_utilization_ratio`, `mesh_host_sample_available` | Whole-Mac CPU and GPU samples. Use `-host-metrics` on one daemon per Mac. Availability is reported separately when a driver or build cannot provide a sample. |
@@ -32,6 +37,10 @@ curl -fsS http://127.0.0.1:9091/metrics
 | `mesh_telemetry_dropped_logs_total` | Local structured records dropped when the queue was full. |
 
 Worker IPC timing covers the local worker round trip. Stage replies also record separate execution, tensor input setup, and tensor output serialization timings. Input setup measures the byte view and MLX array construction. Lazy evaluation of its dtype conversion can appear in execution. Output serialization is timed after MLX materializes the tensor. Downstream wait runs through the application acknowledgment and can include work on later workers.
+
+The Grafana overview puts **Decode speed** next to **Time to first text**. Decode speed uses the inverse of the mean request-level seconds per token in a five-minute window. The requester writes exact per-request timing to `decode.summary` in its structured log. Find the record using the API's `X-Request-ID`. Both measurements use the interval from the first emitted token to the last. **Where startup time goes** breaks out discovery, route reservation, prompt processing, and checkpoint saves. **Where decode time goes by worker** shows local worker time and downstream wait. Downstream waits overlap, so adding them across workers would double-count time.
+
+Under **Network and placement diagnostics**, **Activation streams opened by path** shows direct and relayed libp2p activation streams. It counts new stage-to-stage streams. A stream can carry many tokens, and a zero rate can mean an open stream is still in use. For a physical cluster, the dashboard needs a scrape target for each daemon whose timings or paths you want to see.
 
 To compare cold and warm routes, use the same ready model and prompt, then send a second request before the 30-second connection idle timeout. Compare first output latency with the `quic.handshake`, `route.lookup`, `route.reserve`, and `route.prefill` operation timings. Run against a fresh requester and freshly started serving peers for a staged route with cold requester and activation links.
 

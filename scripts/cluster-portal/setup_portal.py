@@ -436,7 +436,7 @@ class ClusterEntry:
         path, label = self.operation()
         return dict(name=self.name, state=str(self.state), status=self.status, url=self.url,
                     online=bool(self.info), busy=self.busy, path=path, label=label,
-                    role="Joined" if self.command == "connect" else "Owner")
+                    role="Joined" if self.command == "connect" else "Owner", tools=self.info)
 
     def control(self, token, details=False):
         path, label = self.operation()
@@ -499,7 +499,7 @@ def selected_cluster(setup, index):
 
 
 def cluster_details(setup, entry):
-    result = dict(entry.row(), token=setup.token, tools=entry.info)
+    result = dict(entry.row(), token=setup.token)
     if entry.info and entry.run:
         result["workers"] = local_worker_details(entry.run)
     elif entry.info:

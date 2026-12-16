@@ -119,7 +119,7 @@ func (c Credentials) writeMembership(stream network.Stream) error {
 	return writeFrame(stream, frame{Kind: "membership"}, leaf)
 }
 
-func (c Credentials) connectPeerStream(ctx context.Context, streams PeerStreams, address string) (*link, error) {
+func (c Credentials) connectPeerStream(ctx context.Context, streams PeerStreams, address, purpose string) (*link, error) {
 	if streams == nil {
 		return nil, errors.New("WAN transport has not been configured")
 	}
@@ -155,7 +155,7 @@ func (c Credentials) connectPeerStream(ctx context.Context, streams PeerStreams,
 	if stream.Conn().Stat().Limited {
 		path = "relay"
 	}
-	telemetry.Event(ctx, "peer.membership_stream", telemetry.String("path", path))
+	telemetry.PeerStream(ctx, purpose, path)
 	ready = true
 	return &link{stream: stream, identity: fingerprint(certs), cancel: stop, finish: abort}, nil
 }

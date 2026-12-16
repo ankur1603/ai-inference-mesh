@@ -12,6 +12,7 @@ type infrastructure struct {
 	kvLive, kvPeak           prometheus.Gauge
 	rtt, packetLoss          *prometheus.HistogramVec
 	connections, packets     *prometheus.CounterVec
+	peerStreams              *prometheus.CounterVec
 	poolReuse                *prometheus.CounterVec
 	placement                *prometheus.GaugeVec
 	artifactProgress         *prometheus.GaugeVec
@@ -43,6 +44,9 @@ func newInfrastructure(registry *prometheus.Registry) infrastructure {
 		connections: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "mesh_quic_connections_total", Help: "Outbound QUIC connection attempts by result.",
 		}, []string{"purpose", "outcome"}),
+		peerStreams: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "mesh_peer_streams_total", Help: "Authenticated outbound libp2p streams by purpose and transport path.",
+		}, []string{"purpose", "path"}),
 		poolReuse: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "mesh_quic_pool_reuses_total", Help: "Acquisitions that reused an authenticated peer connection.",
 		}, []string{"purpose"}),
@@ -60,8 +64,18 @@ func newInfrastructure(registry *prometheus.Registry) infrastructure {
 		}),
 	}
 	registry.MustRegister(m.hostUsage, m.hostAvailable, m.kvLive, m.kvPeak, m.rtt, m.packetLoss,
-		m.connections, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded)
+		m.connections, m.peerStreams, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded)
+	for _, path := range []string{"direct", "relay"} {
+		m.peerStreams.WithLabelValues("activation", path)
+	}
 	return m
+}
+
+func PeerStream(ctx context.Context, purpose, path string) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.peerStreams.WithLabelValues(purpose, path).Inc()
+		Event(ctx, "peer.membership_stream", String("path", path), String("purpose", purpose))
+	}
 }
 
 func QUICConnection(ctx context.Context, purpose string, err error) {

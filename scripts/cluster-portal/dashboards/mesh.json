@@ -2,7 +2,7 @@
   "uid": "mlx-mesh",
   "title": "AI Inference Mesh",
   "schemaVersion": 39,
-  "version": 3,
+  "version": 5,
   "refresh": "5s",
   "time": {
     "from": "now-15m",
@@ -10,13 +10,170 @@
   },
   "panels": [
     {
+      "id": 25,
+      "title": "Decode speed",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(rate(mesh_decode_seconds_per_token_count[5m])) / sum(rate(mesh_decode_seconds_per_token_sum[5m]))) and on() (sum(rate(mesh_decode_seconds_per_token_sum[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "Staged generation"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tokens/s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {},
+      "description": "How quickly staged requests generate tokens after the first token. Higher is faster. The chart inverts the average time per token across request samples in each five-minute window. Recovery pauses count toward the time. A gap means no staged request produced a timing sample."
+    },
+    {
+      "id": 3,
+      "title": "Time to first text",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "B",
+          "expr": "(sum(rate(mesh_time_to_first_output_seconds_sum[5m])) / sum(rate(mesh_time_to_first_output_seconds_count[5m]))) and on() (sum(rate(mesh_time_to_first_output_seconds_count[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "Average"
+        },
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(mesh_time_to_first_output_seconds_bucket[5m])))",
+          "instant": false,
+          "legendFormat": "P95"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "description": "Time from a streaming chat request to its first visible text. Lower is faster. P95 estimates the time within which 95% of measured requests showed their first text. Each point uses five minutes of samples."
+    },
+    {
+      "id": 26,
+      "title": "Where startup time goes",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by (operation) (rate(mesh_operation_duration_seconds_sum{operation=\"route.lookup\",outcome=\"ok\"}[5m])) / sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"route.lookup\",outcome=\"ok\"}[5m]))) and on (operation) (sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"route.lookup\",outcome=\"ok\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "Find workers"
+        },
+        {
+          "refId": "B",
+          "expr": "(sum by (operation) (rate(mesh_operation_duration_seconds_sum{operation=\"route.reserve\",outcome=\"ok\"}[5m])) / sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"route.reserve\",outcome=\"ok\"}[5m]))) and on (operation) (sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"route.reserve\",outcome=\"ok\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "Reserve route"
+        },
+        {
+          "refId": "C",
+          "expr": "(sum by (operation) (rate(mesh_operation_duration_seconds_sum{operation=\"route.prefill\",outcome=\"ok\"}[5m])) / sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"route.prefill\",outcome=\"ok\"}[5m]))) and on (operation) (sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"route.prefill\",outcome=\"ok\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "Process prompt"
+        },
+        {
+          "refId": "D",
+          "expr": "(sum by (operation) (rate(mesh_operation_duration_seconds_sum{operation=\"checkpoint.save\",outcome=\"ok\"}[5m])) / sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"checkpoint.save\",outcome=\"ok\"}[5m]))) and on (operation) (sum by (operation) (rate(mesh_operation_duration_seconds_count{operation=\"checkpoint.save\",outcome=\"ok\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "Save checkpoint"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {},
+      "description": "Average time per successful operation over five minutes. Finding workers is part of reserving the route, so these timings overlap. Compare this chart with Time to first text."
+    },
+    {
+      "id": 27,
+      "title": "Where decode time goes by worker",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by (node) (rate(mesh_operation_duration_seconds_sum{operation=\"worker.ipc.decode\",outcome=\"ok\"}[5m])) / sum by (node) (rate(mesh_operation_duration_seconds_count{operation=\"worker.ipc.decode\",outcome=\"ok\"}[5m]))) and on (node) (sum by (node) (rate(mesh_operation_duration_seconds_count{operation=\"worker.ipc.decode\",outcome=\"ok\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "{{node}} · Local worker"
+        },
+        {
+          "refId": "B",
+          "expr": "(sum by (node) (rate(mesh_operation_duration_seconds_sum{operation=\"worker.downstream.decode\",outcome=\"ok\"}[5m])) / sum by (node) (rate(mesh_operation_duration_seconds_count{operation=\"worker.downstream.decode\",outcome=\"ok\"}[5m]))) and on (node) (sum by (node) (rate(mesh_operation_duration_seconds_count{operation=\"worker.downstream.decode\",outcome=\"ok\"}[5m])) > 0)",
+          "instant": false,
+          "legendFormat": "{{node}} · Wait for later stages"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {},
+      "description": "Average total time per successful worker decode phase over five minutes. Local worker time includes runtime execution and local IPC. Downstream wait includes transport and later workers' processing. Waits overlap across stages. Compare the series without adding them."
+    },
+    {
       "id": 2,
       "title": "Online nodes",
       "type": "stat",
       "gridPos": {
         "x": 0,
-        "y": 0,
-        "w": 8,
+        "y": 16,
+        "w": 6,
         "h": 3
       },
       "datasource": {
@@ -26,7 +183,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "count(max by (node, node_name, peer_id, role) (mesh_node_info and on (job, instance) (up{job=\"mlx-mesh\"} == 1))) or vector(0)",
+          "expr": "count(max by (node, node_name, peer_id, role) (mesh_node_info and on (job, instance) (up{job=~\"mlx-mesh(-peers)?\"} == 1))) or vector(0)",
           "instant": true
         }
       ],
@@ -52,16 +209,16 @@
         "graphMode": "none",
         "colorMode": "value"
       },
-      "description": "Distinct requester and worker identities with a successful metrics scrape. Check Cluster status for model and backup-stage coverage."
+      "description": "Distinct requester and worker identities with a successful metrics scrape. Open Scrape targets by node under Network and placement diagnostics to see enrolled workers with missing metrics."
     },
     {
       "id": 1,
       "title": "Completed requests",
       "type": "stat",
       "gridPos": {
-        "x": 8,
-        "y": 0,
-        "w": 8,
+        "x": 6,
+        "y": 16,
+        "w": 6,
         "h": 3
       },
       "datasource": {
@@ -71,7 +228,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(mesh_requests_total and on (job, instance) (up{job=\"mlx-mesh\"} == 1)) or vector(0)",
+          "expr": "sum(mesh_requests_total and on (job, instance) (up{job=~\"mlx-mesh(-peers)?\"} == 1)) or vector(0)",
           "instant": true
         }
       ],
@@ -104,9 +261,9 @@
       "title": "Unsuccessful requests",
       "type": "stat",
       "gridPos": {
-        "x": 16,
-        "y": 0,
-        "w": 8,
+        "x": 12,
+        "y": 16,
+        "w": 6,
         "h": 3
       },
       "datasource": {
@@ -116,7 +273,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(mesh_requests_total{outcome!=\"ok\"} and on (job, instance) (up{job=\"mlx-mesh\"} == 1)) or vector(0)",
+          "expr": "sum(mesh_requests_total{outcome!=\"ok\"} and on (job, instance) (up{job=~\"mlx-mesh(-peers)?\"} == 1)) or vector(0)",
           "instant": true
         }
       ],
@@ -157,12 +314,69 @@
       "description": "Completed inference API calls with an outcome other than ok, including busy, warming, timeout, and canceled. Counts apply to the currently reachable daemons since their last startup."
     },
     {
+      "id": 29,
+      "title": "Workers missing metrics",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 16,
+        "w": 6,
+        "h": 3
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mesh-prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(up{job=\"mlx-mesh-peers\"} == 0) or vector(0)",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      },
+      "description": "Enrolled worker targets that Prometheus could not scrape. Check Scrape targets by node to see which ones. Existing workers need the updated Mesh build to export metrics."
+    },
+    {
       "id": 7,
       "title": "Online node details",
       "type": "table",
       "gridPos": {
         "x": 0,
-        "y": 3,
+        "y": 19,
         "w": 24,
         "h": 7
       },
@@ -173,7 +387,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (node, node_name, peer_id, role) (mesh_node_info and on (job, instance) (up{job=\"mlx-mesh\"} == 1))",
+          "expr": "max by (node, node_name, peer_id, role) (mesh_node_info and on (job, instance) (up{job=~\"mlx-mesh(-peers)?\"} == 1))",
           "instant": true,
           "format": "table"
         }
@@ -287,12 +501,12 @@
     },
     {
       "id": 6,
-      "title": "Request rate by outcome",
+      "title": "Requests per minute by outcome",
       "type": "timeseries",
       "gridPos": {
         "x": 0,
-        "y": 10,
-        "w": 12,
+        "y": 26,
+        "w": 24,
         "h": 7
       },
       "datasource": {
@@ -317,44 +531,13 @@
       "description": "Completed inference API calls per minute, averaged over five minutes and grouped by outcome."
     },
     {
-      "id": 3,
-      "title": "First response latency",
-      "type": "timeseries",
-      "gridPos": {
-        "x": 12,
-        "y": 10,
-        "w": 12,
-        "h": 7
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "mesh-prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(mesh_time_to_first_output_seconds_bucket[5m])))",
-          "instant": false,
-          "legendFormat": "P95"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "options": {},
-      "description": "P95 time from request start to the first visible text. The chart uses a five-minute window and leaves gaps when there are no text samples."
-    },
-    {
       "id": 23,
       "title": "Worker and runtime diagnostics",
       "type": "row",
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 17,
+        "y": 33,
         "w": 24,
         "h": 1
       },
@@ -365,7 +548,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 0,
-            "y": 18,
+            "y": 34,
             "w": 12,
             "h": 8
           },
@@ -395,7 +578,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 12,
-            "y": 18,
+            "y": 34,
             "w": 12,
             "h": 8
           },
@@ -425,7 +608,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 0,
-            "y": 26,
+            "y": 42,
             "w": 12,
             "h": 8
           },
@@ -455,7 +638,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 12,
-            "y": 26,
+            "y": 42,
             "w": 12,
             "h": 8
           },
@@ -485,7 +668,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 0,
-            "y": 34,
+            "y": 50,
             "w": 12,
             "h": 8
           },
@@ -519,7 +702,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 34,
+            "y": 50,
             "w": 12,
             "h": 8
           },
@@ -548,7 +731,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 42,
+            "y": 58,
             "w": 12,
             "h": 8
           },
@@ -577,7 +760,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 42,
+            "y": 58,
             "w": 12,
             "h": 8
           },
@@ -611,7 +794,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 50,
+            "y": 66,
             "w": 12,
             "h": 8
           },
@@ -640,7 +823,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 50,
+            "y": 66,
             "w": 12,
             "h": 8
           },
@@ -668,18 +851,50 @@
       "collapsed": true,
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 34,
         "w": 24,
         "h": 1
       },
       "panels": [
+        {
+          "id": 28,
+          "title": "Activation streams opened by path",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 35,
+            "w": 24,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (path) (rate(mesh_peer_streams_total{purpose=\"activation\"}[5m])) * 60",
+              "instant": false,
+              "legendFormat": "{{path}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "suffix: streams/min",
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {},
+          "description": "Authenticated libp2p streams opened for stage-to-stage activations, split into direct and relay. The chart counts stream opens per minute over five minutes. Each stream can carry many tokens. Native QUIC and same-process paths are outside this metric."
+        },
         {
           "id": 5,
           "title": "Scrape targets by node",
           "type": "timeseries",
           "gridPos": {
             "x": 0,
-            "y": 19,
+            "y": 43,
             "w": 12,
             "h": 8
           },
@@ -690,7 +905,7 @@
           "targets": [
             {
               "refId": "A",
-              "expr": "up{job=\"mlx-mesh\"}",
+              "expr": "up{job=~\"mlx-mesh(-peers)?\"}",
               "instant": false
             }
           ],
@@ -712,7 +927,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 19,
+            "y": 43,
             "w": 12,
             "h": 8
           },
@@ -741,7 +956,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 27,
+            "y": 51,
             "w": 12,
             "h": 8
           },
@@ -766,7 +981,7 @@
           "type": "timeseries",
           "gridPos": {
             "x": 12,
-            "y": 27,
+            "y": 51,
             "w": 12,
             "h": 8
           },
@@ -801,7 +1016,7 @@
           },
           "gridPos": {
             "x": 0,
-            "y": 35,
+            "y": 59,
             "w": 12,
             "h": 8
           },
@@ -830,7 +1045,7 @@
           },
           "gridPos": {
             "x": 12,
-            "y": 35,
+            "y": 59,
             "w": 12,
             "h": 8
           },

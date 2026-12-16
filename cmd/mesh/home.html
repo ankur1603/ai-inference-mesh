@@ -49,6 +49,7 @@
           </div>
           {{template "cluster-state" .}}
           <div class="actions">{{template "cluster-control" .Control}}</div>
+          {{if .Status}}{{template "cluster-access" .Tools}}{{end}}
         </li>
         {{end}}
         {{range .Managed.Rows}}
@@ -56,6 +57,7 @@
           <div class="cluster-row-name"><a href="{{.URL}}">{{.Name}}</a><span class="muted">{{.Role}}</span></div>
           <span class="pill{{if .Online}} online{{end}}" role="status">{{.Status}}</span>
           <div class="actions">{{template "cluster-control" .Control}}</div>
+          {{if .Online}}{{template "cluster-access" .Tools}}{{end}}
         </li>
         {{end}}
       </ul>
@@ -89,23 +91,16 @@
           <p>Send a message to a model with a complete serving route.</p>
           <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}#mesh-chat-title">Open chat</a>{{if .Tools.Catalog}}<a href="{{.Tools.Coverage}}">Cluster status</a>{{end}}</div>
         </section>
-        {{if .Tools.Grafana}}
-        <section class="action-card">
-          <h2>Observability</h2>
-          <p>View request metrics and inference traces.</p>
-          <div class="actions"><a class="button secondary" href="{{.Tools.Grafana}}">Grafana dashboard</a></div>
-        </section>
-        {{end}}
       </div>
       {{end}}
+      {{if and .Status .Tools.API}}
+      <section aria-labelledby="cluster-access-title">
+        <h2 id="cluster-access-title">Access</h2>
+        {{template "cluster-access" .Tools}}
+        {{with .Saved}}<details class="details"><summary>Local state</summary><code>{{.State}}</code></details>{{end}}
+      </section>
+      {{end}}
       {{with .Saved}}
-        {{if .Tools.API}}
-        <section>
-          <h2>Access</h2>
-          <p>OpenAI API <code>{{.Tools.API}}</code></p>
-          <details><summary>Local state</summary><code>{{.State}}</code></details>
-        </section>
-        {{end}}
         {{with .Workers}}
         <section>
           <h2>Local workers</h2>
@@ -151,6 +146,30 @@
   </main>
 </body>
 </html>
+{{define "cluster-access"}}
+  {{if .API}}
+  <div class="cluster-access">
+    <div class="cluster-access-main">
+      <div class="cluster-api"><span>OpenAI API base URL</span><code>{{.API}}</code></div>
+      <div class="actions cluster-access-links">
+        <a href="{{.API}}/models">View model list</a>
+        {{if .Grafana}}<a href="{{.Grafana}}">Open Grafana</a>{{end}}
+      </div>
+    </div>
+    <details class="cluster-endpoints">
+      <summary>API and diagnostics</summary>
+      <dl class="access-list">
+        <dt>Chat completions</dt><dd><code>POST {{.API}}/chat/completions</code></dd>
+        {{if .Metrics}}<dt>Requester metrics</dt><dd><a href="{{.Metrics}}">{{.Metrics}}</a></dd>{{end}}
+        {{if .Prometheus}}<dt>Prometheus targets</dt><dd><a href="{{.Prometheus}}">{{.Prometheus}}</a></dd>{{end}}
+        {{if .Tempo}}<dt>Tempo health</dt><dd><a href="{{.Tempo}}">{{.Tempo}}</a></dd>{{end}}
+        {{if .OTLP}}<dt>OTLP traces</dt><dd><code>POST {{.OTLP}}</code></dd>{{end}}
+        {{if .Logs}}<dt>Node logs</dt><dd><a href="{{.Logs}}">{{.Logs}}</a></dd>{{end}}
+      </dl>
+    </details>
+  </div>
+  {{end}}
+{{end}}
 {{define "cluster-state"}}<span class="pill{{if .Status}} online{{end}}" role="status">{{.State}}</span>{{end}}
 {{define "cluster-control"}}
   {{if .Path}}

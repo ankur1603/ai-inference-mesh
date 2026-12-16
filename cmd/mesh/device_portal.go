@@ -25,9 +25,7 @@ import (
 
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
-	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
-	"ai-inference-mesh/internal/peerstage"
 	"ai-inference-mesh/internal/telemetry"
 )
 
@@ -48,6 +46,7 @@ type ownerSettings struct {
 type devicePortal struct {
 	ctx                                 context.Context
 	dir, token                          string
+	metrics, metricsHost                string
 	stageRuntime                        installedRuntime
 	discoveryPort, enrollPort, peerPort int
 	pages                               joinedCatalog
@@ -72,6 +71,8 @@ func runDevicePortal(args []string) error {
 	flags := flag.NewFlagSet("mesh portal", flag.ContinueOnError)
 	dir := flags.String("dir", "", "local Mesh state directory (defaults to device under MESH_DATA_DIR or the platform data directory)")
 	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address")
+	metrics := flags.String("metrics-listen", "", "optional loopback listener for local Prometheus metrics")
+	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
 	launcher := flags.String("managed-launcher", "", "path to the saved-cluster launcher (automatically discovered from the checkout for the default device)")
 	flags.String("llama-server", "", "deprecated compatibility option")
 	python := flags.String("mlx-python", "", "override the installed stage worker Python")
@@ -144,7 +145,7 @@ func runDevicePortal(args []string) error {
 	if *mlxScript != "" {
 		rt.Script = *mlxScript
 	}
-	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt,
+	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 	saved, err := os.ReadFile(filepath.Join(d.author(), ownerSettingsFile))
@@ -191,7 +192,7 @@ func runDevicePortal(args []string) error {
 	if d.owner == nil {
 		var closeJoin func()
 		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime,
-			advertiseQUIC: containerQUIC, quicPort: containerPort})
+			advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost})
 		if err != nil {
 			return err
 		}
@@ -452,6 +453,10 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 	}
 	config := managedWorkerConfig(author, bindIP, discoveryPort, nil, false)
+	config.metrics, config.metricsHost = d.metrics, d.metricsHost
+	if config.metrics != "" {
+		config.metricsRoutes = http.NewServeMux()
+	}
 	config.discovery.ServeRelay = d.serveRelay
 	config.memberLeaf = ownerMembership(authority, cluster.LoginName(), settings.IP, desc.Body.ID, key, cert)
 	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, d.stageRuntime)
@@ -461,7 +466,8 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	}
 	config.discovery.ListenQUIC = fmt.Sprintf("/%s/%s/udp/%d/quic-v1", family, bindIP, peerPort)
 	config.source = filepath.Join(author, cluster.CatalogFile)
-	return config.runAutomatic(ctx, execution, func(store *cluster.Store, node *discovery.Node, creds peerstage.Credentials, identity peerstage.PeerIdentity, workerCache func() map[string]string) (func(), error) {
+	return config.runAutomatic(ctx, execution, func(service context.Context, worker workerNode, workerCache func() map[string]string) (func(), error) {
+		store, node := worker.store, worker.node
 		editor, err := catalogui.New(author, store, node.CapacityOffers)
 		if err != nil {
 			return nil, err
@@ -475,13 +481,20 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode, seeds: []string{seed},
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, Owner: catalogui.MemberOwner{
-				PeerID: node.ID(), Name: identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
+				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},
+			onIssuer: func(issuer *enrollment.Issuer) {
+				if config.metricsRoutes != nil {
+					mountPeerMetrics(config.metricsRoutes, node.ID(), issuer.Entries, func(ctx context.Context, peerID string) ([]byte, error) {
+						return node.ReadNodeMetrics(ctx, author, store.Descriptor, peerID)
+					})
+				}
+			},
 		}, "/cluster")
 		if err != nil {
 			return nil, err
 		}
-		detach, err := d.pages.attachEditor(store, node, creds, identity, d.admin.protect(editor), workerCache)
+		detach, err := d.pages.attachEditor(service, worker, d.admin.protect(editor), workerCache)
 		if err != nil {
 			closeIssuer()
 			return nil, err

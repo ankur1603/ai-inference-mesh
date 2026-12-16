@@ -21,6 +21,7 @@ const defaultManagedLauncher = "scripts/cluster-portal/mesh_portal.py"
 type managedClusterRow struct {
 	Name, State, Status, URL, Path, Label, Role, Token string
 	Online, Busy                                       bool
+	Tools                                              clusterToolLinks
 }
 
 func (r managedClusterRow) Control() clusterControl {
@@ -33,8 +34,9 @@ type managedClusterList struct {
 }
 
 type clusterToolLinks struct {
-	Catalog, Members, Grafana, API string
-	Coverage                       string `json:"status"`
+	Catalog, Members, Grafana, API, Metrics, OTLP, Logs string
+	Prometheus, Tempo                                   string
+	Coverage                                            string `json:"status"`
 }
 
 type managedWorkers struct {
@@ -48,7 +50,6 @@ type managedClusterDetails struct {
 	Description string
 	DeleteURL   string `json:"delete_url"`
 	StartupLog  string `json:"startup_log"`
-	Tools       clusterToolLinks
 	Workers     *managedWorkers
 }
 

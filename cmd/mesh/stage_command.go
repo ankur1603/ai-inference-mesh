@@ -9,12 +9,10 @@ import (
 	"runtime"
 	"syscall"
 
-	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
-	"ai-inference-mesh/internal/peerstage"
 )
 
-type workerConnection func(*cluster.Store, *discovery.Node, peerstage.Credentials, peerstage.PeerIdentity, func() map[string]string) (func(), error)
+type workerConnection func(context.Context, workerNode, func() map[string]string) (func(), error)
 
 func runStageWorker(args []string) error {
 	if len(args) == 0 || args[0] != "auto" {

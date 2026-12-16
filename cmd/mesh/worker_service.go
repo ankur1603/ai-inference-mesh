@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,11 +23,12 @@ import (
 )
 
 type workerNodeConfig struct {
-	state, source, host, metrics string
-	ca, cert, key                string
-	discovery                    discovery.Config
-	memberStreams                bool
-	memberLeaf                   func() ([]byte, error)
+	state, source, host, metrics, metricsHost string
+	ca, cert, key                             string
+	discovery                                 discovery.Config
+	memberStreams                             bool
+	memberLeaf                                func() ([]byte, error)
+	metricsRoutes                             *http.ServeMux
 }
 
 type workerRuntimeConfig struct {
@@ -41,6 +43,7 @@ type workerNode struct {
 	node     *discovery.Node
 	creds    peerstage.Credentials
 	identity peerstage.PeerIdentity
+	metrics  string
 }
 
 type workerCacheStatus struct {
@@ -77,7 +80,7 @@ func (c workerNodeConfig) open(ctx context.Context, disk int64, role string) (co
 		creds.Close()
 		return ctx, workerNode{}, nil, err
 	}
-	ctx, observer, _, closeObserver, err := openObservability(ctx, c.metrics, "", false)
+	ctx, observer, metrics, closeObserver, err := openObservability(ctx, c.metrics, c.metricsHost, c.memberStreams, c.metricsRoutes)
 	if err != nil {
 		creds.Close()
 		return ctx, workerNode{}, nil, err
@@ -100,8 +103,11 @@ func (c workerNodeConfig) open(ctx context.Context, disk int64, role string) (co
 	identity := peerstage.PeerIdentity{Name: profile.Name, ID: node.ID(), Host: strings.TrimSpace(c.host),
 		Worker: &peerstage.WorkerProfile{OS: runtime.GOOS, Arch: runtime.GOARCH, DiskBudget: disk}}
 	observer.Identify(identity.Name, identity.ID, role)
+	if c.memberStreams {
+		node.ServeNodeMetrics(store.Descriptor, observer.WriteMetrics)
+	}
 
-	return ctx, workerNode{store, node, creds, identity}, closeService, nil
+	return ctx, workerNode{store: store, node: node, creds: creds, identity: identity, metrics: metrics}, closeService, nil
 }
 
 func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntimeConfig, connected workerConnection) error {
@@ -119,7 +125,7 @@ func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntime
 func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, connected workerConnection) error {
 	status := &workerCacheStatus{problems: make(map[string]string)}
 	if connected != nil {
-		disconnect, err := connected(w.store, w.node, w.creds, w.identity, status.get)
+		disconnect, err := connected(ctx, w, status.get)
 		if err != nil {
 			return err
 		}

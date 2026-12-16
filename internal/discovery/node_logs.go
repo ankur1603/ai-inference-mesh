@@ -14,13 +14,20 @@ import (
 	"ai-inference-mesh/internal/telemetry"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
 )
 
 const maxNodeLogResponse = 1 << 20
 const nodeLogTimeout = 5 * time.Second
 
 func (n *Node) ServeNodeLogs(desc cluster.Descriptor, logs *telemetry.NodeLogs) {
-	n.host.SetStreamHandler(n.protocol+"/logs/1", func(stream network.Stream) {
+	n.serveOwnerStream(n.protocol+"/logs/1", desc.VerifyNodeLogChallenge, func(w io.Writer) {
+		_ = json.NewEncoder(w).Encode(logs.Tail())
+	})
+}
+
+func (n *Node) serveOwnerStream(path protocol.ID, verify func(string, []byte, []byte) bool, send func(io.Writer)) {
+	n.host.SetStreamHandler(path, func(stream network.Stream) {
 		defer stream.Close()
 		_ = stream.SetDeadline(time.Now().Add(nodeLogTimeout))
 		var challenge [32]byte
@@ -31,41 +38,49 @@ func (n *Node) ServeNodeLogs(desc cluster.Descriptor, logs *telemetry.NodeLogs) 
 			return
 		}
 		var signature [ed25519.SignatureSize]byte
-		if _, err := io.ReadFull(stream, signature[:]); err != nil || !desc.VerifyNodeLogChallenge(n.ID(), challenge[:], signature[:]) {
+		if _, err := io.ReadFull(stream, signature[:]); err != nil || !verify(n.ID(), challenge[:], signature[:]) {
 			return
 		}
-		_ = json.NewEncoder(stream).Encode(logs.Tail())
+		send(stream)
 	})
 }
 
 func (n *Node) ReadNodeLogs(ctx context.Context, author string, desc cluster.Descriptor, peerID string) ([]telemetry.NodeLogEntry, error) {
+	var logs []telemetry.NodeLogEntry
+	err := n.readOwnerStream(ctx, peerID, n.protocol+"/logs/1", func(id string, challenge []byte) ([]byte, error) {
+		return cluster.SignNodeLogChallenge(author, desc, id, challenge)
+	}, func(r io.Reader) error {
+		return json.NewDecoder(io.LimitReader(r, maxNodeLogResponse)).Decode(&logs)
+	})
+	return logs, err
+}
+
+func (n *Node) readOwnerStream(ctx context.Context, peerID string, path protocol.ID, sign func(string, []byte) ([]byte, error), receive func(io.Reader) error) error {
 	id, err := peer.Decode(peerID)
 	if err != nil {
-		return nil, fmt.Errorf("invalid peer ID: %w", err)
+		return fmt.Errorf("invalid peer ID: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(network.WithAllowLimitedConn(ctx, "mesh node logs"), nodeLogTimeout)
+	ctx, cancel := context.WithTimeout(network.WithAllowLimitedConn(ctx, "mesh node diagnostics"), nodeLogTimeout)
 	defer cancel()
-	stream, err := n.host.NewStream(ctx, id, n.protocol+"/logs/1")
+	stream, err := n.host.NewStream(ctx, id, path)
 	if err != nil {
-		return nil, fmt.Errorf("open node log stream: %w", err)
+		return fmt.Errorf("open node diagnostics stream: %w", err)
 	}
 	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { _ = stream.Reset() })
+	defer stop()
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
 	var challenge [32]byte
 	if _, err := io.ReadFull(stream, challenge[:]); err != nil {
-		return nil, fmt.Errorf("read node log challenge: %w", err)
+		return fmt.Errorf("read node diagnostics challenge: %w", err)
 	}
-	signature, err := cluster.SignNodeLogChallenge(author, desc, id.String(), challenge[:])
+	signature, err := sign(id.String(), challenge[:])
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if written, err := stream.Write(signature); err != nil || written != len(signature) {
-		return nil, errors.New("could not send node log proof")
+		return errors.New("could not send node diagnostics proof")
 	}
-	var logs []telemetry.NodeLogEntry
-	if err := json.NewDecoder(io.LimitReader(stream, maxNodeLogResponse)).Decode(&logs); err != nil {
-		return nil, fmt.Errorf("read node logs: %w", err)
-	}
-	return logs, nil
+	return receive(stream)
 }
