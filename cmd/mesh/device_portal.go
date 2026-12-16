@@ -154,7 +154,7 @@ func runDevicePortal(args []string) error {
 		}
 	}
 	if script != "" {
-		d.managed, err = openManagedClusters(ctx, script)
+		d.managed, err = openManagedClusters(ctx, rt.Python, script)
 		if err != nil {
 			d.managedUnavailable = true
 			log.Printf("saved clusters unavailable: %v", err)

@@ -10,7 +10,17 @@ The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recrea
 
 ## Install a stage runtime
 
-Use Go 1.26.12 or later and Python 3.11 or 3.12. From the repository root, run:
+On Apple Silicon, run the setup script from the repository root:
+
+```sh
+bash scripts/setup-macos.sh --start
+```
+
+The script finds compatible native Python and Go, installs missing tools with [Homebrew](https://docs.brew.sh/Installation), and installs MLX. Pass `--start` to open the portal on [localhost:8086](http://127.0.0.1:8086/) after installation. Homebrew may prompt during its initial setup.
+
+If the local portal asks for credentials, use `mesh` and the password in `device/admin.token` under this laptop's [Mesh data directory](#local-data-directory). The owner of a private cluster still approves the join request through **Members and invites**.
+
+For manual setup, use Go 1.26.12 or later and Python 3.11 or 3.12. From the repository root, run:
 
 ```sh
 python3 scripts/install.py

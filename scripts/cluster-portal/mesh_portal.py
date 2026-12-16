@@ -596,6 +596,9 @@ def port_number(value):
 
 
 def main():
+    if sys.version_info < (3, 11):
+        raise SystemExit(f"The cluster launcher requires Python 3.11 or newer. Found {sys.version.split()[0]}. "
+                         "On Apple Silicon, run bash scripts/setup-macos.sh --start.")
     os.umask(0o077)
     default_python = default_mlx_python()
     parser = argparse.ArgumentParser(description=__doc__)

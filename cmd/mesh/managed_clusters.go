@@ -69,13 +69,13 @@ type managedClusters struct {
 	dir       string
 }
 
-func openManagedClusters(ctx context.Context, script string) (*managedClusters, error) {
+func openManagedClusters(ctx context.Context, python, script string) (*managedClusters, error) {
 	dir, err := os.MkdirTemp("", "mesh-admin-")
 	if err != nil {
 		return nil, err
 	}
 	socket := filepath.Join(dir, "s")
-	command := exec.Command("python3", script, "portal", "--socket", socket)
+	command := exec.Command(python, script, "portal", "--socket", socket)
 	command.Stdout, command.Stderr = os.Stderr, os.Stderr
 	if err := command.Start(); err != nil {
 		os.RemoveAll(dir)
