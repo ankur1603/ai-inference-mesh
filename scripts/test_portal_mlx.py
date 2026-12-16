@@ -115,6 +115,8 @@ def main():
         stack.callback(artifacts.shutdown)
         artifact_origin = f"http://127.0.0.1:{artifacts.server_port}"
 
+        portal_processes = {}
+
         def launch(name, *options):
             log_path = root / f"{name}.log"
             log = stack.enter_context(log_path.open("w"))
@@ -136,6 +138,7 @@ def main():
                 if process.returncode != 0:
                     print(log_path.read_text())
 
+            portal_processes[name] = stop
             stack.callback(stop)
             url = wait(lambda: re.search(r"at (http://127\.0\.0\.1:\d+)/", log_path.read_text()),
                        f"{name} portal failed to start")[1]
@@ -183,6 +186,11 @@ def main():
                     return model
             return None
 
+        def worker_row(name):
+            table = fetch(owner + "/members/devices")
+            return next((row for row in re.findall(rb"<tr>.*?</tr>", table, flags=re.S)
+                         if re.search(rb'<th scope="row">\s*' + name.encode() + rb'\s*<', row)), b"")
+
         def chat():
             response = json.loads(fetch(owner + "/v1/chat/completions", json.dumps({
                 "model": "portal-qwen", "max_tokens": 12, "temperature": 0,
@@ -202,6 +210,8 @@ def main():
             assert b"Manage members" not in member_details
             assert chat(), "The staged model did not return Paris"
             print(f"Portal-enrolled workers served all {stage_count} MLX stages and answered the chat request.")
+            row = worker_row("worker-0")
+            assert all(value in row for value in (b"Reachable", b"1 GiB", b"2 GiB", b"Live offer")), row
             enrollment_url = workers[0]
             joined_state = root / "worker-0" / "joined"
             key = joined_state / "enrolled-peer.key"
@@ -218,6 +228,8 @@ def main():
             wait(lambda: "Joined · Worker running".encode() in fetch(enrollment_url), "Worker did not resume")
             wait(chat, "Chat did not recover after changing worker resources")
             print("The worker updated its budget and resumed serving with the same membership.")
+            row = worker_row("worker-0")
+            assert all(value in row for value in (b"Reachable", b"1.5 GiB", b"3 GiB", b"Live offer")), row
             if args.rebind:
                 form(create, {"token": token(fetch(create)), "ip": args.rebind})
                 def invite_at_new_address():
@@ -249,6 +261,12 @@ def main():
             assert json.loads((state / "cluster.json").read_text())["cluster"]["id"] == cluster
             wait(chat, "The requester did not recover after the cluster restarted")
             print("The owner stopped and restarted the same cluster from its details page.")
+            portal_processes["worker-0"]()
+            def worker_is_unreachable():
+                row = worker_row("worker-0")
+                return all(value in row for value in (b"Unreachable", b"1 GiB", b"At enrollment"))
+            wait(worker_is_unreachable, "The owner did not show the stopped worker as unreachable")
+            print("The worker table showed updated offers and the stopped device as unreachable.")
         except Exception:
             for log in sorted(root.glob("*.log")):
                 print(f"{log.name}\n{log.read_text()[-4500:]}")

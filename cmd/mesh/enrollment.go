@@ -217,12 +217,15 @@ func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []str
 type enrollmentConfig struct {
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
+	devices                                         catalogui.MemberDevices
 }
 
 func serveEnrollment(author, admin, listen, endpoint, mode, caPath, keyPath string, seeds []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{author, listen, endpoint, mode, caPath, keyPath, seeds}, "")
+	members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
+		author: author, listen: listen, endpoint: endpoint, mode: mode, caPath: caPath, keyPath: keyPath, seeds: seeds,
+	}, "")
 	if err != nil {
 		return err
 	}
@@ -314,7 +317,7 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 	}()
 	keepLock = true
 	log.Printf("%s enrollment at %s, cluster ID %s", mode, endpoint, desc.Body.ID)
-	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage), func() {
+	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage, config.devices), func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {

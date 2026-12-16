@@ -66,6 +66,40 @@ type Entry struct {
 	Created time.Time `json:"created"`
 }
 
+func (e Entry) certificate() *x509.Certificate {
+	block, _ := pem.Decode(e.Status.Certificate)
+	if block == nil {
+		return nil
+	}
+	cert, _ := x509.ParseCertificate(block.Bytes)
+	return cert
+}
+
+// PeerID identifies the device that owns the approved enrollment certificate.
+func (e Entry) PeerID() string {
+	cert := e.certificate()
+	if cert == nil {
+		return ""
+	}
+	id, err := cluster.MembershipPeerID(cert.PublicKey)
+	if err != nil {
+		return ""
+	}
+	return id.String()
+}
+
+func (e Entry) pastRetention(now time.Time) bool {
+	if !e.RequestExpired(now) {
+		return false
+	}
+	if e.Status.State == Approved {
+		if cert := e.certificate(); cert != nil && now.Before(cert.NotAfter) {
+			return false
+		}
+	}
+	return true
+}
+
 // RequestExpired reports whether the approval window has closed.
 func (e Entry) RequestExpired(now time.Time) bool {
 	return now.Sub(e.Created) > 24*time.Hour
@@ -265,7 +299,7 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	count := 0
 	for key, entry := range i.entries {
-		if now.Sub(entry.Created) > 24*time.Hour {
+		if entry.pastRetention(now) {
 			delete(i.entries, key)
 			continue
 		}

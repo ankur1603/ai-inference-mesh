@@ -14,8 +14,10 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"ai-inference-mesh/internal/placement"
 	"github.com/ipfs/go-cid"
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
@@ -30,7 +32,6 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multihash"
 	"golang.org/x/sync/errgroup"
-	"ai-inference-mesh/internal/placement"
 )
 
 type Stage struct {
@@ -54,18 +55,19 @@ type Config struct {
 }
 
 type Node struct {
-	host      host.Host
-	dht       *dht.IpfsDHT
-	protocol  protocol.ID
-	whole     protocol.ID
-	stageData protocol.ID
-	lan       mdns.Service
-	ctx       context.Context
-	cancel    context.CancelFunc
-	providers sync.Map
-	claims    sync.Map
-	capacity  sync.Map
-	lookups   providerLookups
+	host        host.Host
+	dht         *dht.IpfsDHT
+	protocol    protocol.ID
+	whole       protocol.ID
+	stageData   protocol.ID
+	lan         mdns.Service
+	ctx         context.Context
+	cancel      context.CancelFunc
+	providers   sync.Map
+	claims      sync.Map
+	capacity    sync.Map
+	workerOffer atomic.Pointer[placement.WorkerOffer]
+	lookups     providerLookups
 }
 
 type provider struct {
@@ -345,6 +347,13 @@ func (n *Node) resolveEndpoint(stream network.Stream) {
 	if err := json.NewDecoder(io.LimitReader(stream, 512)).Decode(&queried); err != nil {
 		return
 	}
+	if queried == workerOfferQuery {
+		if offer := n.workerOffer.Load(); offer != nil {
+			raw, _ := json.Marshal(offer)
+			_ = json.NewEncoder(stream).Encode(string(raw))
+		}
+		return
+	}
 	if value, ok := n.capacity.Load(queried); ok {
 		ctx, cancel := context.WithTimeout(n.ctx, resolveTimeout)
 		defer cancel()
@@ -455,23 +464,28 @@ func validProviderAddress(address string, id peer.ID) bool {
 }
 
 func (n *Node) queryProvider(ctx context.Context, provider peer.AddrInfo, key cid.Cid) (string, error) {
+	value, _, err := n.queryPeer(ctx, provider, key.String())
+	return value, err
+}
+
+func (n *Node) queryPeer(ctx context.Context, provider peer.AddrInfo, query string) (string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
 	ctx = network.WithAllowLimitedConn(ctx, "mesh provider resolution")
 	if err := n.host.Connect(ctx, provider); err != nil {
-		return "", err
+		return "", false, err
 	}
 	stream, err := n.host.NewStream(ctx, provider.ID, n.protocol)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer stream.Close()
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
-	if err := json.NewEncoder(stream).Encode(key.String()); err != nil {
-		return "", err
+	if err := json.NewEncoder(stream).Encode(query); err != nil {
+		return "", false, err
 	}
 	var answer string
 	err = json.NewDecoder(io.LimitReader(stream, 512)).Decode(&answer)
-	return answer, err
+	return answer, err == nil || errors.Is(err, io.EOF), err
 }

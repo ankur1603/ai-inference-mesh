@@ -10,10 +10,11 @@ import (
 	"sync"
 	"time"
 
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/telemetry"
 	libcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"ai-inference-mesh/internal/telemetry"
 )
 
 const membershipLimit = 8192
@@ -66,15 +67,7 @@ func (c Credentials) verifyMembership(raw []byte, id peer.ID, usage x509.ExtKeyU
 	if cert.IsCA || len(cert.URIs) != 1 || cert.URIs[0].String() != "urn:mlx-mesh:cluster:"+c.clusterID {
 		return errors.New("certificate does not identify this cluster membership")
 	}
-	pub, ok := cert.PublicKey.(ed25519.PublicKey)
-	if !ok {
-		return errors.New("peer membership requires an Ed25519 key")
-	}
-	key, err := libcrypto.UnmarshalEd25519PublicKey(pub)
-	if err != nil {
-		return err
-	}
-	expected, err := peer.IDFromPublicKey(key)
+	expected, err := cluster.MembershipPeerID(cert.PublicKey)
 	if err != nil || expected != id {
 		return errors.New("membership certificate does not match the authenticated libp2p peer")
 	}

@@ -445,6 +445,9 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode, seeds: []string{seed},
+			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Owner: catalogui.MemberOwner{
+				PeerID: node.ID(), Name: identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
+			}},
 		}, "/cluster")
 		if err != nil {
 			return nil, err

@@ -243,3 +243,26 @@ func TestUpdateResourcesPreservesLegacyApprovedMembership(t *testing.T) {
 		t.Fatal("resource change accepted requester-only mode")
 	}
 }
+
+func TestApprovedEntryIsRetainedWhileCertificateIsValid(t *testing.T) {
+	now := time.Now()
+	ca, key, err := CreateAuthority("Enrollment retention test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := NewAuthority(ca, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _, err := authority.OwnerCredentials("Laptop", "127.0.0.1", "cluster", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := Entry{Created: now.Add(-48 * time.Hour), Status: Status{State: Approved, Certificate: cert}}
+	if entry.pastRetention(now) || entry.PeerID() == "" {
+		t.Fatal("the active enrolled device was lost from the inventory")
+	}
+	if !entry.pastRetention(now.Add(8 * 24 * time.Hour)) {
+		t.Fatal("expired membership was retained past its approval lifetime")
+	}
+}

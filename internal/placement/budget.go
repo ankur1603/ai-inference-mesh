@@ -33,6 +33,19 @@ type Offer struct {
 	Local   bool   `json:"-"`
 }
 
+// WorkerOffer describes the limits selected on a device.
+type WorkerOffer struct {
+	Runtime    string `json:"runtime,omitempty"`
+	WeightsMiB int64  `json:"weights_mib"`
+	DiskMiB    int64  `json:"disk_mib"`
+	CPUThreads int    `json:"cpu_threads"`
+}
+
+func (o WorkerOffer) Valid() bool {
+	return len(o.Runtime) <= 32 && o.WeightsMiB >= 0 && o.WeightsMiB <= 1<<20 &&
+		o.DiskMiB > 0 && o.DiskMiB <= 1<<20 && o.CPUThreads > 0 && o.CPUThreads <= 1<<16
+}
+
 func (o Offer) Valid() bool {
 	id, err := hex.DecodeString(o.Host)
 	return err == nil && len(id) == 16 && o.Memory > 0 && o.Memory <= 1<<50 &&

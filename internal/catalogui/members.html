@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Members and invites · AI Inference Mesh</title>
   {{template "device-styles"}}
+  <script src="/members/devices.js" defer></script>
 </head>
 <body>
 {{template "device-shell"}}
@@ -61,13 +62,22 @@
     {{if not .Pending}}<p class="muted">No pending requests.</p>{{end}}
   </section>
 
-  <section aria-labelledby="approved-heading">
-    <div class="section-heading"><h2 id="approved-heading">Approved devices{{if .Approved}} <span class="pill">{{len .Approved}}</span>{{end}}</h2></div>
-    {{if .Approved}}<p class="hint">These devices have enrollment approval. Check Cluster status for serving availability.</p>{{end}}
-    <ul class="member-list">
-      {{range .Approved}}<li class="member-row">{{template "member-summary" .}}</li>{{end}}
-    </ul>
-    {{if not .Approved}}<p class="muted">No other devices have been approved yet.</p>{{end}}
+  <section id="approved-devices" aria-labelledby="approved-heading">
+    <div class="section-heading">
+      <h2 id="approved-heading">Approved devices</h2>
+      <a id="refresh-devices" href="/members#approved-devices">Refresh devices</a>
+    </div>
+    <p class="hint">Live offers reflect each device’s current resource limits. Check Cluster status to see which stages are serving.</p>
+    <p id="device-refresh-status" class="hint" role="status"></p>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Approved devices and resources">
+      <table class="member-device-table">
+        <thead>
+          <tr><th scope="col">Device</th><th scope="col">Enrollment IP</th><th scope="col">Reachability</th>
+            <th scope="col">Model weights</th><th scope="col">Model cache</th><th scope="col">CPU threads</th><th scope="col">Resource source</th></tr>
+        </thead>
+        <tbody id="member-device-rows">{{template "member-device-rows" .}}</tbody>
+      </table>
+    </div>
   </section>
 
   {{if .History}}
@@ -93,4 +103,28 @@
     <p class="hint">Requested at enrollment · {{memorySize .Request.WeightsMiB}} for model weights · {{memorySize .Request.DiskMiB}} for model cache{{if .Request.CPUThreads}} · {{.Request.CPUThreads}} CPU threads{{end}}</p>
   {{else}}<p class="hint">No compute requested at enrollment.</p>{{end}}
 </div>
+{{end}}
+
+
+{{define "member-device-rows"}}
+{{range .Approved}}
+{{$budget := .Budget}}
+<tr>
+  <th scope="row">
+    {{.Request.Name}}{{if .Owner}} <span class="muted">Owner</span>{{end}}
+    {{if or .Request.Platform .PeerID}}
+    <div class="muted">{{.Request.Platform}}{{with .PeerID}} <code title="{{.}}">{{printf "%.12s" .}}…</code>{{end}}</div>
+    {{end}}
+    {{if and .Offer .Offer.Runtime}}<div class="muted">{{.Offer.Runtime}}</div>{{end}}
+  </th>
+  <td>{{if .Status.IP}}<code>{{.Status.IP}}</code>{{else}}—{{end}}</td>
+  <td><span class="pill{{if .Reachable}} online{{end}}">{{if .Reachable}}Reachable{{else if .Checked}}Unreachable{{else}}Not checked{{end}}</span></td>
+  <td>{{if $budget}}{{if $budget.WeightsMiB}}{{memorySize $budget.WeightsMiB}}{{else}}0 MiB{{end}}{{else}}—{{end}}</td>
+  <td>{{if and $budget $budget.DiskMiB}}{{memorySize $budget.DiskMiB}}{{else}}—{{end}}</td>
+  <td>{{if and $budget $budget.CPUThreads}}{{$budget.CPUThreads}}{{else}}—{{end}}</td>
+  <td>{{if .Offer}}Live offer{{else if $budget}}At enrollment{{else}}—{{end}}</td>
+</tr>
+{{else}}
+<tr><td colspan="7" class="muted">No devices have been approved yet.</td></tr>
+{{end}}
 {{end}}

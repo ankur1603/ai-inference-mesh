@@ -125,6 +125,8 @@ func renderEnrollment(w http.ResponseWriter, code int, view enrollmentView) {
 	renderEnrollmentPage(w, code, enrollmentPage, view)
 }
 
+const enrollmentCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
 func renderEnrollmentPage(w http.ResponseWriter, code int, page *template.Template, view any) {
 	var body bytes.Buffer
 	if err := page.Execute(&body, view); err != nil {
@@ -133,21 +135,43 @@ func renderEnrollmentPage(w http.ResponseWriter, code int, page *template.Templa
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	if w.Header().Get("Content-Security-Policy") == "" {
+		w.Header().Set("Content-Security-Policy", enrollmentCSP)
+	}
 	w.WriteHeader(code)
 	_, _ = w.Write(body.Bytes())
 }
 
-func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, clusterPage string) http.Handler {
+func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, clusterPage string, devices MemberDevices) http.Handler {
 	mux := http.NewServeMux()
 	token := rand.Text()
-	page := func(w http.ResponseWriter, code int, message, notice string) {
+	viewFor := func(r *http.Request, message, notice string) membersView {
 		view := membersView{Cluster: desc.Body.Name, ClusterID: desc.Body.ID, Mode: mode, ClusterPage: clusterPage,
 			Token: token, Error: message, Notice: notice,
 			JoinURL: "http://127.0.0.1:8086/enroll?" + url.Values{"cluster_id": {desc.Body.ID}}.Encode()}
 		view.group(issuer.Entries(), time.Now())
-		renderEnrollmentPage(w, code, membersPage, view)
+		view.checkDevices(r.Context(), devices)
+		return view
 	}
+	page := func(w http.ResponseWriter, r *http.Request, code int, message, notice string) {
+		w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'; connect-src 'self'")
+		renderEnrollmentPage(w, code, membersPage, viewFor(r, message, notice))
+	}
+	mux.HandleFunc("GET /members/devices", func(w http.ResponseWriter, r *http.Request) {
+		var body bytes.Buffer
+		if err := membersPage.ExecuteTemplate(&body, "member-device-rows", viewFor(r, "", "")); err != nil {
+			http.Error(w, "Could not render worker devices", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(body.Bytes())
+	})
+	mux.HandleFunc("GET /members/devices.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write([]byte(memberDevicesJS))
+	})
 	mux.HandleFunc("GET /members", func(w http.ResponseWriter, r *http.Request) {
 		var notice string
 		switch r.URL.Query().Get("decision") {
@@ -156,12 +180,12 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		case "reject":
 			notice = "Join request declined."
 		}
-		page(w, http.StatusOK, "", notice)
+		page(w, r, http.StatusOK, "", notice)
 	})
-	mux.HandleFunc("GET /members/invite", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /members/invite", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := issuer.DownloadInvite()
 		if err != nil {
-			page(w, http.StatusServiceUnavailable, "Could not issue a current invitation.", "")
+			page(w, r, http.StatusServiceUnavailable, "Could not issue a current invitation.", "")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -181,7 +205,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			return
 		}
 		if err := issuer.Decide(r.PostForm.Get("id"), choice == "approve"); err != nil {
-			page(w, http.StatusConflict, err.Error(), "")
+			page(w, r, http.StatusConflict, err.Error(), "")
 			return
 		}
 		http.Redirect(w, r, "/members?decision="+choice+"#join-requests", http.StatusSeeOther)

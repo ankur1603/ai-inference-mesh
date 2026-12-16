@@ -298,7 +298,7 @@ func run() error {
 		defer os.RemoveAll(checkpoints)
 		if catalogRequester {
 			requester := requesterPages(store, node, credentials, identity, catalogPage, checkpoints, *checkpointTTL, metricsURL)
-			return portal.serve(ctx, *address, *clusterState, *peerCA, seeds, store.Descriptor, requester)
+			return portal.serve(ctx, *address, *clusterState, *peerCA, seeds, store.Descriptor, node, requester)
 		}
 		var router *peerstage.Router
 		if *discoveryBundle != "" {

@@ -194,7 +194,7 @@ func (p *portalOptions) flags(flags *flag.FlagSet) {
 	flags.StringVar(&p.caKey, "peer-ca-key", "", "private key for the current cluster's peer CA")
 }
 
-func (p portalOptions) serve(ctx context.Context, address, state, ca string, seeds []string, desc cluster.Descriptor, requester http.Handler) error {
+func (p portalOptions) serve(ctx context.Context, address, state, ca string, seeds []string, desc cluster.Descriptor, node *discovery.Node, requester http.Handler) error {
 	var join, members http.Handler
 	if p.joinState != "" {
 		joinState, err := filepath.Abs(p.joinState)
@@ -247,7 +247,7 @@ func (p portalOptions) serve(ctx context.Context, address, state, ca string, see
 		var closeIssuer func()
 		members, closeIssuer, err = openIssuer(ctx, enrollmentConfig{
 			author: author, listen: p.enrollmentListen, endpoint: p.enrollmentURL, mode: p.admission,
-			caPath: ca, keyPath: p.caKey, seeds: seeds,
+			caPath: ca, keyPath: p.caKey, seeds: seeds, devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots},
 		}, "/cluster")
 		if err != nil {
 			return err

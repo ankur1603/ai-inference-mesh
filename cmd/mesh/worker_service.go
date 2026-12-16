@@ -17,6 +17,7 @@ import (
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/peerstage"
+	"ai-inference-mesh/internal/placement"
 )
 
 type workerNodeConfig struct {
@@ -120,16 +121,18 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 		}
 		defer disconnect()
 	}
+	rt := c.stageRuntime
+	if c.weights > 0 && rt.Backend == "mlx" && !mlxAvailable(ctx, rt.Python, rt.Script) {
+		return fmt.Errorf("MLX stage runtime unavailable. Run scripts/install.py")
+	}
+	if c.weights > 0 && rt.Backend == "llama.cpp" && rt.Library == "" {
+		return fmt.Errorf("llama.cpp stage library unavailable. Run scripts/install.py")
+	}
+	w.node.SetWorkerOffer(placement.WorkerOffer{Runtime: rt.Backend, WeightsMiB: c.weights >> 20,
+		DiskMiB: c.disk >> 20, CPUThreads: c.threads})
 	if c.weights == 0 {
 		<-ctx.Done()
 		return nil
-	}
-	rt := c.stageRuntime
-	if rt.Backend == "mlx" && !mlxAvailable(ctx, rt.Python, rt.Script) {
-		return fmt.Errorf("MLX stage runtime unavailable. Run scripts/install.py")
-	}
-	if rt.Backend == "llama.cpp" && rt.Library == "" {
-		return fmt.Errorf("llama.cpp stage library unavailable. Run scripts/install.py")
 	}
 	stageProfile := *w.identity.Worker
 	stageProfile.Runtime, stageProfile.WeightBudget, stageProfile.DiskBudget = rt.Backend, c.weights, c.disk
