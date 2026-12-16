@@ -38,6 +38,8 @@ The [vLLM stage experiment](docs/vllm-stage-experiment.md) uses one Linux CUDA m
 
 ### Run a prebuilt worker package
 
+Windows x64 previews are available under [GitHub Releases](https://github.com/ankur1603/ai-inference-mesh/releases). The ZIP needs no installer or administrator prompt. The device must allow portable desktop executables.
+
 Extract the package for your platform and run `./mesh portal` from the extracted directory. On Windows, use `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) and click **Join cluster**. Packages include the Mesh executable, portable Python, and the platform’s stage runtime. They use the regular [Mesh data directory](#local-data-directory) for enrollment and model data.
 
 To replace a preview manually, stop its portal, extract the newer version to a separate directory, and run its Mesh executable with the same data directory. Keep the earlier version available if you need to switch back. Preview ZIP files have a SHA-256 checksum for integrity checks.

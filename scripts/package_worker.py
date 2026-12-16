@@ -77,10 +77,12 @@ def prepare_runtime(package, workspace, args, backend, windows):
         key, script = "mlx", "mlx_worker.py"
     else:
         key, script = "llama_cpp", "llama_stage_worker.py"
-        library = build_llama(workspace / "llama-build-inputs", shutil.which("cmake"), None, portable=True)
+        build_root = workspace / "llama-build-inputs"
+        library = build_llama(build_root, shutil.which("cmake"), None, portable=True)
         destination = package / "native" / library.name
         destination.parent.mkdir()
         shutil.copy2(library, destination)
+        shutil.copy2(build_root / "llama-src" / "LICENSE", destination.parent / "llama.cpp-LICENSE.txt")
         config["library"] = destination.relative_to(package).as_posix()
     config["script"] = (worker / script).relative_to(package).as_posix()
     (package / "mesh-runtime.json").write_text(json.dumps({"default": backend, key: config}, indent=2) + "\n")

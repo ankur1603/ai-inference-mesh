@@ -21,6 +21,10 @@ if(MESH_LLAMA_SOURCE)
   # The source installer previously optimized Windows builds for the local machine.
   if(MESH_PORTABLE_STAGE)
     set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+    if(MSVC)
+      # Keep the portable DLL independent of the Visual C++ OpenMP runtime.
+      set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+    endif()
     foreach(feature AVX AVX2 BMI2 F16C FMA)
       set(GGML_${feature} OFF CACHE BOOL "" FORCE)
     endforeach()

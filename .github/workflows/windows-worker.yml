@@ -1,0 +1,76 @@
+name: Windows worker preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Preview version (for example 0.1.0-preview.1)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      MESH_VERSION: ${{ inputs.version }}
+      CMAKE_GENERATOR: Visual Studio 17 2022
+      CMAKE_GENERATOR_PLATFORM: x64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v7
+      - name: Build the portable worker ZIP
+        run: python scripts/package_worker.py --version $env:MESH_VERSION --output-dir $env:RUNNER_TEMP\mesh-release
+      - name: Smoke-test the extracted Windows package
+        run: |
+          $name = "ai-inference-mesh-$env:MESH_VERSION-windows-amd64"
+          $smoke = Join-Path $env:RUNNER_TEMP 'Mesh smoke test'
+          Expand-Archive "$env:RUNNER_TEMP\mesh-release\$name.zip" $smoke
+          $package = Join-Path $smoke $name
+          $exe = Join-Path $package 'mesh.exe'
+          if ((& $exe version) -ne $env:MESH_VERSION) { throw 'Incorrect Mesh version' }
+          $runtime = Get-Content "$package\mesh-runtime.json" | ConvertFrom-Json
+          $python = Join-Path $package $runtime.llama_cpp.python
+          $library = Join-Path $package $runtime.llama_cpp.library
+          & $python -I -c "import ctypes, gguf, numpy, sys; ctypes.CDLL(sys.argv[1]).mesh_stage_load" $library
+          if ($LASTEXITCODE -ne 0) { throw 'The bundled stage runtime failed to load' }
+          $env:MESH_DATA_DIR = Join-Path $smoke 'data'
+          $portal = Start-Process -FilePath $exe -ArgumentList 'portal','-listen','127.0.0.1:18086' -WorkingDirectory $smoke -PassThru -RedirectStandardError "$smoke\portal.log"
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              if ($portal.HasExited) { break }
+              try {
+                $response = Invoke-WebRequest http://127.0.0.1:18086/ -TimeoutSec 2
+                if ($response.StatusCode -eq 200) { $ready = $true; break }
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $ready) {
+              Get-Content "$smoke\portal.log"
+              throw 'The packaged Mesh portal did not start'
+            }
+          } finally {
+            if (-not $portal.HasExited) { Stop-Process -Id $portal.Id }
+          }
+      - name: Publish the verified ZIP and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = "$env:RUNNER_TEMP\mesh-release\ai-inference-mesh-$env:MESH_VERSION-windows-amd64.zip"
+          gh release create "v$env:MESH_VERSION" $archive "$archive.sha256" `
+            --target $env:GITHUB_SHA --prerelease --title "Windows worker $env:MESH_VERSION" `
+            --notes 'Portable Windows x64 preview. Extract the ZIP and launch mesh.exe portal. The bundle includes Python and the llama.cpp stage library. It requires permission to launch desktop executables and uses no installer.'
