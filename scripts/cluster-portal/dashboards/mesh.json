@@ -2,7 +2,7 @@
   "uid": "mlx-mesh",
   "title": "AI Inference Mesh",
   "schemaVersion": 39,
-  "version": 5,
+  "version": 6,
   "refresh": "5s",
   "time": {
     "from": "now-15m",
@@ -164,7 +164,7 @@
         "overrides": []
       },
       "options": {},
-      "description": "Average total time per successful worker decode phase over five minutes. Local worker time includes runtime execution and local IPC. Downstream wait includes transport and later workers' processing. Waits overlap across stages. Compare the series without adding them."
+      "description": "Mean time per successful stage session over five minutes, grouped by device. A device serving several stages contributes multiple sessions. Local worker time includes execution and IPC. Downstream wait includes network time and later workers completing their steps. The waits overlap."
     },
     {
       "id": 2,
@@ -992,7 +992,7 @@
           "targets": [
             {
               "refId": "A",
-              "expr": "sum by (node, operation) (rate(mesh_payload_bytes_sum[5m]))",
+              "expr": "sum by (node, operation) (rate(mesh_payload_bytes_sum{operation!~\"worker[.]activation_raw[.].+\"}[5m]))",
               "instant": false,
               "legendFormat": "{{node}} {{operation}}"
             }
@@ -1063,6 +1063,39 @@
             "overrides": []
           },
           "options": {}
+        },
+        {
+          "id": 30,
+          "title": "Activation packing savings",
+          "type": "timeseries",
+          "gridPos": {
+            "x": 0,
+            "y": 67,
+            "w": 24,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(1 - sum by (node) (rate(mesh_payload_bytes_sum{operation=~\"worker[.]activation[.].+\"}[5m])) / sum by (node) (rate(mesh_payload_bytes_sum{operation=~\"worker[.]activation_raw[.].+\"}[5m]))) and on (node) (sum by (node) (rate(mesh_payload_bytes_sum{operation=~\"worker[.]activation_raw[.].+\"}[5m])) > 0)",
+              "instant": false,
+              "legendFormat": "{{node}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "options": {},
+          "description": "Share of the Float32 activation payload bytes saved on peer streams in the last five minutes. A device reports samples after the worker stage session ends. This excludes protocol headers and checkpoints."
         }
       ]
     }

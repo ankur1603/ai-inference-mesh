@@ -185,7 +185,7 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 				_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
 				err = writeFrame(stream, frame{Kind: "released"}, nil)
 			}
-		case "attach":
+		case attachActivation:
 			err = s.attach(ctx, stream, initial.Session)
 		case "find_next":
 			err = s.findNext(ctx, stream, initial)
@@ -247,7 +247,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	stageCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	session := &stageSession{
-		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx),
+		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx, s.info.Model, s.info.Rank),
 	}
 	if err := s.admit(session); err != nil {
 		return err
@@ -467,7 +467,7 @@ func (s *stageServer) attach(ctx context.Context, stream stageStream, id string)
 		_ = stream.SetWriteDeadline(time.Now())
 	})
 	defer stop()
-	if err := writeFrame(stream, frame{Kind: "attached"}, nil); err != nil {
+	if err := writeFrame(stream, frame{Kind: activationAttached}, nil); err != nil {
 		return err
 	}
 	return s.drive(session, stream, false)
@@ -518,8 +518,12 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 			(!ingress && message.Kind != "activation") || message.Count < 1 || message.Count > maxChunk {
 			return errors.New("invalid stage input")
 		}
-		if !ingress && len(payload) != message.Count*s.info.Hidden*4 {
-			return errors.New("invalid activation payload")
+		if !ingress {
+			payload, err = unpackActivation(payload, message.Packed, message.Count, s.info.Hidden)
+			if err != nil {
+				return err
+			}
+			message.Packed = false
 		}
 		if !ingress && message.Prefill {
 			if err := session.captureInput(message.Count, payload); err != nil {
@@ -547,22 +551,26 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 					return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 				}
 				downstream.deadline()
-				if err := writeFrame(downstream.stream, frame{Kind: "attach", Session: session.id}, nil); err != nil {
+				if err := writeFrame(downstream.stream, frame{Kind: attachActivation, Session: session.id}, nil); err != nil {
 					return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 				}
-				if reply, _, err := expectFrame(downstream.stream, "attached"); err != nil {
-					return s.downstreamFailure(session.ctx, downstream, reply, err)
+				attached, _, err := expectFrame(downstream.stream, activationAttached)
+				if err != nil {
+					return s.downstreamFailure(session.ctx, downstream, attached, err)
 				}
 			}
+			rawBytes := len(data)
+			data, reply.Packed = packActivation(data)
 			started := time.Now()
 			downstream.deadline()
 			if err := writeFrame(downstream.stream, reply, data); err != nil {
 				return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 			}
-			if reply, _, err := expectFrame(downstream.stream, "ack"); err != nil {
-				return s.downstreamFailure(session.ctx, downstream, reply, err)
+			ack, _, err := expectFrame(downstream.stream, "ack")
+			session.stats.Downstream(phase, time.Since(started), len(data), rawBytes)
+			if err != nil {
+				return s.downstreamFailure(session.ctx, downstream, ack, err)
 			}
-			session.stats.Downstream(phase, time.Since(started), len(data))
 		}
 		_ = upstream.SetWriteDeadline(time.Now().Add(operationTimeout))
 		if err := writeFrame(upstream, frame{Kind: "ack"}, nil); err != nil {

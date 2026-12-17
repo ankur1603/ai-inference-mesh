@@ -16,13 +16,15 @@ type WorkerSample struct {
 
 type workerPhase struct {
 	ipc, downstream, execution, input, output time.Duration
-	calls, bytes                              int
+	calls, bytes, rawBytes                    int
 }
 
 // WorkerStats aggregates stage activity. One summary per phase avoids trace
 // spans and log entries for every decode token.
 type WorkerStats struct {
 	ctx    context.Context
+	model  string
+	rank   int
 	mu     sync.Mutex
 	phases map[string]workerPhase
 	closed bool
@@ -30,11 +32,11 @@ type WorkerStats struct {
 	peakKV int64
 }
 
-func StageStats(ctx context.Context) *WorkerStats {
+func StageStats(ctx context.Context, model string, rank int) *WorkerStats {
 	if runtimeFrom(ctx) == nil {
 		return nil
 	}
-	return &WorkerStats{ctx: ctx, phases: make(map[string]workerPhase)}
+	return &WorkerStats{ctx: ctx, model: model, rank: rank, phases: make(map[string]workerPhase)}
 }
 
 func (stats *WorkerStats) IPC(phase string, elapsed time.Duration) {
@@ -52,7 +54,7 @@ func (stats *WorkerStats) IPC(phase string, elapsed time.Duration) {
 	stats.phases[phase] = totals
 }
 
-func (stats *WorkerStats) Downstream(phase string, elapsed time.Duration, bytes int) {
+func (stats *WorkerStats) Downstream(phase string, elapsed time.Duration, bytes, rawBytes int) {
 	if stats == nil {
 		return
 	}
@@ -64,6 +66,7 @@ func (stats *WorkerStats) Downstream(phase string, elapsed time.Duration, bytes 
 	totals := stats.phases[phase]
 	totals.downstream += elapsed
 	totals.bytes += bytes
+	totals.rawBytes += rawBytes
 	stats.phases[phase] = totals
 }
 
@@ -126,10 +129,12 @@ func (stats *WorkerStats) Report(err error) {
 		if totals.bytes != 0 {
 			rt.latency.WithLabelValues("worker.downstream."+phase, state).Observe(totals.downstream.Seconds())
 			Payload(stats.ctx, "worker.activation."+phase, totals.bytes)
+			Payload(stats.ctx, "worker.activation_raw."+phase, totals.rawBytes)
 		}
-		Event(stats.ctx, "worker.phase", String("phase", phase), Int("calls", totals.calls),
+		Event(stats.ctx, "worker.phase", String("model", stats.model), Int("rank", stats.rank), String("phase", phase), Int("calls", totals.calls),
 			Int("ipc_ms", int(totals.ipc.Milliseconds())),
 			Int("downstream_wait_ms", int(totals.downstream.Milliseconds())), Int("activation_bytes", totals.bytes),
+			Int("activation_f32_bytes", totals.rawBytes),
 			Int("execution_ms", int(totals.execution.Milliseconds())), Int("tensor_input_ns", int(totals.input)),
 			Int("tensor_output_ns", int(totals.output)), Int("peak_kv_bytes", int(stats.peakKV)))
 	}

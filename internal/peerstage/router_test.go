@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/quic-go/quic-go"
 	"ai-inference-mesh/internal/inference"
+	"github.com/quic-go/quic-go"
 )
 
 func TestStageRejectsAnUnassignedUpstream(t *testing.T) {
