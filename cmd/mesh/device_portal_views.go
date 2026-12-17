@@ -18,6 +18,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.HandleFunc("GET /join-worker", d.serveJoinWorker)
 	mux.Handle("POST /cluster/start", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
 	mux.Handle("POST /cluster/stop", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	mux.Handle("POST /worker/serving", d.admin.protect(http.HandlerFunc(d.changeServing)))
 	if d.managed != nil {
 		controls := d.admin.protect(d.managed.proxy)
 		for _, route := range []string{
@@ -89,8 +90,52 @@ func (d *devicePortal) clusterView(host string) meshHomeView {
 	if view.Status {
 		view.Tools = d.pages.access(host)
 		view.Tools.Logs = "/debug/logs"
+		if control := d.pages.servingControl(); control != nil {
+			serving := control.snapshot()
+			view.Serving = &serving
+			view.Token = d.token
+		}
 	}
 	return view
+}
+
+func (d *devicePortal) changeServing(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
+		http.Error(w, "Invalid serving form", http.StatusForbidden)
+		return
+	}
+	action := r.PostForm.Get("serving")
+	if action != "pause" && action != "resume" {
+		http.Error(w, "Choose pause or resume", http.StatusBadRequest)
+		return
+	}
+	paused := action == "pause"
+	if id := r.PostForm.Get("peer"); id != "" {
+		d.mu.Lock()
+		change := d.controlPeerServing
+		d.mu.Unlock()
+		if change == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := change(r.Context(), id, paused); err != nil {
+			http.Error(w, "Could not change worker serving state: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		http.Redirect(w, r, "/members", http.StatusSeeOther)
+		return
+	}
+	control := d.pages.servingControl()
+	if control == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := control.pause(paused); err != nil {
+		http.Error(w, "Could not save the serving state", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/cluster", http.StatusSeeOther)
 }
 
 func (d *devicePortal) serveJoinWorker(w http.ResponseWriter, r *http.Request) {

@@ -230,6 +230,9 @@ func addModel(dir string, model Model) (Catalog, error) {
 	return updateModels(dir, func(models *[]Model) bool {
 		index := slices.IndexFunc(*models, func(existing Model) bool { return existing.Alias == model.Alias })
 		if index >= 0 {
+			if model.Capability == "" {
+				model.ScaleToZero = (*models)[index].ScaleToZero
+			}
 			if (*models)[index] == model {
 				return false
 			}
@@ -240,6 +243,28 @@ func addModel(dir string, model Model) (Catalog, error) {
 		slices.SortFunc(*models, func(a, b Model) int { return strings.Compare(a.Alias, b.Alias) })
 		return true
 	})
+}
+
+// SetScaleToZero updates idle residency without changing a model's assignment.
+func SetScaleToZero(dir, alias string, enabled bool) (Catalog, error) {
+	found := false
+	catalog, err := updateModels(dir, func(models *[]Model) bool {
+		for i := range *models {
+			if (*models)[i].Alias == alias && (*models)[i].Capability == "" {
+				found = true
+				if (*models)[i].ScaleToZero == enabled {
+					return false
+				}
+				(*models)[i].ScaleToZero = enabled
+				return true
+			}
+		}
+		return false
+	})
+	if err == nil && !found {
+		return catalog, errors.New("staged model is not in the catalog")
+	}
+	return catalog, err
 }
 
 // RemoveModel withdraws the model alias from the signed catalog.

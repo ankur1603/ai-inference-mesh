@@ -24,10 +24,13 @@ import (
 func requesterPages(store *cluster.Store, node *discovery.Node, credentials peerstage.Credentials, identity peerstage.PeerIdentity,
 	editor http.Handler, checkpoints string, ttl time.Duration, metricsURL string, workerCache ...func() map[string]string) http.Handler {
 	lookup := stageLookup(node)
-	api := catalogAPI{store, lookup, freshStageLookup(node), credentials, checkpoints, ttl}
+	api := catalogAPI{store, wakeStageLookup(node, lookup), freshStageLookup(node), credentials, checkpoints, ttl}
 	status := catalogui.NewStatus(store, func(ctx context.Context, model cluster.Model) peerstage.Availability {
 		return peerstage.Inspect(ctx, peerstage.StatusQuery{
 			Model: model.Alias, Bundle: model.Bundle, Stages: model.Stages, Capability: model.Capability,
+			IsCached: func(ctx context.Context, rank int) bool {
+				return node.ColdStageAvailable(ctx, discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank})
+			},
 		}, lookup, credentials)
 	}, editor != nil, identity, workerCache...)
 	pages := catalogui.Pages(editor, status, portalAccessConfig(metricsURL))
@@ -47,6 +50,7 @@ type joinedCatalog struct {
 	handler http.Handler
 	cluster string
 	metrics string
+	control *stageControl
 }
 
 func (c *joinedCatalog) connection() (string, bool) {
@@ -91,6 +95,7 @@ func (c *joinedCatalog) attachEditor(service context.Context, worker workerNode,
 	c.mu.Lock()
 	c.cluster = worker.store.Descriptor.Body.Name
 	c.metrics = worker.metrics
+	c.control = worker.control
 	c.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		unlink := context.AfterFunc(session, cancel)
@@ -106,8 +111,15 @@ func (c *joinedCatalog) attachEditor(service context.Context, worker workerNode,
 		c.handler = nil
 		c.cluster = ""
 		c.metrics = ""
+		c.control = nil
 		os.RemoveAll(checkpoints)
 	}, nil
+}
+
+func (c *joinedCatalog) servingControl() *stageControl {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.control
 }
 
 func (c *joinedCatalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +147,7 @@ type meshHomeView struct {
 	Managed                                                                              managedClusterList
 	Saved                                                                                *managedClusterDetails
 	Tools                                                                                clusterToolLinks
+	Serving                                                                              *workerServing
 }
 
 type clusterControl struct {

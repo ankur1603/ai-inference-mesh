@@ -3,19 +3,28 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .Starting}}<meta http-equiv="refresh" content="2">{{end}}
-<title>Create cluster · AI Inference Mesh</title>
+<title>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}} · AI Inference Mesh</title>
 {{template "device-styles"}}
 </head>
 <body>
 {{template "device-shell"}}<main id="main">
-<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Mesh home</a><span aria-hidden="true">/</span><span aria-current="page">Create cluster</span></nav>
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span>{{if .Saved}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{if .Saved}}Settings{{else}}Create cluster{{end}}</span></nav>
 
-<h1>Create cluster</h1>
+<h1>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}}</h1>
 {{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .Starting}}<p role="status">Starting {{.Name}}…</p>
 {{else if .Saved}}
-  <form class="wide" action="/create" method="post">
+  <form class="wide" id="resources" action="/create" method="post">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="action" value="resources">
+    {{template "worker-resources" .Resources}}
+    <p class="hint">Changing these limits restarts the local cluster service if it is running.</p>
+    <button type="submit">Save resource limits</button>
+  </form>
+  <form class="wide section-gap" id="network" action="/create" method="post">
+    <h2>Network address</h2>
     <input type="hidden" name="token" value="{{.Token}}">
     {{template "peer-address" .}}
     <button type="submit">Apply address and start cluster</button>
@@ -31,12 +40,7 @@
       <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Automatically approve holders of the invite</option>
     </select>
     {{template "peer-address" .}}
-    <label for="disk">Model cache limit (MiB)</label>
-    <input id="disk" name="disk" type="number" min="1" max="1048576" value="{{.Disk}}" required>
-    {{if .LightMemory}}
-    <label class="choice"><input type="checkbox" name="compute" {{if .Compute}}checked{{end}}> Run inference on this laptop</label>
-    <p class="hint">Offers {{.LightMemory}} for model weights, with up to {{.LightThreads}} llama.cpp CPU threads. Mesh uses the installed stage runtime.</p>
-    {{end}}
+    {{template "worker-resources" .Resources}}
     <button type="submit">Create cluster</button>
   </form>
 {{end}}

@@ -26,6 +26,7 @@ type WorkerStats struct {
 	mu     sync.Mutex
 	phases map[string]workerPhase
 	closed bool
+	liveKV int64
 	peakKV int64
 }
 
@@ -83,14 +84,19 @@ func (stats *WorkerStats) Sample(phase string, sample *WorkerSample) {
 	if sample.KVBytes < 0 {
 		return
 	}
-	rt := runtimeFrom(stats.ctx)
-	rt.infra.kvLive.Set(float64(sample.KVBytes))
+	runtimeFrom(stats.ctx).updateWorkerKV(sample.KVBytes - stats.liveKV)
+	stats.liveKV = sample.KVBytes
 	stats.peakKV = max(stats.peakKV, sample.KVBytes)
-	for peak := rt.kvPeakBytes.Load(); uint64(sample.KVBytes) > peak; peak = rt.kvPeakBytes.Load() {
-		if rt.kvPeakBytes.CompareAndSwap(peak, uint64(sample.KVBytes)) {
-			rt.infra.kvPeak.Set(float64(sample.KVBytes))
-			break
-		}
+}
+
+func (rt *Runtime) updateWorkerKV(delta int64) {
+	rt.kvMu.Lock()
+	defer rt.kvMu.Unlock()
+	rt.kvLiveBytes += delta
+	rt.infra.kvLive.Set(float64(rt.kvLiveBytes))
+	if rt.kvLiveBytes > rt.kvPeakBytes {
+		rt.kvPeakBytes = rt.kvLiveBytes
+		rt.infra.kvPeak.Set(float64(rt.kvPeakBytes))
 	}
 }
 
@@ -100,9 +106,13 @@ func (stats *WorkerStats) Report(err error) {
 	}
 	stats.mu.Lock()
 	defer stats.mu.Unlock()
+	if stats.closed {
+		return
+	}
 	stats.closed = true
 	rt := runtimeFrom(stats.ctx)
-	rt.infra.kvLive.Set(0)
+	rt.updateWorkerKV(-stats.liveKV)
+	stats.liveKV = 0
 	state := outcome(err)
 	for phase, totals := range stats.phases {
 		rt.latency.WithLabelValues("worker.ipc."+phase, state).Observe(totals.ipc.Seconds())

@@ -22,6 +22,8 @@ type Availability struct {
 
 func (a Availability) Ready() bool { return a.State == readyState }
 
+func (a Availability) CanStart() bool { return a.Ready() || a.State == coldRouteState }
+
 type StageAvailability struct {
 	Rank  int                `json:"rank"`
 	State string             `json:"state"`
@@ -41,6 +43,7 @@ type StatusQuery struct {
 	Model, Bundle string
 	Stages        int
 	Capability    inference.Capability
+	IsCached      func(context.Context, int) bool
 }
 
 const (
@@ -50,6 +53,8 @@ const (
 	unreachableState  = "Unreachable"
 	incompatibleState = "Incompatible"
 	timeoutState      = "Check timed out"
+	coldState         = "Cached · cold"
+	coldRouteState    = "Cold start available"
 )
 
 func Inspect(ctx context.Context, query StatusQuery, lookup StageLookup, credentials Credentials) Availability {
@@ -89,6 +94,17 @@ func Inspect(ctx context.Context, query StatusQuery, lookup StageLookup, credent
 	}
 	_ = group.Wait()
 	status.State = coverage(query, status.Stages)
+	if status.State == "Missing coverage" {
+		var cold bool
+		complete := true
+		for _, stage := range status.Stages {
+			cold = cold || stage.State == coldState
+			complete = complete && (stage.State == coldState || stage.State == readyState)
+		}
+		if cold && complete {
+			status.State = coldRouteState
+		}
+	}
 	if status.Ready() {
 		status.Redundancy = readyRedundancy(query, status.Stages)
 	}
@@ -109,6 +125,9 @@ func inspectRank(ctx context.Context, query StatusQuery, lookup StageLookup, cre
 	}
 	if len(addresses) == 0 {
 		status.State = missingState
+		if query.IsCached != nil && query.IsCached(ctx, rank) {
+			status.State = coldState
+		}
 		return status
 	}
 
@@ -137,6 +156,18 @@ func inspectRank(ctx context.Context, query StatusQuery, lookup StageLookup, cre
 		}
 	}
 	return status
+}
+
+// HasRetainedReplica verifies a ready peer with a lower stable identity. A
+// deterministic order keeps two idle workers from retiring each other's backup.
+func HasRetainedReplica(ctx context.Context, credentials Credentials, query StatusQuery, rank int, addresses []string, owner string) bool {
+	for _, address := range addresses {
+		candidate := probePeer(ctx, credentials, query, rank, address, false)
+		if candidate.State == readyState && candidate.Identity != nil && candidate.Identity.ID != "" && candidate.Identity.ID < owner {
+			return true
+		}
+	}
+	return false
 }
 
 func probePeer(ctx context.Context, credentials Credentials, query StatusQuery, rank int, address string, cached bool) PeerAvailability {

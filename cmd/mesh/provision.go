@@ -35,15 +35,22 @@ type provisioner struct {
 	retry       map[discovery.Stage]time.Time
 	cachePolicy artifact.CachePolicy
 	cacheHealth func(error)
+	once        bool
+	exclude     func(discovery.Stage) bool
+	demand      func(discovery.Stage) bool
+	accept      func(assignment) bool
 }
 
+var errNoAssignment = errors.New("no eligible stage assignment")
+
 type assignment struct {
-	model   cluster.Model
-	index   artifact.Index
-	hub     *artifact.HubPlan
-	rank    int
-	peers   int
-	claimed bool
+	model    cluster.Model
+	index    artifact.Index
+	hub      *artifact.HubPlan
+	rank     int
+	peers    int
+	claimed  bool
+	sleeping bool
 }
 
 func (a assignment) stage() discovery.Stage {
@@ -113,7 +120,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			}
 			if err == nil {
 				cat, _ := p.store.Current()
-				if slices.Contains(cat.Body.Models, choice.model) {
+				if slices.ContainsFunc(cat.Body.Models, choice.model.SameAssignment) {
 					if p.cacheHealth != nil {
 						p.cacheHealth(nil)
 					}
@@ -138,6 +145,15 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			log.Printf("waiting for a catalog stage: %v", err)
 		}
 		telemetry.Placement(ctx, telemetry.PlacementWaiting)
+		if p.once {
+			if full != nil {
+				return provisionedStage{}, full
+			}
+			if err != nil {
+				return provisionedStage{}, err
+			}
+			return provisionedStage{}, errNoAssignment
+		}
 		delay := time.NewTimer(4*time.Second + time.Duration(rand.IntN(4000))*time.Millisecond)
 		select {
 		case <-ctx.Done():
@@ -300,7 +316,8 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 		return nil, err
 	}
 	choices = slices.DeleteFunc(choices, func(choice assignment) bool {
-		return time.Now().Before(p.retry[choice.stage()])
+		stage := choice.stage()
+		return time.Now().Before(p.retry[stage]) || (p.exclude != nil && p.exclude(stage))
 	})
 	if p.rank == -1 {
 		group, child := errgroup.WithContext(ctx)
@@ -310,6 +327,9 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 			group.Go(func() error {
 				addresses, err := p.node.FindCached(child, choice.stage())
 				choice.peers = len(addresses)
+				if err == nil && p.demand != nil && choice.model.ScaleToZero && choice.peers == 0 && !p.demand(choice.stage()) && p.node.ColdStageAvailable(child, choice.stage()) {
+					choice.sleeping = true
+				}
 				return err
 			})
 			group.Go(func() error {
@@ -321,7 +341,22 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 		if err := group.Wait(); err != nil {
 			return nil, err
 		}
+		if p.accept != nil {
+			choices = slices.DeleteFunc(choices, func(choice assignment) bool { return choice.sleeping || !p.accept(choice) })
+		}
 		choices = availableAssignments(choices)
+		if p.demand != nil {
+			slices.SortStableFunc(choices, func(a, b assignment) int {
+				if p.demand(a.stage()) {
+					if !p.demand(b.stage()) {
+						return -1
+					}
+				} else if p.demand(b.stage()) {
+					return 1
+				}
+				return 0
+			})
+		}
 	}
 	return choices, nil
 }

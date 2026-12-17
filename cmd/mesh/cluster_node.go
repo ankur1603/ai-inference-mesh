@@ -44,6 +44,7 @@ func openClusterNode(ctx context.Context, config discovery.Config, store *cluste
 	}
 	if memberStreams {
 		creds = creds.WithPeerStreams(node.WholeStreams(), node.StageStreams(), config.Cluster)
+		creds = creds.WithStageServices(func(service string) peerstage.PeerStreams { return node.StageServiceStreams(service) })
 	}
 	closeNode := node.Close
 	if store != nil && syncCatalog {

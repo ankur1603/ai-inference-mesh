@@ -39,6 +39,9 @@ type WorkerOffer struct {
 	WeightsMiB int64  `json:"weights_mib"`
 	DiskMiB    int64  `json:"disk_mib"`
 	CPUThreads int    `json:"cpu_threads"`
+	Managed    bool   `json:"managed,omitempty"`
+	Paused     bool   `json:"paused,omitempty"`
+	Draining   bool   `json:"draining,omitempty"`
 }
 
 func (o WorkerOffer) Valid() bool {

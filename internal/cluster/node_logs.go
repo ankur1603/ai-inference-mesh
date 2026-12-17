@@ -14,6 +14,21 @@ func SignNodeMetricsChallenge(dir string, desc Descriptor, peerID string, challe
 	return signNodeChallenge(dir, desc, "mesh-node-metrics-v1", peerID, challenge)
 }
 
+func workerControlDomain(paused bool) string {
+	if paused {
+		return "mesh-worker-pause-v1"
+	}
+	return "mesh-worker-resume-v1"
+}
+
+func SignWorkerControl(dir string, desc Descriptor, peerID string, challenge []byte, paused bool) ([]byte, error) {
+	return signNodeChallenge(dir, desc, workerControlDomain(paused), peerID, challenge)
+}
+
+func (desc Descriptor) VerifyWorkerControl(peerID string, challenge, signature []byte, paused bool) bool {
+	return desc.verifyNodeChallenge(workerControlDomain(paused), peerID, challenge, signature)
+}
+
 func signNodeChallenge(dir string, desc Descriptor, domain, peerID string, challenge []byte) ([]byte, error) {
 	message, err := desc.nodeChallengeMessage(domain, peerID, challenge)
 	if err != nil {

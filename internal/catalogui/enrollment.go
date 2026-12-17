@@ -28,7 +28,10 @@ import (
 //go:embed enrollment.html
 var enrollmentHTML string
 
-var enrollmentPage = template.Must(ParseDevicePage(template.New("enrollment").Funcs(template.FuncMap{"memorySize": memorySize}), enrollmentHTML))
+//go:embed worker-resources.html
+var workerResourcesHTML string
+
+var enrollmentPage = template.Must(ParseDevicePage(template.New("enrollment").Funcs(template.FuncMap{"memorySize": memorySize}), enrollmentHTML+workerResourcesHTML))
 
 func memorySize(mib int64) string {
 	if mib < 1024 {
@@ -48,6 +51,10 @@ type resourceView struct {
 	CPU    cpuThreadOptions
 	Memory memoryOptions
 	enrollment.WorkerResources
+	OptionalCompute, Compute bool
+	MemoryPreset, CPUPreset  string
+	DiskInput, WeightsInput  string
+	CPUInput                 string
 }
 
 type cpuThreadOptions struct {
@@ -84,7 +91,7 @@ func (m memoryOptions) weightsMiB(preset, custom string) (int64, error) {
 		}
 		weights, err := strconv.ParseInt(strings.TrimSpace(custom), 10, 64)
 		if err != nil || weights < 1 || weights > m.Max {
-			return 0, fmt.Errorf("Enter a model-weight budget from 1 to %d MiB.", m.Max)
+			return 0, fmt.Errorf("Enter an inference memory budget from 1 to %d MiB.", m.Max)
 		}
 		return weights, nil
 	default:
@@ -433,15 +440,26 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (j *joining) workerResources(form url.Values) (enrollment.WorkerResources, error) {
+	return parseWorkerResources(j.memory, cpuOptions(runtime.NumCPU()), form, true, false)
+}
+
+func parseWorkerResources(memory memoryOptions, cpu cpuThreadOptions, form url.Values, compute, defaultCompute bool) (enrollment.WorkerResources, error) {
 	disk, err := strconv.ParseInt(form.Get("disk"), 10, 64)
 	if err != nil || disk < 1 || disk > 1<<20 {
 		return enrollment.WorkerResources{}, errors.New("Enter a disk budget from 1 to 1048576 MiB.")
 	}
-	weights, err := j.memory.weightsMiB(form.Get("memory_preset"), form.Get("weights"))
+	if !compute {
+		return enrollment.WorkerResources{DiskMiB: disk}, nil
+	}
+	preset := form.Get("memory_preset")
+	if defaultCompute && preset == "" && form.Get("weights") == "" {
+		preset = "light"
+	}
+	weights, err := memory.weightsMiB(preset, form.Get("weights"))
 	if err != nil {
 		return enrollment.WorkerResources{}, err
 	}
-	threads, err := cpuOptions(runtime.NumCPU()).threads(form.Get("cpu_preset"), form.Get("cpu_threads"))
+	threads, err := cpu.threads(form.Get("cpu_preset"), form.Get("cpu_threads"))
 	if err != nil {
 		return enrollment.WorkerResources{}, err
 	}

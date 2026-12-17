@@ -100,6 +100,25 @@
         {{with .Saved}}<details class="details"><summary>Local state</summary><code>{{.State}}</code></details>{{end}}
       </section>
       {{end}}
+      {{with .Serving}}
+      <section aria-labelledby="serving-title">
+        <div class="section-heading">
+          <h2 id="serving-title">Serving on this device</h2>
+          <form class="inline" method="post" action="/worker/serving">
+            <input type="hidden" name="token" value="{{$.Token}}">
+            {{if .Paused}}<button class="secondary" name="serving" value="resume">Resume serving</button>
+            {{else}}<button class="secondary" name="serving" value="pause">Pause serving</button>{{end}}
+          </form>
+        </div>
+        {{if .Paused}}<p role="status">Serving paused. Active requests can finish.</p>{{end}}
+        {{if .Assignments}}
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Model</th><th scope="col">Stage</th><th scope="col">Status</th></tr></thead>
+          <tbody>{{range .Assignments}}<tr><th scope="row">{{.Model}}</th><td>{{.Rank}}</td><td>{{.State}}</td></tr>{{end}}</tbody>
+        </table></div>
+        {{else if not .Paused}}<p class="muted">Waiting for an eligible stage assignment.</p>{{end}}
+      </section>
+      {{end}}
       {{with .Saved}}
         {{with .Workers}}
         <section>
@@ -138,7 +157,7 @@
       {{if or .Join .Network}}
       <div class="actions">
         {{if .Join}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
-        {{if and .Network (not .Transitioning)}}<a href="/create">Cluster network settings</a>{{end}}
+        {{if and .Network (not .Transitioning)}}<a href="/create#resources">Resource sharing</a><a href="/create#network">Cluster network settings</a>{{end}}
       </div>
       {{end}}
       </div>

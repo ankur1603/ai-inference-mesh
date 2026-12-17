@@ -44,6 +44,7 @@ type workerNode struct {
 	creds    peerstage.Credentials
 	identity peerstage.PeerIdentity
 	metrics  string
+	control  *stageControl
 }
 
 type workerCacheStatus struct {
@@ -123,6 +124,14 @@ func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntime
 }
 
 func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, connected workerConnection) error {
+	if c.managedCache && c.weights > 0 && strings.HasPrefix(c.listen, "p2p:") {
+		control, err := openStageControl(filepath.Dir(c.stageCache))
+		if err != nil {
+			return err
+		}
+		w.control = control
+		w.node.ServeWorkerControl(w.store.Descriptor, control.pause)
+	}
 	status := &workerCacheStatus{problems: make(map[string]string)}
 	if connected != nil {
 		disconnect, err := connected(ctx, w, status.get)
@@ -138,8 +147,9 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	if c.weights > 0 && rt.Backend == "llama.cpp" && rt.Library == "" {
 		return fmt.Errorf("llama.cpp stage library unavailable. Run scripts/install.py")
 	}
-	w.node.SetWorkerOffer(placement.WorkerOffer{Runtime: rt.Backend, WeightsMiB: c.weights >> 20,
-		DiskMiB: c.disk >> 20, CPUThreads: c.threads})
+	offer := placement.WorkerOffer{Runtime: rt.Backend, WeightsMiB: c.weights >> 20,
+		DiskMiB: c.disk >> 20, CPUThreads: c.threads, Managed: w.control != nil}
+	w.node.SetWorkerOffer(offer)
 	if c.weights == 0 {
 		<-ctx.Done()
 		return nil
@@ -160,8 +170,14 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 		node: w.node, creds: w.creds, identity: stageIdentity}
 	p := provisioner{store: w.store, node: w.node, rank: -1,
 		cache: c.stageCache, disk: c.disk, weights: c.weights, cacheHealth: func(err error) { status.set(rt.Backend, err) }}
+	limit := c.threads
 	if rt.Backend == "llama.cpp" {
-		stage.options = []string{"--library", rt.Library, "--threads", strconv.Itoa(c.threads)}
+		threads := c.threads
+		if w.control != nil {
+			threads = max(1, c.threads/2)
+			limit = c.threads / threads
+		}
+		stage.options = []string{"--library", rt.Library, "--threads", strconv.Itoa(threads)}
 		p.middleOnly = true
 	}
 	if c.managedCache {
@@ -178,7 +194,12 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 			return true, remove()
 		}
 	}
-	err := stage.run(ctx, p)
+	var err error
+	if w.control != nil && strings.HasPrefix(stage.listen, "stage-p2p:") {
+		err = stage.supervise(ctx, p, w.control, limit, offer)
+	} else {
+		err = stage.run(ctx, p)
+	}
 	if ctx.Err() != nil {
 		return nil
 	}

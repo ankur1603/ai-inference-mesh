@@ -1,0 +1,37 @@
+{{define "worker-resources"}}
+    <div class="budget-group" role="group" aria-labelledby="resource-heading">
+      <h2 id="resource-heading">Share compute and disk</h2>
+      <p class="hint">Choose the resources this device offers to the cluster.</p>
+      <label for="disk">Model cache limit (MiB)</label>
+      <input id="disk" name="disk" type="number" min="1" max="1048576" value="{{if .DiskInput}}{{.DiskInput}}{{else}}{{.DiskMiB}}{{end}}" aria-describedby="disk-hint" required>
+      <p class="hint" id="disk-hint">The default is 32 GiB. Mesh uses this space as it downloads models. Choose a limit that fits the free space on this drive.</p>
+      {{if .OptionalCompute}}
+      <label class="choice"><input type="checkbox" name="compute" value="on"{{if .Compute}} checked{{end}}> Serve inference on this device</label>
+      {{end}}
+      <div class="compute-resources">
+      <fieldset aria-describedby="memory-total memory-hint">
+        <legend>Memory for inference</legend>
+        <p class="hint" id="memory-total">{{if .Memory.Total}}This device has {{memorySize .Memory.Total}} of RAM.{{else}}This device did not report its total RAM.{{end}}</p>
+        {{if .Memory.Light}}<label class="choice"><input type="radio" name="memory_preset" value="light"{{if or (eq .MemoryPreset "light") (and (not .MemoryPreset) (not .WeightsMiB))}} checked{{end}}> Light (~25%) · {{memorySize .Memory.Light}}</label>{{end}}
+        {{if .Memory.More}}<label class="choice"><input type="radio" name="memory_preset" value="more"{{if eq .MemoryPreset "more"}} checked{{end}}> More compute (~50%) · {{memorySize .Memory.More}}</label>{{end}}
+        <label class="choice"><input type="radio" name="memory_preset" value="custom"{{if or (eq .MemoryPreset "custom") (and (not .MemoryPreset) (or .WeightsMiB (not .Memory.Light)))}} checked{{end}}> Custom</label>
+        <div class="custom-budget">
+          <label for="weights">Inference memory (MiB)</label>
+          <input id="weights" name="weights" inputmode="numeric" value="{{if .WeightsInput}}{{.WeightsInput}}{{else if .WeightsMiB}}{{.WeightsMiB}}{{end}}">
+        </div>
+        <p class="hint" id="memory-hint">Loaded stages share this budget for model weights, runtime memory, and KV cache. Downloaded files use the separate disk budget.</p>
+      </fieldset>
+      <fieldset aria-describedby="cpu-available">
+        <legend>CPU threads to offer for inference</legend>
+        <p class="hint" id="cpu-available">This device has {{.CPU.Available}} logical CPU{{if ne .CPU.Available 1}}s{{end}} available.</p>
+        <label class="choice"><input type="radio" name="cpu_preset" value="light"{{if or (eq .CPUPreset "light") (and (not .CPUPreset) (not .CPUThreads))}} checked{{end}}> Light (~25%) · {{.CPU.Light}} thread{{if ne .CPU.Light 1}}s{{end}}</label>
+        <label class="choice"><input type="radio" name="cpu_preset" value="more"{{if eq .CPUPreset "more"}} checked{{end}}> More compute (~50%) · {{.CPU.More}} thread{{if ne .CPU.More 1}}s{{end}}</label>
+        <label class="choice"><input type="radio" name="cpu_preset" value="custom"{{if or (eq .CPUPreset "custom") (and (not .CPUPreset) .CPUThreads)}} checked{{end}}> Custom</label>
+        <div class="custom-budget">
+          <label for="cpu-threads">Threads (1–{{.CPU.Available}})</label>
+          <input id="cpu-threads" name="cpu_threads" inputmode="numeric" value="{{if .CPUInput}}{{.CPUInput}}{{else if .CPUThreads}}{{.CPUThreads}}{{end}}">
+        </div>
+      </fieldset>
+      </div>
+    </div>
+{{end}}

@@ -133,6 +133,8 @@
   .budget-group fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 9px; padding: .75rem; }
   .budget-group legend { font-weight: 650; }
   .budget-group .choice { font-weight: 500; margin-block-start: .4rem; }
+  .budget-group .compute-resources { display: grid; gap: .75rem; }
+  .budget-group:has(input[name="compute"]:not(:checked)) > .compute-resources { display: none; }
   .budget-group .custom-budget { margin-block: .5rem; }
   .budget-group fieldset:has(.choice input[value="custom"]):not(:has(.choice input[value="custom"]:checked)) .custom-budget { display: none; }
   .members-page { max-inline-size: 62rem; }

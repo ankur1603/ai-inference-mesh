@@ -202,6 +202,34 @@ type catalogAPI struct {
 	checkpointTTL  time.Duration
 }
 
+func wakeStageLookup(node *discovery.Node, ready peerstage.StageLookup) peerstage.StageLookup {
+	return func(ctx context.Context, model, bundle string, rank int) ([]string, error) {
+		addresses, err := ready(ctx, model, bundle, rank)
+		if err != nil || len(addresses) > 0 || node == nil {
+			return addresses, err
+		}
+		wait, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		stage := discovery.Stage{Model: model, Bundle: bundle, Rank: rank}
+		if !node.WakeStage(wait, stage) {
+			return nil, nil
+		}
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for wait.Err() == nil {
+			addresses, err = node.Find(wait, stage)
+			if err != nil || len(addresses) > 0 {
+				return addresses, err
+			}
+			select {
+			case <-wait.Done():
+			case <-tick.C:
+			}
+		}
+		return nil, inference.ErrUnavailable
+	}
+}
+
 func (api catalogAPI) Models() []string {
 	cat, _ := api.store.Current()
 	aliases := make([]string, 0, len(cat.Body.Models))

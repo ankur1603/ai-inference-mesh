@@ -37,6 +37,17 @@
                 <td>{{.Alias}}</td><td>{{if eq .Capability "whole_text"}}Whole text model{{else if .Capability}}{{.Capability}}{{else}}{{.Stages}} stages{{end}}{{if .HubRepo}}<br><span class="hint">{{.HubRepo}} @ {{.HubRevision}}</span>{{else if .ArtifactURL}}<br><span class="hint">Downloadable</span>{{end}}</td><td><code>{{.Bundle}}</code></td>
                 <td>
                   <details>
+                    <summary aria-label="Idle behavior for {{.Alias}}">Idle behavior</summary>
+                    <form method="post" action="/catalog">
+                      <input type="hidden" name="token" value="{{$.Token}}">
+                      <input type="hidden" name="action" value="residency">
+                      <input type="hidden" name="alias" value="{{.Alias}}">
+                      <label class="choice"><input type="checkbox" name="scale_to_zero"{{if .ScaleToZero}} checked{{end}}> Allow all stages to unload when idle</label>
+                      <p class="hint">The next request may wait for stages to reload. Enable this after updating all cluster peers.</p>
+                      <button type="submit">Save idle behavior</button>
+                    </form>
+                  </details>
+                  <details>
                     <summary aria-label="Remove {{.Alias}}">Remove</summary>
                     <p>Stop serving {{.Alias}} on this cluster?</p>
                     <form method="post" action="/catalog">

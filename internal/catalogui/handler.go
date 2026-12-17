@@ -79,6 +79,15 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/catalog?removed=1", http.StatusSeeOther)
 		return
 	}
+	if r.PostForm.Get("action") == "residency" {
+		if _, err := cluster.SetScaleToZero(e.dir, r.PostForm.Get("alias"), r.PostForm.Get("scale_to_zero") == "on"); err != nil {
+			e.render(w, r, http.StatusUnprocessableEntity, catalogView{Error: err.Error(), RevisionName: "main"})
+			return
+		}
+		e.store.Refresh()
+		http.Redirect(w, r, "/catalog", http.StatusSeeOther)
+		return
+	}
 	view := catalogView{
 		Alias:  strings.TrimSpace(r.PostForm.Get("alias")),
 		Path:   strings.TrimSpace(r.PostForm.Get("manifest")),

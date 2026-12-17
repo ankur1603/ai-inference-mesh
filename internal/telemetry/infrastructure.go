@@ -28,7 +28,7 @@ func newInfrastructure(registry *prometheus.Registry) infrastructure {
 			Name: "mesh_host_sample_available", Help: "Whether the daemon has a valid utilization sample for this resource.",
 		}, []string{"resource"}),
 		kvLive: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "mesh_worker_kv_allocated_bytes", Help: "Allocated K/V array bytes for the active staged session.",
+			Name: "mesh_worker_kv_allocated_bytes", Help: "Allocated K/V array bytes across active staged sessions on this worker.",
 		}),
 		kvPeak: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "mesh_worker_kv_peak_allocated_bytes", Help: "Peak observed allocated K/V array bytes since the daemon started.",

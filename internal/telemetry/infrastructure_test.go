@@ -42,3 +42,17 @@ func TestWorkerKVAllocationClearsAtRelease(t *testing.T) {
 		t.Fatalf("after release, active = %v, peak = %v", active, peak)
 	}
 }
+
+func TestWorkerKVAllocationSumsConcurrentSessions(t *testing.T) {
+	rt := newRuntime(io.Discard)
+	defer rt.Close()
+	ctx := rt.Context(context.Background())
+	first, second := StageStats(ctx), StageStats(ctx)
+	first.Sample("prefill", &WorkerSample{KVBytes: 128})
+	second.Sample("prefill", &WorkerSample{KVBytes: 512})
+	first.Report(nil)
+	first.Report(nil)
+	if active, peak := testutil.ToFloat64(rt.infra.kvLive), testutil.ToFloat64(rt.infra.kvPeak); active != 512 || peak != 640 {
+		t.Fatalf("one active session: active = %v, peak = %v", active, peak)
+	}
+}

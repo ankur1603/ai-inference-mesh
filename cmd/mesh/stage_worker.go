@@ -69,12 +69,16 @@ type stagePublication struct {
 }
 
 func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retire <-chan struct{}) error {
-	root, model, rank := prepared.root, prepared.stage.Model, prepared.stage.Rank
 	lease, slots, err := stageAdmission(ctx, prepared, w.backend)
 	if err != nil {
 		return err
 	}
 	defer lease.Close()
+	return w.serveAdmitted(ctx, prepared, slots, retire, nil)
+}
+
+func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStage, slots int, retire <-chan struct{}, ready func(peerstage.Registration)) error {
+	root, model, rank := prepared.root, prepared.stage.Model, prepared.stage.Rank
 	args := []string{w.script, "--stage-root", root, "--stage-index", strconv.Itoa(rank),
 		"--context-limit", strconv.Itoa(placement.ContextTokens)}
 	args = append(args, w.options...)
@@ -102,6 +106,9 @@ func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retir
 					return err
 				}
 				published <- stagePublication{stage, reg.Drain}
+				if ready != nil {
+					ready(reg)
+				}
 				telemetry.Placement(ctx, telemetry.PlacementReady)
 				return nil
 			})
@@ -175,7 +182,7 @@ func (w stageWorker) serveAssignment(ctx context.Context, p provisioner, prepare
 	for {
 		changed := p.store.Changed()
 		catalog, _ := p.store.Current()
-		if !slices.Contains(catalog.Body.Models, prepared.model) {
+		if !slices.ContainsFunc(catalog.Body.Models, prepared.model.SameAssignment) {
 			close(retire)
 			<-result
 			return nil

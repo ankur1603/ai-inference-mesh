@@ -58,13 +58,13 @@ type devicePortal struct {
 	members                             http.Handler
 	done                                chan struct{}
 	stopOwner                           context.CancelFunc
-	activeIP                            string
 	managed                             *managedClusters
 	managedUnavailable                  bool
 	joinOnly                            bool
 	serveRelay                          bool
 	nodeLogs                            *telemetry.NodeLogs
 	readPeerLogs                        func(context.Context, string) ([]telemetry.NodeLogEntry, error)
+	controlPeerServing                  func(context.Context, string, bool) error
 }
 
 func runDevicePortal(args []string) error {
@@ -223,12 +223,11 @@ func (d *devicePortal) hasJoin() (bool, error) {
 func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP(), Disk: "32768"}
+	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP()}
+	view.SetResources(enrollment.WorkerResources{DiskMiB: 32768})
 	if d.owner != nil {
-		view.Saved, view.Starting, view.Name, view.Error = true, d.starting || d.stopping, d.owner.Name, d.startError
-		if d.owner.IP != view.DetectedIP && ipCanBind(net.ParseIP(d.owner.IP)) {
-			view.IP = d.owner.IP
-		}
+		view = d.ownerSettingsView(*d.owner)
+		view.ResourceSaved = r.URL.Query().Get("resources") == "saved"
 	} else {
 		view.Managed = d.managed != nil
 		joined, err := d.hasJoin()
@@ -241,6 +240,16 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	catalogui.RenderCreate(w, http.StatusOK, view)
 }
 
+func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.CreateView {
+	view := catalogui.CreateView{Saved: true, Token: d.token, Starting: d.starting || d.stopping,
+		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError}
+	if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
+		view.IP = settings.IP
+	}
+	view.SetResources(enrollment.WorkerResources{DiskMiB: settings.DiskMiB, WeightsMiB: settings.WeightsMiB, CPUThreads: settings.CPUThreads})
+	return view
+}
+
 func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
@@ -251,11 +260,16 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.owner != nil {
+		if r.PostForm.Get("action") == "resources" {
+			d.updateOwnerResources(w, r)
+			return
+		}
 		if !d.starting && !d.stopping {
+			previous := *d.owner
 			settings := *d.owner
 			if r.PostForm.Has("ip") {
-				view := catalogui.CreateView{Saved: true, Token: d.token, Name: settings.Name,
-					IP: strings.TrimSpace(r.PostForm.Get("ip")), DetectedIP: defaultPeerIP()}
+				view := d.ownerSettingsView(settings)
+				view.IP = strings.TrimSpace(r.PostForm.Get("ip"))
 				ip, err := selectedPeerIP(view.IP, view.DetectedIP)
 				if err != nil {
 					view.Error, view.PeerIPError = err.Error(), true
@@ -274,7 +288,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			}
 			if d.members == nil {
 				d.startOwner()
-			} else if d.activeIP != settings.IP {
+			} else if previous.IP != settings.IP {
 				d.starting = true
 				d.stopOwner()
 			}
@@ -287,9 +301,12 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),
-		IP: strings.TrimSpace(r.PostForm.Get("ip")), DetectedIP: defaultPeerIP(),
-		Disk: r.PostForm.Get("disk"), Compute: r.PostForm.Get("compute") == "on"}
-	settings, err := parseOwnerSettings(view)
+		IP: strings.TrimSpace(r.PostForm.Get("ip")), DetectedIP: defaultPeerIP()}
+	resources, err := view.ReadResources(r.PostForm)
+	var settings ownerSettings
+	if err == nil {
+		settings, err = parseOwnerSettings(view, resources)
+	}
 	if err == nil {
 		settings.DiscoveryPort, settings.EnrollmentPort, settings.QUICPort = d.discoveryPort, d.enrollPort, d.peerPort
 		err = d.saveOwner(settings)
@@ -305,7 +322,35 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/create", http.StatusSeeOther)
 }
 
-func parseOwnerSettings(view catalogui.CreateView) (ownerSettings, error) {
+func (d *devicePortal) updateOwnerResources(w http.ResponseWriter, r *http.Request) {
+	if d.starting || d.stopping {
+		http.Error(w, "Wait for the cluster to finish its current operation", http.StatusConflict)
+		return
+	}
+	settings := *d.owner
+	view := d.ownerSettingsView(settings)
+	resources, err := view.ReadResources(r.PostForm)
+	if err != nil {
+		view.Error = err.Error()
+		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		return
+	}
+	settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads = resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads
+	if settings != *d.owner {
+		if err := writeOwnerSettings(d.author(), settings); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		d.owner = &settings
+		if d.members != nil {
+			d.starting = true
+			d.stopOwner()
+		}
+	}
+	http.Redirect(w, r, "/create?resources=saved#resources", http.StatusSeeOther)
+}
+
+func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerResources) (ownerSettings, error) {
 	if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
 		return ownerSettings{}, errors.New("Enter a cluster name and choose who can join.")
 	}
@@ -313,18 +358,8 @@ func parseOwnerSettings(view catalogui.CreateView) (ownerSettings, error) {
 	if err != nil {
 		return ownerSettings{}, err
 	}
-	disk, err := strconv.ParseInt(view.Disk, 10, 64)
-	if err != nil || disk < 1 || disk > 1<<20 {
-		return ownerSettings{}, errors.New("Enter a model cache limit from 1 to 1048576 MiB.")
-	}
-	s := ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: disk}
-	if view.Compute {
-		s.WeightsMiB, s.CPUThreads = catalogui.OwnerComputeBudgets()
-		if s.WeightsMiB == 0 {
-			return ownerSettings{}, errors.New("RAM detection is unavailable. Create a storage-only owner and enroll a compute worker.")
-		}
-	}
-	return s, nil
+	return ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB,
+		WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}, nil
 }
 
 func selectedPeerIP(override, detected string) (string, error) {
@@ -381,7 +416,7 @@ func (d *devicePortal) startOwner() {
 	d.done = done
 	settings := *d.owner
 	ownerCtx, stop := context.WithCancel(d.ctx)
-	d.stopOwner, d.activeIP = stop, settings.IP
+	d.stopOwner = stop
 	go func() {
 		defer close(done)
 		err := d.serveOwner(ownerCtx, settings)
@@ -390,7 +425,7 @@ func (d *devicePortal) startOwner() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.starting, d.stopping, d.members = false, false, nil
-		if d.ctx.Err() == nil && !d.owner.Stopped && d.owner.IP != settings.IP {
+		if d.ctx.Err() == nil && !d.owner.Stopped && *d.owner != settings {
 			d.startOwner()
 			return
 		}
@@ -468,6 +503,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	config.source = filepath.Join(author, cluster.CatalogFile)
 	return config.runAutomatic(ctx, execution, func(service context.Context, worker workerNode, workerCache func() map[string]string) (func(), error) {
 		store, node := worker.store, worker.node
+		var enrolled func() []enrollment.Entry
 		editor, err := catalogui.New(author, store, node.CapacityOffers)
 		if err != nil {
 			return nil, err
@@ -480,10 +516,11 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode, seeds: []string{seed},
-			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, Owner: catalogui.MemberOwner{
+			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},
 			onIssuer: func(issuer *enrollment.Issuer) {
+				enrolled = issuer.Entries
 				if config.metricsRoutes != nil {
 					mountPeerMetrics(config.metricsRoutes, node.ID(), issuer.Entries, func(ctx context.Context, peerID string) ([]byte, error) {
 						return node.ReadNodeMetrics(ctx, author, store.Descriptor, peerID)
@@ -504,10 +541,22 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		d.readPeerLogs = func(ctx context.Context, peerID string) ([]telemetry.NodeLogEntry, error) {
 			return node.ReadNodeLogs(ctx, author, store.Descriptor, peerID)
 		}
+		d.controlPeerServing = func(ctx context.Context, id string, paused bool) error {
+			if id == node.ID() && worker.control != nil {
+				return worker.control.pause(paused)
+			}
+			for _, entry := range enrolled() {
+				if entry.Status.State == enrollment.Approved && entry.PeerID() == id {
+					return node.SetWorkerPaused(ctx, author, store.Descriptor, id, paused)
+				}
+			}
+			return errors.New("worker is not enrolled in this cluster")
+		}
 		d.mu.Unlock()
 		return func() {
 			d.mu.Lock()
 			d.readPeerLogs = nil
+			d.controlPeerServing = nil
 			d.mu.Unlock()
 			closeIssuer()
 			detach()

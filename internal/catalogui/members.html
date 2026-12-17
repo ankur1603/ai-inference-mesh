@@ -73,7 +73,7 @@
       <table class="member-device-table">
         <thead>
           <tr><th scope="col">Device</th><th scope="col">Enrollment IP</th><th scope="col">Reachability</th>
-            <th scope="col">Model weights</th><th scope="col">Model cache</th><th scope="col">CPU threads</th><th scope="col">Resource source</th></tr>
+            <th scope="col">Inference memory</th><th scope="col">Model cache</th><th scope="col">CPU threads</th><th scope="col">Resource source</th></tr>
         </thead>
         <tbody id="member-device-rows">{{template "member-device-rows" .}}</tbody>
       </table>
@@ -100,7 +100,7 @@
   <p class="muted">{{if .Request.Platform}}{{.Request.Platform}} · {{end}}<code>{{.Status.IP}}</code>
     {{if not .Created.IsZero}} · Requested <time datetime="{{.Created.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Created.UTC.Format "02 Jan 2006, 15:04 UTC"}}</time>{{end}}</p>
   {{if .Request.WeightsMiB}}
-    <p class="hint">Requested at enrollment · {{memorySize .Request.WeightsMiB}} for model weights · {{memorySize .Request.DiskMiB}} for model cache{{if .Request.CPUThreads}} · {{.Request.CPUThreads}} CPU threads{{end}}</p>
+    <p class="hint">Requested at enrollment · {{memorySize .Request.WeightsMiB}} for inference · {{memorySize .Request.DiskMiB}} for model cache{{if .Request.CPUThreads}} · {{.Request.CPUThreads}} CPU threads{{end}}</p>
   {{else}}<p class="hint">No compute requested at enrollment.</p>{{end}}
 </div>
 {{end}}
@@ -117,9 +117,18 @@
     {{end}}
     {{if and .Offer .Offer.Runtime}}<div class="muted">{{.Offer.Runtime}}</div>{{end}}
     {{if $.Logs}}{{if .Owner}}<a href="/debug/logs">Logs</a>{{else if .PeerID}}<a href="/debug/nodes/{{.PeerID}}/logs">Logs</a>{{end}}{{end}}
+    {{if and $.ServingToken .Reachable .Offer .Offer.Managed}}
+    <form class="inline" method="post" action="/worker/serving">
+      <input type="hidden" name="token" value="{{$.ServingToken}}">
+      <input type="hidden" name="peer" value="{{.PeerID}}">
+      {{if .Offer.Paused}}<button class="secondary" name="serving" value="resume">Resume serving</button>
+      {{else}}<button class="secondary" name="serving" value="pause">Pause serving</button>{{end}}
+    </form>
+    {{end}}
   </th>
   <td>{{if .Status.IP}}<code>{{.Status.IP}}</code>{{else}}—{{end}}</td>
-  <td><span class="pill{{if .Reachable}} online{{end}}">{{if .Reachable}}Reachable{{else if .Checked}}Unreachable{{else}}Not checked{{end}}</span></td>
+  <td><span class="pill{{if .Reachable}} online{{end}}">{{if .Reachable}}Reachable{{else if .Checked}}Unreachable{{else}}Not checked{{end}}</span>
+    {{if and .Offer .Offer.Paused}}<div class="muted">{{if .Offer.Draining}}Draining{{else}}Serving paused{{end}}</div>{{end}}</td>
   <td>{{if $budget}}{{if $budget.WeightsMiB}}{{memorySize $budget.WeightsMiB}}{{else}}0 MiB{{end}}{{else}}—{{end}}</td>
   <td>{{if and $budget $budget.DiskMiB}}{{memorySize $budget.DiskMiB}}{{else}}—{{end}}</td>
   <td>{{if and $budget $budget.CPUThreads}}{{$budget.CPUThreads}}{{else}}—{{end}}</td>

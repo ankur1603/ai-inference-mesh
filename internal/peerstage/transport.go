@@ -28,6 +28,7 @@ type Credentials struct {
 	pool         *connectionPool
 	wholeStreams PeerStreams
 	stageStreams PeerStreams
+	stageService func(string) PeerStreams
 	localStreams *sync.Map
 	clusterID    string
 	memberLeaf   func() ([]byte, error)
@@ -162,17 +163,34 @@ type stageStream interface {
 }
 
 func (c Credentials) serveStageStreams(ctx context.Context, address string, ready func(string) error, handle func(context.Context, stageStream)) error {
-	if strings.HasPrefix(address, "stage-p2p:") {
-		if c.stageStreams == nil {
+	if target, ok := strings.CutPrefix(address, "stage-p2p:"); ok {
+		_, streams := c.stageTransport(target)
+		if streams == nil {
 			return errors.New("stage membership transport is unavailable")
 		}
-		return c.servePeerStreams(ctx, c.stageStreams, ready, address, func(ctx context.Context, stream peerStream) {
+		return c.servePeerStreams(ctx, streams, ready, address, func(ctx context.Context, stream peerStream) {
 			handle(ctx, stream.(stageStream))
 		})
 	}
 	return serveQUIC(ctx, address, c, ready, func(ctx context.Context, stream *quic.Stream) {
 		handle(ctx, stream)
 	})
+}
+
+func (c Credentials) WithStageServices(resolve func(string) PeerStreams) Credentials {
+	c.stageService = resolve
+	return c
+}
+
+func (c Credentials) stageTransport(target string) (string, PeerStreams) {
+	id, service, scoped := strings.Cut(target, "/")
+	if !scoped {
+		return id, c.stageStreams
+	}
+	if c.stageService == nil || service == "" || strings.Contains(service, "/") {
+		return id, nil
+	}
+	return id, c.stageService(service)
 }
 
 type link struct {
@@ -203,8 +221,9 @@ func (c Credentials) connect(ctx context.Context, address, purpose string) (*lin
 			return value.(*localPeerListener).open(ctx)
 		}
 	}
-	if id, ok := strings.CutPrefix(address, "stage-p2p:"); ok {
-		return c.connectPeerStream(ctx, c.stageStreams, id, purpose)
+	if target, ok := strings.CutPrefix(address, "stage-p2p:"); ok {
+		id, streams := c.stageTransport(target)
+		return c.connectPeerStream(ctx, streams, id, purpose)
 	}
 	if id, ok := strings.CutPrefix(address, "p2p:"); ok {
 		return c.connectPeerStream(ctx, c.wholeStreams, id, purpose)

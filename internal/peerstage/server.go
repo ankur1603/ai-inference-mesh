@@ -30,6 +30,7 @@ type stageServer struct {
 	active      map[string]*stageSession
 	limit       int
 	drained     chan struct{}
+	lastActive  time.Time
 	workerEnd   bool
 	lookup      StageLookup
 	lifetime    context.Context
@@ -56,11 +57,13 @@ type stageSession struct {
 
 // Registration describes a stage only after its worker and listener are ready.
 type Registration struct {
-	Model   string
-	Bundle  string
-	Rank    int
-	Address string
-	Drain   func() <-chan struct{}
+	Model     string
+	Bundle    string
+	Rank      int
+	Address   string
+	Drain     func() <-chan struct{}
+	IdleFor   func() time.Duration
+	DrainIdle func(time.Duration) bool
 }
 
 // Serve exposes the verified local stage to authenticated peers.
@@ -73,10 +76,11 @@ func Serve(ctx context.Context, address, socket, model string, slots int, creden
 	info.Model = model
 	server := &stageServer{info: info, socket: socket, credentials: credentials, identity: identity,
 		lookup: lookup, lifetime: ctx,
-		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0}
+		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0, lastActive: time.Now()}
 	publish := func(address string) error {
 		if ready != nil {
-			if err := ready(Registration{Model: model, Bundle: info.Bundle, Rank: info.Rank, Address: address, Drain: server.drain}); err != nil {
+			if err := ready(Registration{Model: model, Bundle: info.Bundle, Rank: info.Rank, Address: address, Drain: server.drain,
+				IdleFor: server.idleFor, DrainIdle: server.drainIdle}); err != nil {
 				return err
 			}
 		}
@@ -86,6 +90,26 @@ func Serve(ctx context.Context, address, socket, model string, slots int, creden
 		return nil
 	}
 	return credentials.serveStageStreams(ctx, address, publish, server.handle)
+}
+
+func (s *stageServer) idleFor() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained != nil || len(s.active) != 0 {
+		return 0
+	}
+	return time.Since(s.lastActive)
+}
+
+func (s *stageServer) drainIdle(minimum time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.drained != nil || len(s.active) != 0 || time.Since(s.lastActive) < minimum {
+		return false
+	}
+	s.drained = make(chan struct{})
+	close(s.drained)
+	return true
 }
 
 func (s *stageServer) drain() <-chan struct{} {
@@ -120,6 +144,7 @@ func (s *stageServer) release(id string) {
 		return
 	}
 	delete(s.active, id)
+	s.lastActive = time.Now()
 	if len(s.active) == 0 && s.drained != nil {
 		close(s.drained)
 	}

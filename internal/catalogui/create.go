@@ -4,35 +4,42 @@ import (
 	_ "embed"
 	"html/template"
 	"net/http"
+	"net/url"
 	"runtime"
 
+	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/hostinfo"
 )
 
 //go:embed create.html
 var createHTML string
 
-var createPage = template.Must(ParseDevicePage(template.New("create"), createHTML))
+var createPage = template.Must(ParseDevicePage(template.New("create").Funcs(template.FuncMap{"memorySize": memorySize}), createHTML+workerResourcesHTML))
 
 type CreateView struct {
-	Token, Error, Name, Mode, IP, Disk        string
-	Saved, Starting, Joined, Compute, Managed bool
-	DetectedIP                                string
-	PeerIPError                               bool
-	LightMemory                               string
-	LightThreads                              int
+	Token, Error, Name, Mode, IP                    string
+	Saved, Starting, Joined, Managed, ResourceSaved bool
+	DetectedIP                                      string
+	PeerIPError                                     bool
+	Resources                                       resourceView
 }
 
-func OwnerComputeBudgets() (memoryMiB int64, threads int) {
-	return modelMemoryOptions(hostinfo.PhysicalMemory()).Light, cpuOptions(runtime.NumCPU()).Light
+func (v *CreateView) SetResources(resources enrollment.WorkerResources) {
+	v.Resources = resourceView{WorkerResources: resources, OptionalCompute: true, Compute: resources.WeightsMiB > 0}
+}
+
+func (v *CreateView) ReadResources(form url.Values) (enrollment.WorkerResources, error) {
+	v.Resources = resourceView{OptionalCompute: true, Compute: form.Get("compute") == "on",
+		MemoryPreset: form.Get("memory_preset"), CPUPreset: form.Get("cpu_preset"), DiskInput: form.Get("disk"),
+		WeightsInput: form.Get("weights"), CPUInput: form.Get("cpu_threads")}
+	resources, err := parseWorkerResources(modelMemoryOptions(hostinfo.PhysicalMemory()), cpuOptions(runtime.NumCPU()), form, v.Resources.Compute, true)
+	v.Resources.WorkerResources = resources
+	return resources, err
 }
 
 func RenderCreate(w http.ResponseWriter, status int, view CreateView) {
-	weights, threads := OwnerComputeBudgets()
-	if weights > 0 {
-		view.LightMemory = memorySize(weights)
-	}
-	view.LightThreads = threads
+	view.Resources.Memory = modelMemoryOptions(hostinfo.PhysicalMemory())
+	view.Resources.CPU = cpuOptions(runtime.NumCPU())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")

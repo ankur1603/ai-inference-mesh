@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multihash"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 type Stage struct {
@@ -66,6 +68,8 @@ type Node struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	providers   sync.Map
+	coldStages  sync.Map
+	coldWake    singleflight.Group
 	claims      sync.Map
 	capacity    sync.Map
 	workerOffer atomic.Pointer[placement.WorkerOffer]
@@ -242,6 +246,19 @@ type Streams struct {
 func (n *Node) WholeStreams() Streams { return Streams{n, n.whole} }
 func (n *Node) StageStreams() Streams { return Streams{n, n.stageData} }
 
+// StageServiceAddress identifies a particular stage on a shared membership connection.
+func StageServiceAddress(id string, stage Stage) (string, error) {
+	key, err := stageKey(stage)
+	if err != nil {
+		return "", err
+	}
+	return "stage-p2p:" + id + "/" + key.String(), nil
+}
+
+func (n *Node) StageServiceStreams(service string) Streams {
+	return Streams{n, n.stageData + "/" + protocol.ID(service)}
+}
+
 func (s Streams) OpenStream(ctx context.Context, id peer.ID) (network.Stream, error) {
 	stream, err := s.node.host.NewStream(network.WithAllowLimitedConn(ctx, "mesh inference"), id, s.protocol)
 	if err == nil && stream.Conn().Stat().Limited {
@@ -381,6 +398,16 @@ func (n *Node) resolveEndpoint(stream network.Stream) {
 	if err := json.NewDecoder(io.LimitReader(stream, 512)).Decode(&queried); err != nil {
 		return
 	}
+	if key, ok := strings.CutPrefix(queried, "warm:"); ok {
+		if value, exists := n.coldStages.Load(key); exists && value.(*coldStage).wake() {
+			_ = json.NewEncoder(stream).Encode("warming")
+		}
+		return
+	}
+	if value, exists := n.coldStages.Load(queried); exists && value.(*coldStage).ctx.Err() == nil {
+		_ = json.NewEncoder(stream).Encode("cached")
+		return
+	}
 	if queried == workerOfferQuery {
 		if offer := n.workerOffer.Load(); offer != nil {
 			raw, _ := json.Marshal(offer)
@@ -418,13 +445,15 @@ func (n *Node) publishLoop(ctx context.Context, key cid.Cid, rank int, claim *St
 				claim.Release()
 				claim = nil
 			}
-			if !published {
+			if !published && rank >= 0 {
 				log.Printf("discovery published stage %d", rank)
 			}
 			published = true
 			delay = time.Minute + time.Duration(rand.IntN(15))*time.Second
 		} else if published {
-			log.Printf("refresh stage %d discovery: %v", rank, err)
+			if rank >= 0 {
+				log.Printf("refresh stage %d discovery: %v", rank, err)
+			}
 			published = false
 		}
 		timer := time.NewTimer(delay)
@@ -494,6 +523,10 @@ func (n *Node) providerResponses(ctx context.Context, key cid.Cid, limit int) []
 }
 
 func validProviderAddress(address string, id peer.ID) bool {
+	if service, ok := strings.CutPrefix(address, "stage-p2p:"+id.String()+"/"); ok {
+		key, err := cid.Decode(service)
+		return err == nil && key.Version() == 1 && key.Type() == cid.Raw && key.String() == service
+	}
 	return validEndpoint(address) || address == "p2p:"+id.String() || address == "stage-p2p:"+id.String()
 }
 

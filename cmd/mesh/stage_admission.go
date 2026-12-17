@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,7 +14,17 @@ import (
 )
 
 // stageAdmission sizes the installed artifact and any host-side weight expansion.
-func stageAdmission(ctx context.Context, prepared provisionedStage, backend string) (*os.File, int, error) {
+func stageAdmission(ctx context.Context, prepared provisionedStage, backend string) (io.Closer, int, error) {
+	host, err := placement.OpenHost()
+	if err != nil {
+		return nil, 0, err
+	}
+	return reserveStage(ctx, prepared, backend, func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
+		return host.ReserveInstall(ctx, bytes, disk, os.TempDir())
+	})
+}
+
+func reserveStage(ctx context.Context, prepared provisionedStage, backend string, reserve func(context.Context, int64, int64) (io.Closer, error)) (io.Closer, int, error) {
 	maximum := 2
 	if raw := os.Getenv("MESH_MAX_STAGE_SESSIONS"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -58,20 +69,17 @@ func stageAdmission(ctx context.Context, prepared provisionedStage, backend stri
 		// those matrices eightfold. Conversion also materializes FP32 buffers.
 		runtimeWeights, conversion = weights*8, weights*16
 	}
-	host, err := placement.OpenHost()
-	if err != nil {
-		return nil, 0, err
-	}
 	sessionKV := (partition.End - partition.Start) * kv
+	// KVPerLayer already sizes the full context at four bytes per K and V
+	// element. Each request occupies one of the pre-reserved slots.
 	memory := placement.Memory(runtimeWeights, sessionKV, conversion)
-	// Additional contexts each need independently owned KV and room for cache growth.
 	extra := placement.Memory(0, sessionKV*2, 0)
 	var disk int64
 	if backend == "llama.cpp" {
 		disk = runtimeWeights * 2
 	}
 	for slots := maximum; ; slots-- {
-		lease, err := host.ReserveInstall(ctx, memory+int64(slots-1)*extra, disk, os.TempDir())
+		lease, err := reserve(ctx, memory+int64(slots-1)*extra, disk)
 		if err == nil || slots == 1 || !errors.Is(err, placement.ErrCapacity) {
 			return lease, slots, err
 		}

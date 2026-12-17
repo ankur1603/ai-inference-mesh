@@ -48,6 +48,14 @@ type Model struct {
 	HubCuts       string               `json:"hub_cuts,omitempty"`
 	HubVersion    int                  `json:"hub_version,omitempty"`
 	ArtifactBytes int64                `json:"artifact_bytes,omitempty"`
+	ScaleToZero   bool                 `json:"scale_to_zero,omitempty"`
+}
+
+// SameAssignment compares the serving inputs. A residency policy update does
+// not require restarting an already loaded worker.
+func (m Model) SameAssignment(other Model) bool {
+	m.ScaleToZero, other.ScaleToZero = false, false
+	return m == other
 }
 
 type Catalog struct {

@@ -12,7 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -51,7 +51,9 @@ type Runtime struct {
 	instance    string
 	nodeInfo    *prometheus.GaugeVec
 	infra       infrastructure
-	kvPeakBytes atomic.Uint64
+	kvMu        sync.Mutex
+	kvLiveBytes int64
+	kvPeakBytes int64
 }
 
 func newRuntime(out io.Writer) *Runtime {

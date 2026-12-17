@@ -97,7 +97,7 @@ func NewStatus(store *cluster.Store, inspect InspectModel, canEdit bool, request
 		}
 		view.Chat = chatView{Grafana: accessConfig(r.Context()).Grafana, Empty: "Refresh when a text model on this page has a ready route."}
 		for _, model := range view.Models {
-			if model.Ready() {
+			if model.CanStart() {
 				view.Chat.Models = append(view.Chat.Models, model.Model)
 			}
 		}
