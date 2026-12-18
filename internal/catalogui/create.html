@@ -20,14 +20,15 @@
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="resources">
     {{template "worker-resources" .Resources}}
-    <p class="hint">Changing these limits restarts the local cluster service if it is running.</p>
+    <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the local worker.</p>
     <button type="submit">Save resource limits</button>
   </form>
   <form class="wide section-gap" id="network" action="/create" method="post">
     <h2>Network address</h2>
     <input type="hidden" name="token" value="{{.Token}}">
     {{template "peer-address" .}}
-    <button type="submit">Apply address and start cluster</button>
+    <p class="hint">If you change the peer network, share a fresh invite with members so they can reconnect.</p>
+    <button type="submit">Apply network settings</button>
   </form>
 {{else if not .Joined}}
   <form class="wide" action="/create" method="post">
@@ -46,12 +47,19 @@
 {{end}}
 </main></body></html>
 {{define "peer-address"}}
-  <p>Detected peer IP <code>{{.DetectedIP}}</code></p>
-  {{if eq .DetectedIP "127.0.0.1"}}<p class="hint">The detected address is reachable from this laptop only.</p>{{end}}
-  <details class="details"{{if or .IP .PeerIPError}} open{{end}}>
-    <summary>Advanced</summary>
-    <label for="ip">Override peer IP</label>
-    <input id="ip" name="ip" value="{{.IP}}" placeholder="{{.DetectedIP}}" aria-describedby="peer-ip-hint"{{if .PeerIPError}} aria-invalid="true"{{end}}>
-    <p class="hint" id="peer-ip-hint">Leave blank to use the detected address. Choose another address if peers connect through a different network.</p>
+  <label for="network">Peer network</label>
+  <select id="network" name="network">
+    <option value="lan" {{if not .WireGuard}}selected{{end}}>Automatic or manual IP</option>
+    <option value="wireguard" {{if .WireGuard}}selected{{end}}>WireGuard</option>
+  </select>
+  <label for="wireguard-ip">WireGuard IPv4 address</label>
+  <input id="wireguard-ip" name="wireguard_ip" value="{{.WireGuardIP}}" placeholder="10.77.0.10" aria-describedby="wireguard-ip-hint"{{if and .PeerIPError .WireGuard}} aria-invalid="true"{{end}}>
+  <p class="hint" id="wireguard-ip-hint">For WireGuard, start the tunnel and enter the IPv4 address it assigns to this device.</p>
+  <details class="details"{{if or .IP (and .PeerIPError (not .WireGuard))}} open{{end}}>
+    <summary>Manual IP override</summary>
+    <label for="ip">Peer IP</label>
+    <input id="ip" name="ip" value="{{.IP}}" placeholder="{{.DetectedIP}}" aria-describedby="peer-ip-hint"{{if and .PeerIPError (not .WireGuard)}} aria-invalid="true"{{end}}>
+    <p class="hint" id="peer-ip-hint">Leave this blank to use the detected address <code>{{.DetectedIP}}</code> in automatic mode.</p>
+    {{if eq .DetectedIP "127.0.0.1"}}<p class="hint">The detected address is reachable from this laptop only.</p>{{end}}
   </details>
 {{end}}

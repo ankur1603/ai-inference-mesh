@@ -32,6 +32,7 @@ import (
 const ownerSettingsFile = "portal-owner.json"
 
 var errPeerIP = errors.New("enter a peer IP address assigned to this laptop")
+var errWireGuardIP = errors.New("start WireGuard and enter this laptop's private tunnel IPv4 address")
 
 type ownerSettings struct {
 	Name, Mode, IP      string
@@ -41,6 +42,7 @@ type ownerSettings struct {
 	EnrollmentPort      int
 	QUICPort            int
 	Stopped             bool `json:",omitempty"`
+	WireGuard           bool `json:",omitempty"`
 }
 
 type devicePortal struct {
@@ -242,8 +244,10 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 
 func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.CreateView {
 	view := catalogui.CreateView{Saved: true, Token: d.token, Starting: d.starting || d.stopping,
-		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError}
-	if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
+		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError, WireGuard: settings.WireGuard}
+	if settings.WireGuard {
+		view.WireGuardIP = settings.IP
+	} else if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
 		view.IP = settings.IP
 	}
 	view.SetResources(enrollment.WorkerResources{DiskMiB: settings.DiskMiB, WeightsMiB: settings.WeightsMiB, CPUThreads: settings.CPUThreads})
@@ -270,15 +274,22 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			if r.PostForm.Has("ip") {
 				view := d.ownerSettingsView(settings)
 				view.IP = strings.TrimSpace(r.PostForm.Get("ip"))
-				ip, err := selectedPeerIP(view.IP, view.DetectedIP)
+				if r.PostForm.Has("wireguard_ip") {
+					view.WireGuardIP = strings.TrimSpace(r.PostForm.Get("wireguard_ip"))
+				}
+				if r.PostForm.Has("network") {
+					view.WireGuard = r.PostForm.Get("network") == "wireguard"
+				}
+				ip, err := selectedNetworkIP(view)
 				if err != nil {
 					view.Error, view.PeerIPError = err.Error(), true
 					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
 					return
 				}
-				settings.IP = ip
+				settings.IP, settings.WireGuard = ip, view.WireGuard
 			}
-			if settings.IP != d.owner.IP || settings.Stopped {
+			networkChanged := settings.IP != previous.IP || settings.WireGuard != previous.WireGuard
+			if networkChanged || settings.Stopped {
 				settings.Stopped = false
 				if err := writeOwnerSettings(d.author(), settings); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -288,7 +299,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			}
 			if d.members == nil {
 				d.startOwner()
-			} else if previous.IP != settings.IP {
+			} else if networkChanged {
 				d.starting = true
 				d.stopOwner()
 			}
@@ -301,7 +312,8 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),
-		IP: strings.TrimSpace(r.PostForm.Get("ip")), DetectedIP: defaultPeerIP()}
+		IP: strings.TrimSpace(r.PostForm.Get("ip")), WireGuardIP: strings.TrimSpace(r.PostForm.Get("wireguard_ip")),
+		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard"}
 	resources, err := view.ReadResources(r.PostForm)
 	var settings ownerSettings
 	if err == nil {
@@ -313,7 +325,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		view.Error = err.Error()
-		view.PeerIPError = errors.Is(err, errPeerIP)
+		view.PeerIPError = errors.Is(err, errPeerIP) || errors.Is(err, errWireGuardIP)
 		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
 		return
 	}
@@ -337,14 +349,18 @@ func (d *devicePortal) updateOwnerResources(w http.ResponseWriter, r *http.Reque
 	}
 	settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads = resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads
 	if settings != *d.owner {
+		cpuOnly := settings.DiskMiB == d.owner.DiskMiB && settings.WeightsMiB == d.owner.WeightsMiB
 		if err := writeOwnerSettings(d.author(), settings); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		d.owner = &settings
 		if d.members != nil {
-			d.starting = true
-			d.stopOwner()
+			control := d.pages.servingControl()
+			if !cpuOnly || (settings.WeightsMiB > 0 && (control == nil || !control.applyCPU(workerThreads(settings.CPUThreads)))) {
+				d.starting = true
+				d.stopOwner()
+			}
 		}
 	}
 	http.Redirect(w, r, "/create?resources=saved#resources", http.StatusSeeOther)
@@ -354,12 +370,22 @@ func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerRe
 	if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
 		return ownerSettings{}, errors.New("Enter a cluster name and choose who can join.")
 	}
-	ip, err := selectedPeerIP(view.IP, view.DetectedIP)
+	ip, err := selectedNetworkIP(view)
 	if err != nil {
 		return ownerSettings{}, err
 	}
 	return ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB,
-		WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}, nil
+		WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, WireGuard: view.WireGuard}, nil
+}
+
+func selectedNetworkIP(view catalogui.CreateView) (string, error) {
+	if view.WireGuard {
+		if !cluster.ValidWireGuardIP(view.WireGuardIP) || !ipCanBind(net.ParseIP(view.WireGuardIP)) {
+			return "", errWireGuardIP
+		}
+		return view.WireGuardIP, nil
+	}
+	return selectedPeerIP(view.IP, view.DetectedIP)
 }
 
 func selectedPeerIP(override, detected string) (string, error) {
@@ -411,10 +437,22 @@ func ipCanBind(ip net.IP) bool {
 }
 
 func (d *devicePortal) startOwner() {
+	settings := *d.owner
+	if !settings.WireGuard && !ipCanBind(net.ParseIP(settings.IP)) {
+		// A saved LAN address can disappear while the portal is offline.
+		// Reopen on the current LAN, retaining the cluster and peer keys.
+		if detected := defaultPeerIP(); detected != "127.0.0.1" && ipCanBind(net.ParseIP(detected)) {
+			settings.IP = detected
+			if err := writeOwnerSettings(d.author(), settings); err != nil {
+				d.startError = fmt.Sprintf("save current LAN address: %v", err)
+				return
+			}
+			d.owner = &settings
+		}
+	}
 	d.starting, d.startError = true, ""
 	done := make(chan struct{})
 	d.done = done
-	settings := *d.owner
 	ownerCtx, stop := context.WithCancel(d.ctx)
 	d.stopOwner = stop
 	go func() {
@@ -442,6 +480,9 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	author, ip := d.author(), net.ParseIP(settings.IP)
 	if ip == nil {
 		return errors.New("invalid saved peer IP")
+	}
+	if settings.WireGuard && (!cluster.ValidWireGuardIP(settings.IP) || !ipCanBind(ip)) {
+		return errWireGuardIP
 	}
 	discoveryPort, enrollPort := settings.DiscoveryPort, settings.EnrollmentPort
 	if discoveryPort == 0 {
@@ -481,7 +522,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 	}
 	bindIP := ip
-	if !ip.IsLoopback() {
+	if !settings.WireGuard && !ip.IsLoopback() {
 		bindIP = net.IPv4zero
 		if ip.To4() == nil {
 			bindIP = net.IPv6zero
@@ -492,7 +533,8 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	if config.metrics != "" {
 		config.metricsRoutes = http.NewServeMux()
 	}
-	config.discovery.ServeRelay = d.serveRelay
+	config.discovery.ServeRelay = d.serveRelay && !settings.WireGuard
+	config.discovery.DiscoverLAN = !settings.WireGuard
 	config.memberLeaf = ownerMembership(authority, cluster.LoginName(), settings.IP, desc.Body.ID, key, cert)
 	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, d.stageRuntime)
 	family := "ip6"
@@ -515,7 +557,8 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
-			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode, seeds: []string{seed},
+			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode,
+			seeds: []string{seed}, wireGuard: settings.WireGuard,
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},

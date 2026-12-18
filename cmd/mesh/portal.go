@@ -148,6 +148,7 @@ type meshHomeView struct {
 	Saved                                                                                *managedClusterDetails
 	Tools                                                                                clusterToolLinks
 	Serving                                                                              *workerServing
+	WireGuardIP                                                                          string
 }
 
 type clusterControl struct {

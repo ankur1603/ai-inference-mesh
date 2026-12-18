@@ -139,6 +139,79 @@ func TestSignedPolicyAndEnrollment(t *testing.T) {
 	}
 }
 
+func TestWireGuardInviteBindsNetworkAndReissuesMembership(t *testing.T) {
+	now := time.Now()
+	root := t.TempDir()
+	author, joining := filepath.Join(root, "author"), filepath.Join(root, "joined")
+	const peerID = "12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"
+	desc, err := cluster.Create(author, "WireGuard pilot", []string{"/ip4/127.0.0.1/tcp/41001/p2p/" + peerID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, key, err := CreateAuthority("Test CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := NewAuthority(ca, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lan, err := cluster.NewInvite(author, "https://127.0.0.1:8093", "public", ca, nil, now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wireGuard, err := cluster.NewNetworkInvite(author, "https://10.77.0.10:8093", "public", ca,
+		[]string{"/ip4/10.77.0.10/tcp/41001/p2p/" + peerID}, now.Add(time.Hour), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(lan)
+	job, err := NewJob(joining, raw, desc.Body.ID, Request{Name: "Laptop", Platform: "darwin/arm64", DiskMiB: 1024, WeightsMiB: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func(invite cluster.Invite, address string) (*httptest.ResponseRecorder, int) {
+		t.Helper()
+		issuer, err := OpenIssuer(invite, authority, filepath.Join(root, "issuer"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"request": job.Request, "claim": job.Claim})
+		req := httptest.NewRequest(http.MethodPost, Endpoint, bytes.NewReader(body))
+		req.RemoteAddr = address
+		req.Header.Set("Authorization", "Bearer "+invite.Body.Token)
+		res := httptest.NewRecorder()
+		issuer.Handler().ServeHTTP(res, req)
+		return res, res.Code
+	}
+	response, code := submit(lan, "192.168.1.40:31002")
+	if code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &job.Status) != nil || job.Status.State != Approved {
+		t.Fatalf("initial enrollment = %d: %s", code, response.Body)
+	}
+	claim := job.Claim
+	raw, _ = json.Marshal(wireGuard)
+	tampered := wireGuard
+	tampered.Body.WireGuard = false
+	altered, _ := json.Marshal(tampered)
+	if _, _, err := cluster.ParseInvite(altered, desc.Body.ID, now); err == nil {
+		t.Fatal("accepted an unsigned transport change")
+	}
+	if err := job.RefreshInvite(joining, raw, now); err != nil || job.Claim == claim || job.Status.State == Approved {
+		t.Fatalf("transport change must request a new certificate, err=%v", err)
+	}
+	if _, code := submit(wireGuard, "127.0.0.1:31002"); code != http.StatusBadRequest {
+		t.Fatalf("non-tunnel enrollment = %d", code)
+	}
+	response, code = submit(wireGuard, "10.77.0.11:31002")
+	if code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &job.Status) != nil ||
+		job.Status.State != Approved || job.Status.IP != "10.77.0.11" {
+		t.Fatalf("tunnel enrollment = %d: %s", code, response.Body)
+	}
+	if err := job.Install(joining); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIssuerRotatesExpiredInviteWhileRunning(t *testing.T) {
 	author := filepath.Join(t.TempDir(), "author")
 	desc, err := cluster.Create(author, "Office", []string{"/ip4/127.0.0.1/tcp/41001/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"})

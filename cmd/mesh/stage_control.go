@@ -25,6 +25,7 @@ type stageControl struct {
 	mu     sync.Mutex
 	view   workerServing
 	change chan struct{}
+	cpu    int
 }
 
 func openStageControl(dir string) (*stageControl, error) {
@@ -48,6 +49,33 @@ func (c *stageControl) assignments(value []workerAssignment) {
 	c.view.Assignments = value
 }
 
+func (c *stageControl) cpuLimit() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cpu
+}
+
+func (c *stageControl) applyCPU(threads int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cpu == 0 {
+		return false
+	}
+	if c.cpu != threads {
+		c.cpu = threads
+		c.notify()
+	}
+	return true
+}
+
+// notify wakes the supervisor. Call with c.mu held.
+func (c *stageControl) notify() {
+	select {
+	case c.change <- struct{}{}:
+	default:
+	}
+}
+
 func (c *stageControl) pause(value bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -62,9 +90,6 @@ func (c *stageControl) pause(value bool) error {
 		return err
 	}
 	c.view.Paused = value
-	select {
-	case c.change <- struct{}{}:
-	default:
-	}
+	c.notify()
 	return nil
 }

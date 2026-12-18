@@ -27,8 +27,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/libp2p/go-libp2p/core/protocol"
-	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
 	relay "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	"github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multihash"
@@ -63,7 +63,7 @@ type Node struct {
 	protocol    protocol.ID
 	whole       protocol.ID
 	stageData   protocol.ID
-	lan         mdns.Service
+	stopLAN     func()
 	relay       *relay.Relay
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -75,6 +75,8 @@ type Node struct {
 	workerOffer atomic.Pointer[placement.WorkerOffer]
 	lookups     providerLookups
 	directDials directDialLimiter
+	seeds       atomic.Pointer[[]peer.AddrInfo]
+	seedMu      sync.Mutex
 }
 
 type provider struct {
@@ -163,7 +165,11 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	if config.Membership != nil {
 		local = protectHost(local, prefix+"/admission/1", *config.Membership)
 	}
-	options := []dht.Option{dht.Mode(dht.ModeServer), dht.ProtocolPrefix(prefix), dht.BootstrapPeers(seeds...)}
+	node := &Node{host: local, protocol: prefix + "/stage-address/1", whole: prefix + "/whole-model/1",
+		stageData: prefix + "/stage-data/1", ctx: ctx, cancel: cancel}
+	node.seeds.Store(&seeds)
+	options := []dht.Option{dht.Mode(dht.ModeServer), dht.ProtocolPrefix(prefix),
+		dht.BootstrapPeersFunc(func() []peer.AddrInfo { return *node.seeds.Load() })}
 	if protected, ok := local.(*memberHost); ok {
 		options = append(options, dht.RoutingTableFilter(func(_ any, id peer.ID) bool {
 			return protected.verify(ctx, id) == nil
@@ -180,8 +186,7 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 		_ = local.Close()
 		return nil, err
 	}
-	node := &Node{host: local, dht: table, protocol: prefix + "/stage-address/1", whole: prefix + "/whole-model/1",
-		stageData: prefix + "/stage-data/1", ctx: ctx, cancel: cancel}
+	node.dht = table
 	if config.ServeRelay {
 		resources := relay.DefaultResources()
 		resources.Limit.Data = 16 << 20
@@ -196,10 +201,7 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	}
 	local.SetStreamHandler(node.protocol, node.resolveEndpoint)
 	if config.DiscoverLAN {
-		node.lan = mdns.NewMdnsService(local, "_mesh-"+hex.EncodeToString(hash[:4])+"._udp", node)
-		if err := node.lan.Start(); err != nil {
-			log.Printf("LAN peer discovery unavailable: %v", err)
-		}
+		node.stopLAN = startLAN(ctx, local, "_mesh-"+hex.EncodeToString(hash[:4])+"._udp", node.HandlePeerFound)
 	}
 	if len(relays) > 0 {
 		if err := node.startRelayReservations(relays); err != nil {
@@ -214,10 +216,8 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	for _, address := range local.Addrs() {
 		log.Printf("discovery address %s/p2p/%s", address, local.ID())
 	}
-	if len(seeds) != 0 {
-		node.connectSeeds(seeds)
-		go node.maintainSeeds(seeds)
-	}
+	node.connectSeeds(seeds)
+	go node.maintainSeeds()
 	return node, nil
 }
 
@@ -307,7 +307,44 @@ func (n *Node) connectSeeds(seeds []peer.AddrInfo) {
 	}
 }
 
-func (n *Node) maintainSeeds(seeds []peer.AddrInfo) {
+// ReplaceSeeds changes the configured bootstrap addresses without closing
+// working peer connections. Existing routes can continue serving requests.
+func (n *Node) ReplaceSeeds(addresses []string) error {
+	seeds, err := parseAddresses(addresses)
+	if err != nil {
+		return err
+	}
+	n.seedMu.Lock()
+	defer n.seedMu.Unlock()
+	if err := n.ctx.Err(); err != nil {
+		return err
+	}
+	next := make(map[peer.ID]map[string]bool)
+	for _, seed := range seeds {
+		if next[seed.ID] == nil {
+			next[seed.ID] = make(map[string]bool)
+		}
+		for _, addr := range seed.Addrs {
+			next[seed.ID][addr.String()] = true
+		}
+	}
+	for _, seed := range *n.seeds.Swap(&seeds) {
+		for _, addr := range seed.Addrs {
+			if !next[seed.ID][addr.String()] {
+				n.host.Peerstore().SetAddr(seed.ID, addr, 0)
+			}
+		}
+	}
+	for _, seed := range seeds {
+		if seed.ID != n.host.ID() {
+			n.host.Peerstore().AddAddrs(seed.ID, seed.Addrs, peerstore.TempAddrTTL)
+		}
+	}
+	n.connectSeeds(seeds)
+	return nil
+}
+
+func (n *Node) maintainSeeds() {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -316,7 +353,7 @@ func (n *Node) maintainSeeds(seeds []peer.AddrInfo) {
 			return
 		case <-ticker.C:
 			if n.dht.RoutingTable().Size() == 0 {
-				n.connectSeeds(seeds)
+				n.connectSeeds(*n.seeds.Load())
 			}
 		}
 	}
@@ -327,11 +364,11 @@ func (n *Node) Close() {
 	if n.relay != nil {
 		_ = n.relay.Close()
 	}
-	if n.lan != nil {
-		_ = n.lan.Close()
+	if n.stopLAN != nil {
+		n.stopLAN()
 	}
-	_ = n.dht.Close()
 	_ = n.host.Close()
+	_ = n.dht.Close()
 }
 
 func stageKey(stage Stage) (cid.Cid, error) {

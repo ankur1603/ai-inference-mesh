@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -156,6 +157,14 @@ func (s *stageSupervisor) run(ctx context.Context) error {
 func (s *stageSupervisor) reconcile(ctx context.Context) {
 	catalog, _ := s.plan.store.Current()
 	paused := s.control.snapshot().Paused
+	if limit := s.control.cpuLimit(); limit > 0 && limit != s.limit {
+		s.limit = limit
+		s.offer.CPUThreads = limit
+		s.plan.node.SetWorkerOffer(s.offer)
+		if s.selecting != nil {
+			s.selecting()
+		}
+	}
 	for id, stage := range s.active {
 		if paused || !slices.ContainsFunc(catalog.Body.Models, stage.prepared.model.SameAssignment) {
 			s.drain(stage)
@@ -164,6 +173,7 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 			delete(s.wanted, id)
 		}
 	}
+	s.enforceStageLimit()
 	for id, stop := range s.cold {
 		approved := slices.ContainsFunc(catalog.Body.Models, func(model cluster.Model) bool {
 			return model.Alias == id.Model && model.Bundle == id.Bundle && id.Rank < model.Stages
@@ -204,6 +214,30 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 	}
 }
 
+func (s *stageSupervisor) enforceStageLimit() {
+	var serving []*managedStage
+	for _, stage := range s.active {
+		if !stage.draining {
+			serving = append(serving, stage)
+		}
+	}
+	excess := len(serving) - s.limit
+	if excess <= 0 {
+		return
+	}
+	slices.SortFunc(serving, func(a, b *managedStage) int {
+		first, second := a.prepared.stage, b.prepared.stage
+		if models := cmp.Compare(first.Model, second.Model); models != 0 {
+			return models
+		}
+		return cmp.Compare(second.Rank, first.Rank)
+	})
+	for _, stage := range serving[:excess] {
+		stage.cooling = true
+		s.drain(stage)
+	}
+}
+
 func (s *stageSupervisor) selectStage(ctx context.Context) {
 	p := s.plan
 	p.once = true
@@ -241,11 +275,21 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage, releaseClaim context.CancelFunc) {
 	id := prepared.stage
 	catalog, _ := s.plan.store.Current()
-	if s.control.snapshot().Paused || ctx.Err() != nil || !slices.ContainsFunc(catalog.Body.Models, prepared.model.SameAssignment) {
+	limit := s.limit
+	if live := s.control.cpuLimit(); live > 0 {
+		limit = live
+	}
+	if s.control.snapshot().Paused || ctx.Err() != nil || len(s.active) >= limit ||
+		!slices.ContainsFunc(catalog.Body.Models, prepared.model.SameAssignment) {
 		releaseClaim()
 		return
 	}
 	worker := s.worker
+	if s.control.cpuLimit() > 0 && worker.identity.Worker != nil {
+		profile := *worker.identity.Worker
+		profile.Threads = limit
+		worker.identity.Worker = &profile
+	}
 	legacy := true
 	for _, active := range s.active {
 		legacy = legacy && !active.legacy

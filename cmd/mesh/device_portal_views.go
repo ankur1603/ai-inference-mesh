@@ -178,6 +178,9 @@ func (d *devicePortal) homeView() meshHomeView {
 		view := meshHomeView{Cluster: owner.Name, Role: "Owner", State: "Stopped", Network: true,
 			CreateURL: createAnother, JoinURL: "/join-worker", Members: online, Editor: online, Status: online, Error: startupError,
 			Transitioning: starting || stopping, Token: d.token}
+		if owner.WireGuard {
+			view.WireGuardIP = owner.IP
+		}
 		switch {
 		case stopping:
 			view.State = "Stopping"
@@ -194,7 +197,11 @@ func (d *devicePortal) homeView() meshHomeView {
 		return view
 	}
 	if name, connected := d.pages.connection(); connected {
-		return meshHomeView{Cluster: name, Role: "Joined", State: "Connected", Join: true, Status: true, CreateURL: createAnother}
+		view := meshHomeView{Cluster: name, Role: "Joined", State: "Connected", Join: true, Status: true, CreateURL: createAnother}
+		if job, err := enrollment.ReadJob(d.joinState()); err == nil && job.Invite.Body.WireGuard {
+			view.WireGuardIP = job.Status.IP
+		}
+		return view
 	}
 	if joined, err := d.hasJoin(); err != nil {
 		return meshHomeView{Error: "Could not read this device’s cluster profile."}

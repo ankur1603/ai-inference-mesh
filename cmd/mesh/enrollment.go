@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -91,12 +92,25 @@ func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), e
 	return join, func() { stopWorker(); lock.Close() }, nil
 }
 
-func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (<-chan error, error) {
+func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (catalogui.EnrolledWorker, error) {
 	bind := net.IPv4zero
-	if enrolled := net.ParseIP(job.Status.IP); enrolled != nil && enrolled.To4() == nil {
+	enrolled := net.ParseIP(job.Status.IP)
+	wireGuard := job.Invite.Body.WireGuard
+	if wireGuard {
+		if o.advertiseQUIC != "" {
+			return catalogui.EnrolledWorker{}, errors.New("this WireGuard cluster requires the tunnel address inside the worker host")
+		}
+		if !cluster.ValidWireGuardIP(job.Status.IP) || !ipCanBind(enrolled) {
+			return catalogui.EnrolledWorker{}, errWireGuardIP
+		}
+		bind = enrolled
+	} else if enrolled != nil && enrolled.To4() == nil {
 		bind = net.IPv6zero
 	}
-	config := managedWorkerConfig(o.dir, bind, 0, job.Invite.Body.Seeds, o.wan)
+	config := managedWorkerConfig(o.dir, bind, 0, job.Invite.Body.Seeds, o.wan && !wireGuard)
+	if wireGuard {
+		config.discovery.DiscoverLAN = false
+	}
 	if o.advertiseQUIC != "" {
 		config.discovery.ListenQUIC = fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", o.quicPort)
 		config.discovery.AdvertiseQUIC = o.advertiseQUIC
@@ -104,22 +118,56 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (<-chan err
 	}
 	resources := job.Resources()
 	execution := managedRuntimeConfig(o.dir, resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads, o.stageRuntime)
-	if o.legacyDirect {
+	if o.legacyDirect && !wireGuard {
 		ip := net.ParseIP(job.Status.IP)
 		if ip == nil {
-			return nil, errors.New("worker certificate has no usable address")
+			return catalogui.EnrolledWorker{}, errors.New("worker certificate has no usable address")
 		}
 		config = managedWorkerConfig(o.dir, ip, 0, job.Invite.Body.Seeds, false)
 		config.memberStreams, config.discovery.DiscoverLAN = false, false
 		execution.listen = net.JoinHostPort(ip.String(), "0")
 	}
 	config.metrics, config.metricsHost = o.metrics, o.metricsHost
+	var current atomic.Pointer[workerNode]
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- config.runAutomatic(ctx, execution, o.connected)
+		done <- config.runAutomatic(ctx, execution, func(ctx context.Context, worker workerNode, cache func() map[string]string) (func(), error) {
+			detach := func() {}
+			if o.connected != nil {
+				var err error
+				detach, err = o.connected(ctx, worker, cache)
+				if err != nil {
+					return nil, err
+				}
+			}
+			current.Store(&worker)
+			return func() { current.Store(nil); detach() }, nil
+		})
 	}()
-	return done, nil
+	return catalogui.EnrolledWorker{Done: done, Update: func(previous, next enrollment.Job) bool {
+		worker := current.Load()
+		if worker == nil || ctx.Err() != nil || next.Status.State != enrollment.Approved ||
+			previous.Invite.Body.WireGuard != next.Invite.Body.WireGuard || previous.Status.IP != next.Status.IP ||
+			!bytes.Equal(previous.Status.Certificate, next.Status.Certificate) {
+			return false
+		}
+		old, updated := previous.Resources(), next.Resources()
+		if old.DiskMiB != updated.DiskMiB || old.WeightsMiB != updated.WeightsMiB {
+			return false
+		}
+		if !slices.Equal(previous.Invite.Body.Seeds, next.Invite.Body.Seeds) {
+			if o.wan && !wireGuard {
+				return false // Relay reservations use the seed addresses.
+			}
+			seeds := slices.Concat(next.Invite.Body.Seeds, worker.store.Descriptor.Body.Seeds)
+			if err := worker.node.ReplaceSeeds(seeds); err != nil {
+				return false
+			}
+		}
+		return old.CPUThreads == updated.CPUThreads ||
+			(worker.control != nil && worker.control.applyCPU(workerThreads(updated.CPUThreads)))
+	}}, nil
 }
 
 func managedWorkerConfig(dir string, ip net.IP, port int, seeds []string, wan bool) workerNodeConfig {
@@ -142,11 +190,15 @@ func managedWorkerConfig(dir string, ip net.IP, port int, seeds []string, wan bo
 }
 
 func managedRuntimeConfig(dir string, disk, weights int64, threads int, rt installedRuntime) workerRuntimeConfig {
-	if threads <= 0 {
-		threads = max(1, runtime.NumCPU()/4)
-	}
 	return workerRuntimeConfig{stageRuntime: rt, stageCache: filepath.Join(dir, "stage-cache"),
-		disk: disk << 20, weights: weights << 20, threads: threads, managedCache: true}
+		disk: disk << 20, weights: weights << 20, threads: workerThreads(threads), managedCache: true}
+}
+
+func workerThreads(threads int) int {
+	if threads <= 0 {
+		return max(1, runtime.NumCPU()/4)
+	}
+	return threads
 }
 
 func enrollmentFlags(flags *flag.FlagSet, dir *string) func() error {
@@ -198,18 +250,19 @@ func loadEnrollmentCA(dir, certPath, keyPath string) ([]byte, []byte, error) {
 	return saved.Cert, saved.Key, cluster.WritePrivate(path, raw)
 }
 
-func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []string, desc cluster.Descriptor, now time.Time) (cluster.Invite, []byte, error) {
+func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []string, desc cluster.Descriptor, now time.Time, wireGuard bool) (cluster.Invite, []byte, error) {
 	path := filepath.Join(dir, "cluster.mesh-invite")
 	if len(seeds) == 0 {
 		seeds = desc.Body.Seeds
 	}
 	if raw, err := os.ReadFile(path); err == nil {
 		invite, _, err := cluster.ParseInvite(raw, desc.Body.ID, now)
-		if err == nil && invite.Body.Endpoint == endpoint && invite.Body.Mode == mode && bytes.Equal(invite.Body.CA, ca) && slices.Equal(invite.Body.Seeds, seeds) {
+		if err == nil && invite.Body.Endpoint == endpoint && invite.Body.Mode == mode && invite.Body.WireGuard == wireGuard &&
+			bytes.Equal(invite.Body.CA, ca) && slices.Equal(invite.Body.Seeds, seeds) {
 			return invite, raw, nil
 		}
 	}
-	invite, err := cluster.NewInvite(author, endpoint, mode, ca, seeds, now.Add(7*24*time.Hour))
+	invite, err := cluster.NewNetworkInvite(author, endpoint, mode, ca, seeds, now.Add(7*24*time.Hour), wireGuard)
 	if err != nil {
 		return invite, nil, err
 	}
@@ -226,6 +279,7 @@ func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []str
 type enrollmentConfig struct {
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
+	wireGuard                                       bool
 	devices                                         catalogui.MemberDevices
 	onIssuer                                        func(*enrollment.Issuer)
 }
@@ -281,7 +335,7 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 		return nil, nil, err
 	}
 	renew := func(now time.Time) (cluster.Invite, []byte, error) {
-		return enrollmentInvite(dir, author, endpoint, mode, ca, config.seeds, desc, now)
+		return enrollmentInvite(dir, author, endpoint, mode, ca, config.seeds, desc, now, config.wireGuard)
 	}
 	invite, raw, err := renew(time.Now())
 	if err != nil {

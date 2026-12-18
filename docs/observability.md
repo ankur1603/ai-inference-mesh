@@ -17,7 +17,9 @@ curl -fsS http://127.0.0.1:9091/metrics
 
 For a device portal that owns or joins a cluster, use `bash scripts/start-portal.sh -metrics-listen 127.0.0.1:9091`. When the device is connected, the endpoint includes metrics for its chat requests and local worker. The port is local to each laptop. Use a local collector on each laptop for cross-device dashboards.
 
-For a dashboard on the cluster owner, use `prometheus-mesh.yaml` with the portal metrics listener on `127.0.0.1:9091` and `-metrics-host host.docker.internal` when Prometheus runs in Docker Desktop. This config discovers approved workers through `/mesh/targets` and scrapes each worker through the owner's authenticated Mesh connection. Workers running the updated portal export their metrics over Mesh automatically. They need neither a local collector nor an open metrics port. Grafana lists reachable scrapes as online and counts enrolled workers whose metrics could not be fetched separately. A worker on an older build can still serve inference while its metrics scrape is unavailable.
+On the cluster owner, start Docker Desktop, then run `bash scripts/start-portal.sh --observability`. This uses the existing Grafana dashboard for the Go device portal. Open **Access → Grafana dashboard** on the cluster page. The launcher configures the owner's loopback metrics listener and starts Prometheus with `prometheus-mesh.yaml`. Prometheus scrapes the owner and discovers approved workers through `/mesh/targets`. Each worker scrape goes through the owner's authenticated Mesh connection, including over WireGuard for a WireGuard cluster. Workers export metrics over Mesh automatically. Grafana lists reachable scrapes as online and counts approved workers whose metrics could not be fetched separately.
+
+Grafana defaults to `http://127.0.0.1:3000` and the metrics listener defaults to `127.0.0.1:9091`. Set `MESH_GRAFANA_PORT`, `MESH_PORTAL_METRICS_PORT`, or `MESH_OTLP_PORT` before startup when running alongside another local stack. Use `python3 scripts/cluster-portal/observability.py down` to stop the dashboard stack while preserving its stored data.
 
 | Metric | Meaning |
 |---|---|

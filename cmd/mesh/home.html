@@ -67,6 +67,7 @@
     {{else}}
       <div class="stack">
       {{if .Control.Path}}<div class="actions">{{template "cluster-control" .Control}}</div>{{end}}
+      {{if .WireGuardIP}}<p>WireGuard address <code>{{.WireGuardIP}}</code></p>{{end}}
       {{if .Tools.Coverage}}
       <div class="action-grid">
         <section class="action-card">

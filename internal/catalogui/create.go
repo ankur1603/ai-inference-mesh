@@ -17,10 +17,11 @@ var createHTML string
 var createPage = template.Must(ParseDevicePage(template.New("create").Funcs(template.FuncMap{"memorySize": memorySize}), createHTML+workerResourcesHTML))
 
 type CreateView struct {
-	Token, Error, Name, Mode, IP                    string
+	Token, Error, Name, Mode, IP, WireGuardIP       string
 	Saved, Starting, Joined, Managed, ResourceSaved bool
 	DetectedIP                                      string
 	PeerIPError                                     bool
+	WireGuard                                       bool
 	Resources                                       resourceView
 }
 

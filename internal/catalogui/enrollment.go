@@ -41,7 +41,7 @@ func memorySize(mib int64) string {
 }
 
 type enrollmentView struct {
-	Waiting, CanJoin, CanRefresh              bool
+	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
 	ClusterID                                 string
 	Resources                                 resourceView
@@ -220,7 +220,12 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 	return mux
 }
 
-type LaunchEnrolledWorker func(context.Context, enrollment.Job) (<-chan error, error)
+type EnrolledWorker struct {
+	Done   <-chan error
+	Update func(previous, next enrollment.Job) bool
+}
+
+type LaunchEnrolledWorker func(context.Context, enrollment.Job) (EnrolledWorker, error)
 
 type joining struct {
 	dir, clusterID, token, err string
@@ -228,6 +233,7 @@ type joining struct {
 	job                        *enrollment.Job
 	launch                     LaunchEnrolledWorker
 	worker                     <-chan error
+	updateWorker               func(enrollment.Job, enrollment.Job) bool
 	stopWorker                 context.CancelFunc
 	restart                    bool
 	started                    bool
@@ -313,12 +319,13 @@ func (j *joining) step(ctx context.Context) {
 			j.err = "Worker could not start: " + err.Error()
 			return
 		}
-		j.worker, j.stopWorker = worker, stop
+		j.worker, j.stopWorker, j.updateWorker = worker.Done, stop, worker.Update
 	}
 	select {
 	case err := <-j.worker:
 		j.stopWorker()
 		j.worker = nil
+		j.updateWorker = nil
 		j.err = "Worker stopped. Restart the join portal to reconnect."
 		if err != nil {
 			j.err += " " + err.Error()
@@ -347,6 +354,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	}
 	if job := j.job; job != nil {
 		view.Cluster, view.Name, view.Mode = job.Name, job.Request.Name, job.Invite.Body.Mode
+		view.WireGuard = job.Invite.Body.WireGuard
 		expired := time.Now().After(job.Invite.Body.Expires) && job.Status.State != enrollment.Approved
 		view.CanJoin = job.Status.State == enrollment.Rejected || expired
 		switch job.Status.State {
@@ -477,9 +485,10 @@ func (j *joining) updateResources(w http.ResponseWriter, r *http.Request) {
 	case j.job == nil || j.job.Status.State != enrollment.Approved:
 		err = errors.New("the node has no approved membership to update")
 	case j.job.Resources() != resources:
+		previous := *j.job
 		err = j.job.UpdateWorkerResources(j.dir, resources)
 		if err == nil {
-			j.restartWorker()
+			j.applyWorkerUpdate(previous)
 		}
 	}
 	j.mu.Unlock()
@@ -497,14 +506,23 @@ func (j *joining) restartWorker() {
 	}
 }
 
+func (j *joining) applyWorkerUpdate(previous enrollment.Job) {
+	if !j.restart && j.worker != nil && j.updateWorker != nil && j.updateWorker(previous, *j.job) {
+		j.err = ""
+		return
+	}
+	j.restartWorker()
+}
+
 func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 	j.mu.Lock()
 	err := errors.New("the node has no approved membership to update")
 	if j.job != nil {
+		previous := *j.job
 		err = j.job.RefreshInvite(j.dir, raw, time.Now())
-	}
-	if err == nil {
-		j.restartWorker()
+		if err == nil {
+			j.applyWorkerUpdate(previous)
+		}
 	}
 	j.mu.Unlock()
 	if err != nil {

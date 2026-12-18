@@ -130,6 +130,9 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 			return err
 		}
 		w.control = control
+		if c.stageRuntime.Backend == "mlx" {
+			control.cpu = c.threads
+		}
 		w.node.ServeWorkerControl(w.store.Descriptor, control.pause)
 	}
 	status := &workerCacheStatus{problems: make(map[string]string)}

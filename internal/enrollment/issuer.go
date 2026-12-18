@@ -283,6 +283,10 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if i.invite.Body.WireGuard && !cluster.ValidWireGuardIP(ip) {
+		http.Error(w, "connect to the cluster's WireGuard tunnel before enrolling", http.StatusBadRequest)
+		return
+	}
 	id := identity(input.Claim)
 	if existing, ok := i.entries[id]; ok {
 		if !slices.Equal(existing.Request.CSR, input.Request.CSR) {

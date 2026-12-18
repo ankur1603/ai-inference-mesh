@@ -14,6 +14,7 @@
 
   <h1>Join a cluster</h1>
   {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{.Mode}}</p>{{end}}
+  {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard. Keep its tunnel active on this device.</p>{{end}}
   {{if .Status}}<p class="notice" role="status">{{.Status}}</p>{{end}}
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .CanJoin}}
@@ -43,7 +44,7 @@
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="resources">
     {{template "worker-resources" .Resources}}
-    <p class="hint">Saving changed budgets restarts the local worker using the existing membership.</p>
+    <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the worker using the existing membership.</p>
     <button type="submit">Save worker resources</button>
   </form>
   <div class="section-gap"></div>

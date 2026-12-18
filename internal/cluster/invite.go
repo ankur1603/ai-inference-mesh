@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,14 +30,21 @@ type Invite struct {
 		Mode       string    `json:"mode"`
 		Token      string    `json:"token"`
 		Expires    time.Time `json:"expires"`
+		WireGuard  bool      `json:"wireguard,omitempty"`
 	} `json:"invite"`
 	Signature []byte `json:"signature"`
 }
 
 func NewInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time) (Invite, error) {
+	return NewNetworkInvite(dir, endpoint, mode, ca, seeds, expires, false)
+}
+
+// NewNetworkInvite signs the address policy alongside the enrollment credentials.
+func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time, wireGuard bool) (Invite, error) {
 	var invite Invite
 	invite.Body.Version, invite.Body.Endpoint, invite.Body.Mode = 1, endpoint, mode
 	invite.Body.CA, invite.Body.Seeds, invite.Body.Expires = ca, seeds, expires.UTC()
+	invite.Body.WireGuard = wireGuard
 	invite.Body.Token = rand.Text()
 	var err error
 	invite.Body.Descriptor, err = readRecord(filepath.Join(dir, DescriptorFile))
@@ -96,6 +104,9 @@ func (i Invite) validate(now time.Time) error {
 	if !x509.NewCertPool().AppendCertsFromPEM(i.Body.CA) {
 		return errors.New("invalid invitation CA")
 	}
+	if i.Body.WireGuard && !ValidWireGuardIP(endpoint.Hostname()) {
+		return errors.New("WireGuard enrollment requires a private tunnel IPv4 address")
+	}
 	if len(i.Body.Seeds) == 0 || len(i.Body.Seeds) > 16 {
 		return errors.New("provide one to sixteen discovery seeds")
 	}
@@ -104,11 +115,24 @@ func (i Invite) validate(now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if info, err := peer.AddrInfoFromP2pAddr(address); err != nil || len(info.Addrs) == 0 {
+		info, err := peer.AddrInfoFromP2pAddr(address)
+		if err != nil || len(info.Addrs) == 0 {
 			return errors.New("discovery seed requires a network address and peer ID")
+		}
+		if i.Body.WireGuard {
+			ip, err := info.Addrs[0].ValueForProtocol(multiaddr.P_IP4)
+			if err != nil || !ValidWireGuardIP(ip) {
+				return errors.New("WireGuard discovery seeds require private tunnel IPv4 addresses")
+			}
 		}
 	}
 	return nil
+}
+
+// ValidWireGuardIP matches the private IPv4 addresses assigned by mesh-vpn.
+func ValidWireGuardIP(value string) bool {
+	ip, err := netip.ParseAddr(value)
+	return err == nil && ip.Is4() && ip.IsPrivate()
 }
 
 // WritePrivate saves a local credential or enrollment record atomically.

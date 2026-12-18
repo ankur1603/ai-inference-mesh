@@ -107,6 +107,12 @@ On macOS or Linux, run `bash scripts/start-portal.sh`. On Windows, build with `g
 
 The portal uses the installed runtime. A compute-enabled peer can [claim, download, and verify its own stage](docs/model-artifacts.md) from the signed catalog. Devices that only need the requester can join without installing an inference runtime.
 
+### Use a WireGuard tunnel with the Mesh portal
+
+Set up and start the WireGuard tunnel on both devices with your WireGuard client or the separate `mesh-vpn` tool. In the Mesh portal's **Create cluster** form or **Cluster network settings**, select **WireGuard** and enter the owner's private tunnel IPv4 address, such as `10.77.0.10`. Then download the signed invite from **Members and invites** and import it on each joined device while its tunnel is active.
+
+The Go portal listens for enrollment and peer traffic on the tunnel address. Joining devices use the tunnel address seen during enrollment for their peer connection. Existing members can use **Refresh connection settings** with the updated invite when switching the cluster between network modes. A private cluster owner approves the new certificate request. Tunnel creation, WireGuard grants, and seed setup are handled by the separate WireGuard tool.
+
 ### Local data directory
 
 Models, downloaded stages, and cluster state live outside the checkout. The defaults are `~/Library/Application Support/AI Inference Mesh` on macOS, `%LOCALAPPDATA%\AI Inference Mesh` on Windows, and `$XDG_DATA_HOME/ai-inference-mesh` on Linux (`~/.local/share/ai-inference-mesh` if unset). Set `MESH_DATA_DIR` to an absolute directory before starting the portal or launcher, for example `export MESH_DATA_DIR=/Volumes/Models/mesh-data`.

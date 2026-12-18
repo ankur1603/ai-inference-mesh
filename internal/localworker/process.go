@@ -80,6 +80,7 @@ func (p *Process) start(ctx context.Context) error {
 		return fmt.Errorf("remove stale worker socket: %w", err)
 	}
 	cmd := exec.Command(p.python, p.args...)
+	cmd.WaitDelay = 2 * time.Second
 	if len(p.env) > 0 {
 		cmd.Env = append(os.Environ(), p.env...)
 	}

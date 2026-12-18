@@ -4,7 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
@@ -23,6 +25,39 @@ func TestStageKeyIsScopedByModelBundleAndRank(t *testing.T) {
 		if err != nil || key.Equals(otherKey) {
 			t.Fatalf("stage %+v got %v, %v", other, otherKey, err)
 		}
+	}
+}
+
+func TestReplaceSeedsConnectsToTheNewAddressInPlace(t *testing.T) {
+	dir := t.TempDir()
+	open := func(name string, seeds []string) *Node {
+		t.Helper()
+		node, err := Open(t.Context(), Config{
+			Cluster: "seed-refresh-test", Listen: "/ip4/127.0.0.1/tcp/0",
+			Identity: filepath.Join(dir, name+".key"), Seeds: seeds,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(node.Close)
+		return node
+	}
+	owner := open("owner", nil)
+	worker := open("worker", []string{"/ip4/127.0.0.1/tcp/1/p2p/" + owner.ID()})
+	id := worker.ID()
+	address := owner.host.Addrs()[0].String() + "/p2p/" + owner.ID()
+	if err := worker.ReplaceSeeds([]string{address}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for worker.host.Network().Connectedness(owner.host.ID()) != network.Connected {
+		if time.Now().After(deadline) {
+			t.Fatal("the running worker did not connect to the new seed")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if id != worker.ID() {
+		t.Fatal("worker peer identity changed")
 	}
 }
 

@@ -152,7 +152,7 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	}
 	next := *j
 	next.Invite = invite
-	if !now.Before(cert.NotAfter) {
+	if !now.Before(cert.NotAfter) || invite.Body.WireGuard != j.Invite.Body.WireGuard {
 		if j.Resources().WeightsMiB == 0 {
 			return errors.New("set worker resources before renewing this membership")
 		}
@@ -168,6 +168,9 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 func (j *Job) Install(dir string) error {
 	if j.Status.State != Approved || net.ParseIP(j.Status.IP) == nil {
 		return errors.New("no approved peer certificate")
+	}
+	if j.Invite.Body.WireGuard && !cluster.ValidWireGuardIP(j.Status.IP) {
+		return errors.New("the approved peer certificate has no private WireGuard address")
 	}
 	key, err := os.ReadFile(filepath.Join(dir, PeerKey))
 	if err != nil {
