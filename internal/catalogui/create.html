@@ -14,6 +14,7 @@
 {{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
+{{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.</p>{{end}}
 {{if .Starting}}<p role="status">Starting {{.Name}}…</p>
 {{else if .Saved}}
   <form class="wide" id="resources" action="/create" method="post">
@@ -30,6 +31,16 @@
     <p class="hint">If you change the peer network, share a fresh invite with members so they can reconnect.</p>
     <button type="submit">Apply network settings</button>
   </form>
+  {{if .WireGuard}}
+  <form class="wide section-gap" id="directory" action="/create" method="post">
+    <h2>WireGuard directory</h2>
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="action" value="directory">
+    {{template "directory-fields" .Directory}}
+    <button type="submit">Save directory settings</button>
+    {{if .Directory.Configured}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
+  </form>
+  {{end}}
 {{else if not .Joined}}
   <form class="wide" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
@@ -41,9 +52,23 @@
       <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Automatically approve holders of the invite</option>
     </select>
     {{template "peer-address" .}}
+    <details class="details"{{if or .WireGuard .Directory.Configured}} open{{end}}>
+      <summary>WireGuard directory (optional)</summary>
+      <p class="hint">These settings apply when you select WireGuard as the peer network.</p>
+      {{template "directory-fields" .Directory}}
+    </details>
     {{template "worker-resources" .Resources}}
     <button type="submit">Create cluster</button>
   </form>
+{{end}}
+{{define "directory-fields"}}
+  <label for="directory-primary">Primary directory URL</label>
+  <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com">
+  <label for="directory-backup">Backup directory URL (optional)</label>
+  <input id="directory-backup" name="directory_backup" type="url" value="{{.BackupURL}}">
+  <label for="directory-authority">WireGuard authority public key</label>
+  <input id="directory-authority" name="directory_authority" value="{{.AuthorityKey}}" spellcheck="false" autocomplete="off">
+  <p class="hint">Leave all fields blank to use WireGuard without a directory. Mesh shares these settings in the signed cluster invite.</p>
 {{end}}
 </main></body></html>
 {{define "peer-address"}}

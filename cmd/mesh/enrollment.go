@@ -250,21 +250,31 @@ func loadEnrollmentCA(dir, certPath, keyPath string) ([]byte, []byte, error) {
 	return saved.Cert, saved.Key, cluster.WritePrivate(path, raw)
 }
 
-func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []string, desc cluster.Descriptor, now time.Time, wireGuard bool) (cluster.Invite, []byte, error) {
+func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []string, desc cluster.Descriptor, now time.Time, network cluster.InviteNetwork) (cluster.Invite, []byte, error) {
 	path := filepath.Join(dir, "cluster.mesh-invite")
 	if len(seeds) == 0 {
 		seeds = desc.Body.Seeds
 	}
+	var invite cluster.Invite
 	if raw, err := os.ReadFile(path); err == nil {
-		invite, _, err := cluster.ParseInvite(raw, desc.Body.ID, now)
-		if err == nil && invite.Body.Endpoint == endpoint && invite.Body.Mode == mode && invite.Body.WireGuard == wireGuard &&
-			bytes.Equal(invite.Body.CA, ca) && slices.Equal(invite.Body.Seeds, seeds) {
-			return invite, raw, nil
+		current, _, err := cluster.ParseInvite(raw, desc.Body.ID, now)
+		if err == nil && current.Body.Endpoint == endpoint && current.Body.Mode == mode && current.Body.WireGuard == network.WireGuard &&
+			bytes.Equal(current.Body.CA, ca) && slices.Equal(current.Body.Seeds, seeds) {
+			if current.Body.Directory == network.Directory {
+				return current, raw, nil
+			}
+			invite, err = current.WithWireGuardDirectory(author, desc, network.Directory, now)
+			if err != nil {
+				return invite, nil, err
+			}
 		}
 	}
-	invite, err := cluster.NewNetworkInvite(author, endpoint, mode, ca, seeds, now.Add(7*24*time.Hour), wireGuard)
-	if err != nil {
-		return invite, nil, err
+	if invite.Body.Token == "" {
+		var err error
+		invite, err = cluster.NewNetworkInvite(author, endpoint, mode, ca, seeds, now.Add(7*24*time.Hour), network)
+		if err != nil {
+			return invite, nil, err
+		}
 	}
 	raw, err := json.MarshalIndent(invite, "", "  ")
 	if err != nil {
@@ -280,6 +290,7 @@ type enrollmentConfig struct {
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
 	wireGuard                                       bool
+	directory                                       func() (cluster.WireGuardDirectory, error)
 	devices                                         catalogui.MemberDevices
 	onIssuer                                        func(*enrollment.Issuer)
 }
@@ -335,7 +346,15 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 		return nil, nil, err
 	}
 	renew := func(now time.Time) (cluster.Invite, []byte, error) {
-		return enrollmentInvite(dir, author, endpoint, mode, ca, config.seeds, desc, now, config.wireGuard)
+		network := cluster.InviteNetwork{WireGuard: config.wireGuard}
+		if network.WireGuard && config.directory != nil {
+			var err error
+			network.Directory, err = config.directory()
+			if err != nil {
+				return cluster.Invite{}, nil, err
+			}
+		}
+		return enrollmentInvite(dir, author, endpoint, mode, ca, config.seeds, desc, now, network)
 	}
 	invite, raw, err := renew(time.Now())
 	if err != nil {

@@ -15,6 +15,14 @@
   <h1>Join a cluster</h1>
   {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{.Mode}}</p>{{end}}
   {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard. Keep its tunnel active on this device.</p>{{end}}
+  {{if .Directory.Configured}}
+  <details>
+    <summary>WireGuard directory</summary>
+    <p>Primary <code>{{.Directory.PrimaryURL}}</code></p>
+    {{if .Directory.BackupURL}}<p>Backup <code>{{.Directory.BackupURL}}</code></p>{{end}}
+    <p><a href="/enroll?download=wireguard-directory">Download directory settings</a></p>
+  </details>
+  {{end}}
   {{if .Status}}<p class="notice" role="status">{{.Status}}</p>{{end}}
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if .CanJoin}}

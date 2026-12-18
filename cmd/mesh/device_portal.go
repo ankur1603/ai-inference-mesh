@@ -41,8 +41,9 @@ type ownerSettings struct {
 	DiscoveryPort       int
 	EnrollmentPort      int
 	QUICPort            int
-	Stopped             bool `json:",omitempty"`
-	WireGuard           bool `json:",omitempty"`
+	Stopped             bool                       `json:",omitempty"`
+	WireGuard           bool                       `json:",omitempty"`
+	Directory           cluster.WireGuardDirectory `json:",omitzero"`
 }
 
 type devicePortal struct {
@@ -150,13 +151,10 @@ func runDevicePortal(args []string) error {
 	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
-	saved, err := os.ReadFile(filepath.Join(d.author(), ownerSettingsFile))
+	d.owner, err = readOwnerSettings(d.author())
 	if err == nil {
 		if d.joinOnly {
 			return errors.New("container worker mode requires a device directory without an owner profile")
-		}
-		if err := json.Unmarshal(saved, &d.owner); err != nil || d.owner == nil {
-			return errors.New("invalid saved cluster settings")
 		}
 		if !d.owner.Stopped {
 			d.startOwner()
@@ -230,6 +228,7 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	if d.owner != nil {
 		view = d.ownerSettingsView(*d.owner)
 		view.ResourceSaved = r.URL.Query().Get("resources") == "saved"
+		view.DirectorySaved = r.URL.Query().Get("directory") == "saved"
 	} else {
 		view.Managed = d.managed != nil
 		joined, err := d.hasJoin()
@@ -244,7 +243,7 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 
 func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.CreateView {
 	view := catalogui.CreateView{Saved: true, Token: d.token, Starting: d.starting || d.stopping,
-		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError, WireGuard: settings.WireGuard}
+		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError, WireGuard: settings.WireGuard, Directory: settings.Directory}
 	if settings.WireGuard {
 		view.WireGuardIP = settings.IP
 	} else if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
@@ -264,8 +263,12 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.owner != nil {
-		if r.PostForm.Get("action") == "resources" {
+		switch r.PostForm.Get("action") {
+		case "resources":
 			d.updateOwnerResources(w, r)
+			return
+		case "directory":
+			d.updateOwnerDirectory(w, r)
 			return
 		}
 		if !d.starting && !d.stopping {
@@ -287,6 +290,9 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				settings.IP, settings.WireGuard = ip, view.WireGuard
+				if !settings.WireGuard {
+					settings.Directory = cluster.WireGuardDirectory{}
+				}
 			}
 			networkChanged := settings.IP != previous.IP || settings.WireGuard != previous.WireGuard
 			if networkChanged || settings.Stopped {
@@ -313,7 +319,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	}
 	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),
 		IP: strings.TrimSpace(r.PostForm.Get("ip")), WireGuardIP: strings.TrimSpace(r.PostForm.Get("wireguard_ip")),
-		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard"}
+		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard", Directory: catalogui.DirectoryForm(r.PostForm)}
 	resources, err := view.ReadResources(r.PostForm)
 	var settings ownerSettings
 	if err == nil {
@@ -374,8 +380,50 @@ func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerRe
 	if err != nil {
 		return ownerSettings{}, err
 	}
+	var directory cluster.WireGuardDirectory
+	if view.WireGuard {
+		directory, err = view.Directory.Normalize()
+		if err != nil {
+			return ownerSettings{}, err
+		}
+	}
 	return ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB,
-		WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, WireGuard: view.WireGuard}, nil
+		WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, WireGuard: view.WireGuard, Directory: directory}, nil
+}
+
+func (d *devicePortal) updateOwnerDirectory(w http.ResponseWriter, r *http.Request) {
+	if !d.owner.WireGuard || d.starting || d.stopping {
+		http.Error(w, "WireGuard directory settings are unavailable during this cluster operation", http.StatusConflict)
+		return
+	}
+	settings := *d.owner
+	view := d.ownerSettingsView(settings)
+	view.Directory = catalogui.DirectoryForm(r.PostForm)
+	var err error
+	settings.Directory, err = view.Directory.Normalize()
+	if err != nil {
+		view.Error = err.Error()
+		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		return
+	}
+	if settings != *d.owner {
+		if err := writeOwnerSettings(d.author(), settings); err != nil {
+			http.Error(w, "Could not save the WireGuard directory settings", http.StatusInternalServerError)
+			return
+		}
+		d.owner = &settings
+	}
+	http.Redirect(w, r, "/create?directory=saved#directory", http.StatusSeeOther)
+}
+
+func (d *devicePortal) downloadOwnerDirectory(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.owner == nil || !d.owner.WireGuard {
+		http.NotFound(w, r)
+		return
+	}
+	catalogui.DownloadWireGuardDirectory(w, r, d.owner.Directory)
 }
 
 func selectedNetworkIP(view catalogui.CreateView) (string, error) {
@@ -424,6 +472,26 @@ func writeOwnerSettings(author string, settings ownerSettings) error {
 	return cluster.WritePrivate(filepath.Join(author, ownerSettingsFile), raw)
 }
 
+func readOwnerSettings(author string) (*ownerSettings, error) {
+	raw, err := os.ReadFile(filepath.Join(author, ownerSettingsFile))
+	if err != nil {
+		return nil, err
+	}
+	var settings *ownerSettings
+	if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
+		return nil, errors.New("invalid saved cluster settings")
+	}
+	return settings, nil
+}
+
+func (d *devicePortal) ownerDirectory() (cluster.WireGuardDirectory, error) {
+	settings, err := readOwnerSettings(d.author())
+	if err != nil || !settings.WireGuard {
+		return cluster.WireGuardDirectory{}, err
+	}
+	return settings.Directory, nil
+}
+
 func ipCanBind(ip net.IP) bool {
 	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
 		return false
@@ -463,6 +531,7 @@ func (d *devicePortal) startOwner() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.starting, d.stopping, d.members = false, false, nil
+		settings.Directory = d.owner.Directory // Directory metadata does not affect the worker lifecycle.
 		if d.ctx.Err() == nil && !d.owner.Stopped && *d.owner != settings {
 			d.startOwner()
 			return
@@ -558,7 +627,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode,
-			seeds: []string{seed}, wireGuard: settings.WireGuard,
+			seeds: []string{seed}, wireGuard: settings.WireGuard, directory: d.ownerDirectory,
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},

@@ -2,6 +2,8 @@ package enrollment
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -161,7 +163,7 @@ func TestWireGuardInviteBindsNetworkAndReissuesMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	wireGuard, err := cluster.NewNetworkInvite(author, "https://10.77.0.10:8093", "public", ca,
-		[]string{"/ip4/10.77.0.10/tcp/41001/p2p/" + peerID}, now.Add(time.Hour), true)
+		[]string{"/ip4/10.77.0.10/tcp/41001/p2p/" + peerID}, now.Add(time.Hour), cluster.InviteNetwork{WireGuard: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +211,34 @@ func TestWireGuardInviteBindsNetworkAndReissuesMembership(t *testing.T) {
 	}
 	if err := job.Install(joining); err != nil {
 		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := cluster.WireGuardDirectory{PrimaryURL: "https://primary.example.com", BackupURL: "https://backup.example.com",
+		AuthorityKey: base64.StdEncoding.EncodeToString(pub)}
+	updated, err := wireGuard.WithWireGuardDirectory(author, desc, directory, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered = updated
+	tampered.Body.Directory.BackupURL = "https://other.example.com"
+	altered, _ = json.Marshal(tampered)
+	if _, _, err := cluster.ParseInvite(altered, desc.Body.ID, now); err == nil {
+		t.Fatal("accepted an unsigned directory change")
+	}
+	certificate := job.Status.Certificate
+	raw, _ = json.Marshal(updated)
+	if err := job.RefreshInvite(joining, raw, now); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := ReadJob(joining)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Invite.Body.Directory != directory || saved.Status.State != Approved || !bytes.Equal(saved.Status.Certificate, certificate) {
+		t.Fatal("expected directory settings to be persisted with the existing membership")
 	}
 }
 

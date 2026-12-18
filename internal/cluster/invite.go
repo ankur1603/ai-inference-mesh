@@ -22,29 +22,35 @@ const inviteDomain = "mlx-mesh-enrollment-v1"
 // Invite binds an enrollment endpoint and policy to a trusted cluster ID.
 type Invite struct {
 	Body struct {
-		Version    int       `json:"version"`
-		Descriptor []byte    `json:"descriptor"`
-		Endpoint   string    `json:"endpoint"`
-		CA         []byte    `json:"ca"`
-		Seeds      []string  `json:"seeds"`
-		Mode       string    `json:"mode"`
-		Token      string    `json:"token"`
-		Expires    time.Time `json:"expires"`
-		WireGuard  bool      `json:"wireguard,omitempty"`
+		Version    int                `json:"version"`
+		Descriptor []byte             `json:"descriptor"`
+		Endpoint   string             `json:"endpoint"`
+		CA         []byte             `json:"ca"`
+		Seeds      []string           `json:"seeds"`
+		Mode       string             `json:"mode"`
+		Token      string             `json:"token"`
+		Expires    time.Time          `json:"expires"`
+		WireGuard  bool               `json:"wireguard,omitempty"`
+		Directory  WireGuardDirectory `json:"wireguard_directory,omitzero"`
 	} `json:"invite"`
 	Signature []byte `json:"signature"`
 }
 
 func NewInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time) (Invite, error) {
-	return NewNetworkInvite(dir, endpoint, mode, ca, seeds, expires, false)
+	return NewNetworkInvite(dir, endpoint, mode, ca, seeds, expires, InviteNetwork{})
+}
+
+type InviteNetwork struct {
+	WireGuard bool
+	Directory WireGuardDirectory
 }
 
 // NewNetworkInvite signs the address policy alongside the enrollment credentials.
-func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time, wireGuard bool) (Invite, error) {
+func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time, network InviteNetwork) (Invite, error) {
 	var invite Invite
 	invite.Body.Version, invite.Body.Endpoint, invite.Body.Mode = 1, endpoint, mode
 	invite.Body.CA, invite.Body.Seeds, invite.Body.Expires = ca, seeds, expires.UTC()
-	invite.Body.WireGuard = wireGuard
+	invite.Body.WireGuard, invite.Body.Directory = network.WireGuard, network.Directory
 	invite.Body.Token = rand.Text()
 	var err error
 	invite.Body.Descriptor, err = readRecord(filepath.Join(dir, DescriptorFile))
@@ -58,19 +64,29 @@ func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, exp
 	if len(invite.Body.Seeds) == 0 {
 		invite.Body.Seeds = desc.Body.Seeds
 	}
-	if err := invite.validate(time.Now()); err != nil {
-		return invite, err
+	return invite.sign(dir, desc, time.Now())
+}
+
+// WithWireGuardDirectory refreshes a live invite without changing its token or lifetime.
+func (i Invite) WithWireGuardDirectory(dir string, desc Descriptor, directory WireGuardDirectory, now time.Time) (Invite, error) {
+	i.Body.Directory = directory
+	return i.sign(dir, desc, now)
+}
+
+func (i Invite) sign(dir string, desc Descriptor, now time.Time) (Invite, error) {
+	if err := i.validate(now); err != nil {
+		return i, err
 	}
 	key, err := loadSigningKey(dir, desc)
 	if err != nil {
-		return invite, err
+		return i, err
 	}
-	message, err := signedBytes(inviteDomain, invite.Body)
+	message, err := signedBytes(inviteDomain, i.Body)
 	if err != nil {
-		return invite, err
+		return i, err
 	}
-	invite.Signature = ed25519.Sign(key, message)
-	return invite, nil
+	i.Signature = ed25519.Sign(key, message)
+	return i, nil
 }
 
 func ParseInvite(raw []byte, expectedID string, now time.Time) (Invite, Descriptor, error) {
@@ -106,6 +122,14 @@ func (i Invite) validate(now time.Time) error {
 	}
 	if i.Body.WireGuard && !ValidWireGuardIP(endpoint.Hostname()) {
 		return errors.New("WireGuard enrollment requires a private tunnel IPv4 address")
+	}
+	if i.Body.Directory.Configured() {
+		if !i.Body.WireGuard {
+			return errors.New("WireGuard directory settings require WireGuard networking")
+		}
+		if normalized, err := i.Body.Directory.Normalize(); err != nil || normalized != i.Body.Directory {
+			return errors.New("invalid WireGuard directory settings")
+		}
 	}
 	if len(i.Body.Seeds) == 0 || len(i.Body.Seeds) > 16 {
 		return errors.New("provide one to sixteen discovery seeds")

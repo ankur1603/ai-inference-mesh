@@ -139,14 +139,22 @@ func OpenIssuer(invite cluster.Invite, ca Authority, dir string) (*Issuer, error
 	return i, nil
 }
 
-// ManageInvites configures rotation before the issuer begins serving requests.
+// ManageInvites configures a source for downloads and expired invite rotation.
+// The source may reuse a current invite when its settings have not changed.
 func (i *Issuer) ManageInvites(raw []byte, renew func(time.Time) (cluster.Invite, []byte, error)) {
 	i.inviteRaw, i.renew = raw, renew
 }
 
 func (i *Issuer) rotateInvite() error {
 	now := i.now()
-	if now.Before(i.invite.Body.Expires) || i.renew == nil {
+	if now.Before(i.invite.Body.Expires) {
+		return nil
+	}
+	return i.refreshInvite(now)
+}
+
+func (i *Issuer) refreshInvite(now time.Time) error {
+	if i.renew == nil {
 		return nil
 	}
 	invite, raw, err := i.renew(now)
@@ -160,7 +168,7 @@ func (i *Issuer) rotateInvite() error {
 func (i *Issuer) DownloadInvite() ([]byte, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if err := i.rotateInvite(); err != nil {
+	if err := i.refreshInvite(i.now()); err != nil {
 		return nil, err
 	}
 	return slices.Clone(i.inviteRaw), nil

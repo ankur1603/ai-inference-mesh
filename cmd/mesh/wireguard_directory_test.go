@@ -1,0 +1,85 @@
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"ai-inference-mesh/internal/cluster"
+)
+
+func TestUpdateOwnerWireGuardDirectory(t *testing.T) {
+	d := &devicePortal{dir: t.TempDir(), token: "form-token", owner: &ownerSettings{Name: "Home", IP: "10.77.0.10", Mode: "private", WireGuard: true}}
+	d.stopOwner = func() { t.Fatal("saving directory settings stopped the owner") }
+	desc, err := cluster.Create(d.author(), "Home", []string{"/ip4/10.77.0.10/tcp/41001/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOwnerSettings(d.author(), *d.owner); err != nil {
+		t.Fatal(err)
+	}
+	issuer, closeIssuer, err := openIssuer(context.Background(), enrollmentConfig{
+		author: d.author(), listen: "127.0.0.1:0", endpoint: "https://10.77.0.10:8094", mode: "private", wireGuard: true,
+		directory: d.ownerDirectory,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeIssuer()
+	download := func() cluster.Invite {
+		t.Helper()
+		res := httptest.NewRecorder()
+		issuer.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/members/invite", nil))
+		if res.Code != http.StatusOK {
+			t.Fatalf("download returned %d: %s", res.Code, res.Body)
+		}
+		invite, _, err := cluster.ParseInvite(res.Body.Bytes(), desc.Body.ID, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return invite
+	}
+	old := download()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := base64.StdEncoding.EncodeToString(pub)
+	submit := func(primary, backup string) *httptest.ResponseRecorder {
+		form := url.Values{"token": {d.token}, "action": {"directory"}, "directory_primary": {primary},
+			"directory_backup": {backup}, "directory_authority": {authority}}
+		req := httptest.NewRequest(http.MethodPost, "/create", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		res := httptest.NewRecorder()
+		d.create(res, req)
+		return res
+	}
+	if res := submit("http://primary.example.com", ""); res.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected invalid directory to be rejected, got %d", res.Code)
+	}
+	if res := submit("https://PRIMARY.example.com:443/", "https://backup.example.com/"); res.Code != http.StatusSeeOther {
+		t.Fatalf("save returned %d: %s", res.Code, res.Body)
+	}
+	want := cluster.WireGuardDirectory{PrimaryURL: "https://primary.example.com", BackupURL: "https://backup.example.com", AuthorityKey: authority}
+	saved, err := readOwnerSettings(d.author())
+	if err != nil || saved.Directory != want {
+		t.Fatalf("directory was not saved: %v", err)
+	}
+	updated := download()
+	if updated.Body.Directory != want || updated.Body.Token != old.Body.Token || !updated.Body.Expires.Equal(old.Body.Expires) {
+		t.Fatal("expected updated signed invite with the current token and expiration")
+	}
+	res := httptest.NewRecorder()
+	d.downloadOwnerDirectory(res, httptest.NewRequest(http.MethodGet, "/create/wireguard-directory", nil))
+	var exported cluster.WireGuardDirectory
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &exported) != nil || exported != want {
+		t.Fatalf("unexpected directory export: %d %s", res.Code, res.Body)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"runtime"
 
+	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/hostinfo"
 )
@@ -17,12 +18,13 @@ var createHTML string
 var createPage = template.Must(ParseDevicePage(template.New("create").Funcs(template.FuncMap{"memorySize": memorySize}), createHTML+workerResourcesHTML))
 
 type CreateView struct {
-	Token, Error, Name, Mode, IP, WireGuardIP       string
-	Saved, Starting, Joined, Managed, ResourceSaved bool
-	DetectedIP                                      string
-	PeerIPError                                     bool
-	WireGuard                                       bool
-	Resources                                       resourceView
+	Token, Error, Name, Mode, IP, WireGuardIP                       string
+	Saved, Starting, Joined, Managed, ResourceSaved, DirectorySaved bool
+	DetectedIP                                                      string
+	PeerIPError                                                     bool
+	WireGuard                                                       bool
+	Directory                                                       cluster.WireGuardDirectory
+	Resources                                                       resourceView
 }
 
 func (v *CreateView) SetResources(resources enrollment.WorkerResources) {

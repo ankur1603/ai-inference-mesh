@@ -45,6 +45,7 @@ type enrollmentView struct {
 	Mode, Token, Error, Name, Cluster, Status string
 	ClusterID                                 string
 	Resources                                 resourceView
+	Directory                                 cluster.WireGuardDirectory
 }
 
 type resourceView struct {
@@ -260,7 +261,15 @@ func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnr
 		}
 	}()
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, r *http.Request) { join.page(w, r, http.StatusOK, "") })
+	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("download") == "wireguard-directory" {
+			join.mu.Lock()
+			defer join.mu.Unlock()
+			DownloadWireGuardDirectory(w, r, join.directorySettings())
+			return
+		}
+		join.page(w, r, http.StatusOK, "")
+	})
 	mux.HandleFunc("POST /enroll", join.submit)
 	return mux, func() { cancel(); <-done }, nil
 }
@@ -334,6 +343,15 @@ func (j *joining) step(ctx context.Context) {
 	}
 }
 
+// directorySettings is read while holding j.mu, after the invite has been verified.
+func (j *joining) directorySettings() cluster.WireGuardDirectory {
+	if job := j.job; job != nil && job.Invite.Body.WireGuard && job.Status.State != enrollment.Rejected &&
+		(job.Status.State == enrollment.Approved || time.Now().Before(job.Invite.Body.Expires)) {
+		return job.Invite.Body.Directory
+	}
+	return cluster.WireGuardDirectory{}
+}
+
 func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -347,7 +365,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		}
 	}
 	view := enrollmentView{CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
-		ClusterID: id, Resources: resourceView{CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory,
+		ClusterID: id, Directory: j.directorySettings(), Resources: resourceView{CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory,
 			WorkerResources: enrollment.WorkerResources{DiskMiB: 32768}}}
 	if message == "" {
 		view.Error = j.err
