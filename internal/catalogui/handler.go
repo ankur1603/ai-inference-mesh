@@ -49,7 +49,7 @@ type catalogView struct {
 	Kind, Source, RevisionName, StageCount string
 	Revision                               uint64
 	Models                                 []cluster.Model
-	Saved, Removed                         bool
+	Saved, Removed, AddOpen                bool
 	Chat                                   chatView
 	Access                                 accessView
 	Navigation                             navigationView
@@ -57,7 +57,10 @@ type catalogView struct {
 
 func (e editor) show(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	e.render(w, r, http.StatusOK, catalogView{Saved: query.Get("saved") == "1", Removed: query.Get("removed") == "1", RevisionName: "main"})
+	e.render(w, r, http.StatusOK, catalogView{
+		Saved: query.Get("saved") == "1", Removed: query.Get("removed") == "1",
+		AddOpen: query.Get("add") == "1", RevisionName: "main",
+	})
 }
 
 func (e editor) save(w http.ResponseWriter, r *http.Request) {
@@ -89,10 +92,11 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := catalogView{
-		Alias:  strings.TrimSpace(r.PostForm.Get("alias")),
-		Path:   strings.TrimSpace(r.PostForm.Get("manifest")),
-		Kind:   r.PostForm.Get("type"),
-		Source: r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
+		AddOpen: true,
+		Alias:   strings.TrimSpace(r.PostForm.Get("alias")),
+		Path:    strings.TrimSpace(r.PostForm.Get("manifest")),
+		Kind:    r.PostForm.Get("type"),
+		Source:  r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
 	}
 	if view.Kind == "" {
 		view.Kind = "staged"

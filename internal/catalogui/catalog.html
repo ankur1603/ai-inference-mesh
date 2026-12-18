@@ -8,88 +8,134 @@
 </head>
 <body>
   {{template "shell" .Navigation}}
-  <main id="main">
+  <main id="main" class="catalog-page">
     {{template "breadcrumb" .Navigation}}
-    <header class="heading"><div>
-      <p>{{.Name}}</p>
+    <header class="heading">
       <h1>Model catalog</h1>
-      <div class="meta">
-        <span>Signed revision {{.Revision}}</span>
-        <a class="button secondary" href="#add-model">Add model</a>
-      </div>
-      <details>
-        <summary>Cluster ID</summary>
-        <code>{{.ID}}</code>
-      </details>
-    </div></header>
-    {{if .Saved}}<p class="notice" role="status">Model approved. Open Cluster status to see when workers are ready.</p>{{end}}
+      <nav class="actions" aria-label="Catalog actions">
+        <a class="button secondary" href="/catalog/status">Check serving status</a>
+        {{if and .Models (not .AddOpen)}}<a class="button" href="/catalog?add=1#add-model">Add model</a>{{end}}
+      </nav>
+    </header>
+
+    {{if .Saved}}<p class="notice" role="status">Model approved. <a href="/catalog/status">Check worker coverage</a> to see when it can serve requests.</p>{{end}}
     {{if .Removed}}<p class="notice" role="status">Model removed from the cluster catalog.</p>{{end}}
-    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-    <div class="grid">
-      <section>
-        <h2>Approved models</h2>
-        {{if .Models}}
-          <div class="table-scroll"><table>
-            <thead><tr><th scope="col">Model ID</th><th scope="col">Serving</th><th scope="col">Bundle SHA-256</th><th scope="col">Actions</th></tr></thead>
-            <tbody>
-              {{range .Models}}
-              <tr>
-                <td>{{.Alias}}</td><td>{{if eq .Capability "whole_text"}}Whole text model{{else if .Capability}}{{.Capability}}{{else}}{{.Stages}} stages{{end}}{{if .HubRepo}}<br><span class="hint">{{.HubRepo}} @ {{.HubRevision}}</span>{{else if .ArtifactURL}}<br><span class="hint">Downloadable</span>{{end}}</td><td><code>{{.Bundle}}</code></td>
-                <td>
-                  <details>
-                    <summary aria-label="Idle behavior for {{.Alias}}">Idle behavior</summary>
-                    <form method="post" action="/catalog">
-                      <input type="hidden" name="token" value="{{$.Token}}">
-                      <input type="hidden" name="action" value="residency">
-                      <input type="hidden" name="alias" value="{{.Alias}}">
-                      <label class="choice"><input type="checkbox" name="scale_to_zero"{{if .ScaleToZero}} checked{{end}}> Allow all stages to unload when idle</label>
-                      <p class="hint">The next request may wait for stages to reload. Enable this after updating all cluster peers.</p>
-                      <button type="submit">Save idle behavior</button>
-                    </form>
-                  </details>
-                  <details>
-                    <summary aria-label="Remove {{.Alias}}">Remove</summary>
-                    <p>Stop serving {{.Alias}} on this cluster?</p>
-                    <form method="post" action="/catalog">
-                      <input type="hidden" name="token" value="{{$.Token}}">
-                      <input type="hidden" name="action" value="remove">
-                      <input type="hidden" name="alias" value="{{.Alias}}">
-                      <button type="submit">Remove model</button>
-                    </form>
-                  </details>
-                </td>
-              </tr>
-              {{end}}
-            </tbody>
-          </table></div>
-        {{else}}<p class="hint">Approve the first model for this cluster.</p>{{end}}
-      </section>
-      <section id="add-model">
-        <h2>Add a model to this cluster</h2>
-        <form class="form-fields" method="post" action="/catalog">
-          <input type="hidden" name="token" value="{{.Token}}">
-          <input type="hidden" name="type" value="staged">
-          <input type="hidden" name="source" value="hub">
-          <label for="manifest">Hugging Face repository or URL</label>
-          <input id="manifest" name="manifest" value="{{.Path}}" placeholder="mlx-community/Qwen3-0.6B-4bit" required>
-          <p class="hint">Use a public MLX Qwen3 or full-attention Llama checkpoint.</p>
-          <label for="alias">Model ID</label>
-          <input id="alias" name="alias" value="{{.Alias}}" placeholder="Defaults to the repository name">
-          <p class="hint">Reusing a model ID updates its existing entry.</p>
-          <details{{if .Error}} open{{end}}>
-            <summary>Revision and stages</summary>
-            <label for="revision">Revision</label>
-            <input id="revision" name="revision" value="{{.RevisionName}}" placeholder="main">
-            <label for="stages">Number of stages (optional)</label>
-            <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto">
-            <p class="hint">Auto picks the fewest stages that fit the offered capacity. Enter a number to choose the split explicitly.</p>
-          </details>
-          <button type="submit">Approve model</button>
-        </form>
-      </section>
-    </div>
-    {{template "chat" .Chat}}
-    {{template "access" .Access}}
+    {{if and .Error (not .AddOpen)}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+
+    {{if or .AddOpen (not .Models)}}
+    <section id="add-model" class="catalog-add section-gap" aria-labelledby="catalog-add-title">
+      <h2 id="catalog-add-title">Add a model from Hugging Face</h2>
+      {{if and .Error .AddOpen}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+      {{template "catalog-add-form" .}}
+    </section>
+    {{end}}
+
+    <section class="section-gap" aria-labelledby="catalog-models-title">
+      <header class="section-heading">
+        <h2 id="catalog-models-title">Approved models <span class="pill">{{len .Models}}</span></h2>
+        <details class="catalog-revision">
+          <summary>Signed revision {{.Revision}}</summary>
+          <div><span class="muted">Cluster ID</span><code>{{.ID}}</code></div>
+        </details>
+      </header>
+      {{if .Models}}
+      {{template "catalog-models" .}}
+      {{else}}<p class="muted">Models appear here after you approve them.</p>{{end}}
+    </section>
+
+    <details class="catalog-support panel section-gap">
+      <summary>Test chat and API access</summary>
+      {{template "chat" .Chat}}
+      {{template "access" .Access}}
+    </details>
   </main>
 </body>
 </html>
+
+{{define "catalog-add-form"}}
+<form class="form-fields catalog-add-form" method="post" action="/catalog">
+  <input type="hidden" name="token" value="{{.Token}}">
+  <input type="hidden" name="type" value="staged">
+  <input type="hidden" name="source" value="hub">
+  <div class="field">
+    <label for="manifest">Hugging Face repository or URL</label>
+    <input id="manifest" name="manifest" value="{{.Path}}" placeholder="mlx-community/Qwen3-0.6B-4bit" aria-describedby="catalog-source-help" required>
+    <p id="catalog-source-help" class="hint">Choose a public MLX Qwen3 or full-attention Llama checkpoint.</p>
+  </div>
+  <div class="field">
+    <label for="alias">Model ID <span class="hint">(optional)</span></label>
+    <input id="alias" name="alias" value="{{.Alias}}" placeholder="Defaults to the repository name" aria-describedby="catalog-alias-help">
+    <p id="catalog-alias-help" class="hint">Use this ID in API requests. Reusing an ID updates that model.</p>
+  </div>
+  <details{{if or .Error .StageCount}} open{{end}}>
+    <summary>Revision and stage count</summary>
+    <div class="catalog-advanced">
+      <div class="field">
+        <label for="revision">Revision</label>
+        <input id="revision" name="revision" value="{{.RevisionName}}" placeholder="main">
+      </div>
+      <div class="field">
+        <label for="stages">Stages</label>
+        <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto" aria-describedby="catalog-stages-help">
+      </div>
+    </div>
+    <p id="catalog-stages-help" class="hint">Auto uses the fewest stages that fit the resources workers offer.</p>
+  </details>
+  <div class="actions">
+    <button type="submit">Approve model</button>
+    {{if .Models}}<a class="button secondary" href="/catalog">Cancel</a>{{end}}
+  </div>
+</form>
+{{end}}
+
+{{define "catalog-models"}}
+<ul class="catalog-models">
+{{range $model := .Models}}
+<li class="catalog-model">
+  <div class="catalog-model-summary">
+    <div class="catalog-model-name">
+      <h3>{{$model.Alias}}</h3>
+      {{if $model.HubRepo}}<p class="muted">{{$model.HubRepo}}</p>{{else if $model.ArtifactURL}}<p class="muted">Published bundle</p>{{end}}
+    </div>
+    <ul class="catalog-model-facts">
+      <li><span class="pill">{{if eq $model.Capability "whole_text"}}Whole text model{{else if $model.Capability}}{{$model.Capability}}{{else}}{{$model.Stages}} {{if eq $model.Stages 1}}stage{{else}}stages{{end}}{{end}}</span></li>
+      <li class="muted">{{if $model.ScaleToZero}}Can fully unload when idle{{else}}Keep stages available when idle{{end}}</li>
+    </ul>
+  </div>
+  <details class="catalog-model-manage">
+    <summary aria-label="Manage {{$model.Alias}}">Manage model</summary>
+    <div class="catalog-model-options">
+      <div>
+        <h4>Idle behavior</h4>
+        <form class="form-fields" method="post" action="/catalog">
+          <input type="hidden" name="token" value="{{$.Token}}">
+          <input type="hidden" name="action" value="residency">
+          <input type="hidden" name="alias" value="{{$model.Alias}}">
+          <label class="choice"><input type="checkbox" name="scale_to_zero"{{if $model.ScaleToZero}} checked{{end}}> Allow all stages to unload when idle</label>
+          <p class="hint">The next request may wait for stages to reload. Enable this after updating all cluster peers.</p>
+          <button class="secondary" type="submit">Save idle behavior</button>
+        </form>
+      </div>
+      <div>
+        <h4>Bundle details</h4>
+        <dl class="catalog-bundle">
+          {{if $model.HubRevision}}<dt>Hugging Face revision</dt><dd><code>{{$model.HubRevision}}</code></dd>{{end}}
+          <dt>Bundle SHA-256</dt><dd><code>{{$model.Bundle}}</code></dd>
+        </dl>
+        <details class="details">
+          <summary class="text-danger" aria-label="Remove {{$model.Alias}}">Remove model</summary>
+          <p>Stop serving {{$model.Alias}} on this cluster?</p>
+          <form method="post" action="/catalog">
+            <input type="hidden" name="token" value="{{$.Token}}">
+            <input type="hidden" name="action" value="remove">
+            <input type="hidden" name="alias" value="{{$model.Alias}}">
+            <button class="danger" type="submit">Confirm removal</button>
+          </form>
+        </details>
+      </div>
+    </div>
+  </details>
+</li>
+{{end}}
+</ul>
+{{end}}

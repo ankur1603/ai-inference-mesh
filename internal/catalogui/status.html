@@ -31,27 +31,29 @@
       <div class="model-heading">
         <h2>{{.Model}}</h2>
         <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
-        {{if .Redundancy}}<span class="muted" title="Based on ready routes after removing each reported host">{{.Redundancy}}</span>{{end}}
+        {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
       {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>
-      {{if .Stages}}
-      <div class="table-scroll"><table>
-        <thead><tr><th scope="col">{{if .Kind}}Slot{{else}}Stage{{end}}</th><th scope="col">Availability</th><th scope="col">QUIC peers</th></tr></thead>
-        <tbody>
-          {{$model := .}}
-          {{range .Stages}}
-          <tr>
-            <th scope="row">{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</th>
-            <td>{{.State}}</td>
-            <td>{{if .Peers}}<ul class="peer-list">{{range .Peers}}<li>{{template "provider" .}}</li>{{end}}</ul>{{else}}<span class="muted">—</span>{{end}}</td>
-          </tr>
-          {{end}}
-        </tbody>
-      </table></div>
+      {{$model := .}}
+      {{range .Stages}}
+      <section class="coverage-stage">
+        <header class="coverage-stage-heading">
+          <h3>{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</h3>
+          <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
+          {{with .Peers}}<span class="hint">{{len .}} QUIC {{if eq (len .) 1}}peer{{else}}peers{{end}}</span>{{end}}
+        </header>
+        {{with .Peers}}
+        <ul class="quic-peer-grid" aria-label="QUIC peers">
+          {{range .}}{{template "quic-peer-card" .}}{{end}}
+        </ul>
+        {{end}}
+      </section>
       {{end}}
       {{if eq .Kind "whole_text"}}
-      <h3>Model cache peers</h3>
-      {{if .Caches}}<ul class="peer-list">{{range .Caches}}<li>{{template "provider" .}}</li>{{end}}</ul>{{else}}<p class="muted">No cache providers found.</p>{{end}}
+      <section class="coverage-stage">
+        <h3>Model cache peers</h3>
+        {{if .Caches}}<ul class="quic-peer-grid" aria-label="Model cache peers">{{range .Caches}}{{template "quic-peer-card" .}}{{end}}</ul>{{else}}<p class="muted">No cache providers found.</p>{{end}}
+      </section>
       {{end}}
     </section>
     {{else}}
@@ -69,12 +71,28 @@
   </main>
 </body>
 </html>
-{{define "provider"}}
+{{define "quic-peer-card"}}
+<li class="quic-peer-card">
+  <div class="quic-peer-heading">
+    <strong>{{with .Identity}}{{if .Name}}{{.Name}}{{else if .Host}}{{.Host}}{{else}}Unnamed peer{{end}}{{else}}Unidentified peer{{end}}</strong>
+    <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
+  </div>
   {{with .Identity}}
-    {{if .Name}}<strong title="{{.ID}}">{{.Name}}</strong>{{end}}
-    {{if .Host}}<span>on {{.Host}}</span>{{end}}
-    {{with .Worker}}<span>{{.OS}}/{{.Arch}}{{if .Runtime}} · {{.Runtime}}{{end}}{{if .State}} · {{.State}}{{end}}</span>{{end}}
+    {{if or (and .Name .Host (ne .Name .Host)) .Worker}}
+    <ul class="quic-peer-meta">
+      {{if and .Name .Host (ne .Name .Host)}}<li>{{.Host}}</li>{{end}}
+      {{with .Worker}}
+        {{if or .OS .Arch}}<li>{{.OS}}{{if and .OS .Arch}}/{{end}}{{.Arch}}</li>{{end}}
+        {{if .Runtime}}<li>{{.Runtime}}</li>{{end}}
+        {{if .State}}<li>{{.State}}</li>{{end}}
+      {{end}}
+    </ul>
+    {{end}}
   {{end}}
-  <code>{{.Address}}</code> <span>{{.State}}</span>
-  {{if .SessionLimit}}<span>{{.ActiveSessions}} / {{.SessionLimit}} sessions</span>{{end}}
+  {{if .SessionLimit}}<p class="quic-peer-sessions"><strong>{{.ActiveSessions}} / {{.SessionLimit}}</strong> sessions active</p>{{end}}
+  <details class="quic-peer-address">
+    <summary>QUIC address</summary>
+    <code>{{.Address}}</code>
+  </details>
+</li>
 {{end}}
