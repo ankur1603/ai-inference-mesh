@@ -73,7 +73,9 @@ type devicePortal struct {
 func runDevicePortal(args []string) error {
 	flags := flag.NewFlagSet("mesh portal", flag.ContinueOnError)
 	dir := flags.String("dir", "", "local Mesh state directory (defaults to device under MESH_DATA_DIR or the platform data directory)")
-	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address")
+	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address (automatic fallback unless explicitly set)")
+	openBrowser := flags.Bool("open-browser", false, "open the dashboard in the default browser on Windows")
+	printPort := flags.Bool("print-port", false, "print the bound local portal port to stdout")
 	metrics := flags.String("metrics-listen", "", "optional loopback listener for local Prometheus metrics")
 	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
 	launcher := flags.String("managed-launcher", "", "path to the saved-cluster launcher (automatically discovered from the checkout for the default device)")
@@ -133,6 +135,26 @@ func runDevicePortal(args []string) error {
 		return fmt.Errorf("lock local Mesh state: %w", err)
 	}
 	defer lock.Close()
+
+	// Bind before starting workers or changing the saved device profile.
+	var listener net.Listener
+	label := "Mesh portal"
+	if containerQUIC != "" {
+		label = "Mesh container portal"
+		listener, err = net.Listen("tcp", *listen)
+	} else {
+		automatic := true
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "listen" {
+				automatic = false
+			}
+		})
+		listener, err = listenLoopback(*listen, automatic)
+	}
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	admin, err := loadPortalAdmin(*dir)
 	if err != nil {
 		return err
@@ -199,10 +221,13 @@ func runDevicePortal(args []string) error {
 		defer closeJoin()
 		manualJoin = catalogui.JoinPortal(d.joinState())
 	}
-	if d.joinOnly {
-		return serveHTTPAt(ctx, *listen, "Mesh container portal", "/", d.routes(join, manualJoin), nil)
+	if *openBrowser && !d.joinOnly {
+		openWindowsDashboard(listener.Addr().String())
 	}
-	return serveAt(ctx, *listen, "Mesh portal", "/", d.routes(join, manualJoin), nil)
+	if *printPort {
+		fmt.Println(listener.Addr().(*net.TCPAddr).Port)
+	}
+	return serveBoundHTTP(ctx, listener, label, "/", d.routes(join, manualJoin), nil)
 }
 
 func (d *devicePortal) author() string    { return filepath.Join(d.dir, "owner") }

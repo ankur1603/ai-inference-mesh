@@ -8,6 +8,11 @@ on:
         required: true
         type: string
 
+      publish:
+        description: Publish the preview as a public GitHub release
+        type: boolean
+        default: false
+
 permissions:
   contents: write
 
@@ -42,6 +47,7 @@ jobs:
           Expand-Archive "$env:RUNNER_TEMP\mesh-release\$name.zip" $smoke
           $package = Join-Path $smoke $name
           $exe = Join-Path $package 'mesh.exe'
+          if (-not (Test-Path (Join-Path $package 'Open Mesh.cmd'))) { throw 'Missing Windows launcher' }
           if ((& $exe version) -ne $env:MESH_VERSION) { throw 'Incorrect Mesh version' }
           $runtime = Get-Content "$package\mesh-runtime.json" | ConvertFrom-Json
           $python = Join-Path $package $runtime.llama_cpp.python
@@ -68,7 +74,17 @@ jobs:
           } finally {
             if (-not $portal.HasExited) { Stop-Process -Id $portal.Id }
           }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.publish }}
+        with:
+          name: mesh-windows-x64
+          path: |
+            ${{ runner.temp }}/mesh-release/*.zip
+            ${{ runner.temp }}/mesh-release/*.sha256
+          retention-days: 5
+          compression-level: 0
       - name: Publish the verified ZIP and checksum
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

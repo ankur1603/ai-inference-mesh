@@ -1,0 +1,126 @@
+name: Mesh macOS
+on:
+  push:
+    tags: ['mesh-macos-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v7
+      - name: Build and test with 8086 occupied
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: |
+          go test ./cmd/mesh
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^mesh-macos-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            : "${SPARKLE_PUBLIC_KEY:?Set the repository variable SPARKLE_PUBLIC_KEY before tagging}"
+            export MESH_VERSION="${GITHUB_REF_NAME#mesh-macos-v}"
+          else
+            # Exercise the signed feed in CI without importing release keys.
+            SPARKLE_PRIVATE_KEY=$(openssl rand -base64 32)
+            export SPARKLE_PRIVATE_KEY
+            SPARKLE_PUBLIC_KEY=$(printf %s "$SPARKLE_PRIVATE_KEY" | xcrun swift -e '
+              import CryptoKit
+              import Foundation
+              let key = Data(base64Encoded: FileHandle.standardInput.readDataToEndOfFile())!
+              print(try Curve25519.Signing.PrivateKey(rawRepresentation: key).publicKey.rawRepresentation.base64EncodedString())')
+            export SPARKLE_PUBLIC_KEY
+          fi
+          macos/build.sh | tee "$RUNNER_TEMP/build.log"
+          app=$(tail -1 "$RUNNER_TEMP/build.log")
+          python3 macos/smoke.py "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/tested.zip"
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            macos/feed.sh "$RUNNER_TEMP/tested.zip" https://example.org/test/ "$RUNNER_TEMP/mesh.xml"
+            version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+            python3 macos/make_cask.py "$RUNNER_TEMP/tested.zip" "$RUNNER_TEMP/tap" \
+              --version "$version" --url https://example.org/test/Mesh.app.zip
+            ruby -c "$RUNNER_TEMP/tap/Casks/ai-inference-mesh.rb"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: tested-mesh
+          path: ${{ runner.temp }}/tested.zip
+          retention-days: 1
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mesh-macos-v')
+    needs: build
+    runs-on: macos-26
+    environment: macos-release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    concurrency: mesh-macos-publish
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-mesh
+          path: ${{ runner.temp }}
+      - name: Sign and notarize
+        env:
+          MAC_CERT_P12_BASE64: ${{ secrets.MAC_CERT_P12_BASE64 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          ditto -x -k "$RUNNER_TEMP/tested.zip" "$RUNNER_TEMP"
+          macos/notarize.sh "$RUNNER_TEMP/Mesh.app"
+      - name: Verify signed runtime and generate cask
+        run: |
+          app="$RUNNER_TEMP/Mesh.app"
+          "$app/Contents/Resources/runtime/python/bin/python3" -I -B -c 'import mlx.core, mlx_lm'
+          python3 macos/smoke.py "$app"
+          ditto -c -k --keepParent "$app" Mesh.app.zip
+          shasum -a 256 Mesh.app.zip > Mesh.app.zip.sha256
+          python3 macos/make_cask.py Mesh.app.zip tap --version "${GITHUB_REF_NAME#mesh-macos-v}" \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Mesh.app.zip"
+          ruby -c tap/Casks/ai-inference-mesh.rb
+      - name: Sign the Sparkle feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          macos/feed.sh Mesh.app.zip "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" tap/updates/mesh.xml
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes Mesh.app.zip Mesh.app.zip.sha256
+      - name: Update the shared tap
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          : "${GH_TOKEN:?Missing TAP_TOKEN}"
+          gh repo clone ankur1603/homebrew-tap "$RUNNER_TEMP/tap" -- --depth 1
+          mkdir -p "$RUNNER_TEMP/tap/updates"
+          cp tap/updates/mesh.xml "$RUNNER_TEMP/tap/updates/"
+          cp tap/Casks/ai-inference-mesh.rb "$RUNNER_TEMP/tap/Casks/"
+          cd "$RUNNER_TEMP/tap"
+          git add Casks/ai-inference-mesh.rb updates/mesh.xml
+          git -c user.name=github-actions -c user.email=github-actions[bot]@users.noreply.github.com commit -m "Mesh $GITHUB_REF_NAME"
+          gh auth setup-git
+          git push origin HEAD:main
