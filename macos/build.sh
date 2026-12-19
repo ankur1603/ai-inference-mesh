@@ -25,15 +25,12 @@ mkdir -p "$app/Contents/Frameworks"
 ditto "$tools/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp "$tools/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 xcrun swiftc -F "$tools" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' -O -target arm64-apple-macos13 -module-cache-path "$out/swift-cache" macos/main.swift -o "$app/Contents/MacOS/Mesh"
-unzip -q "$out/$name.zip" -d "$stage"
+unzip -q "$out/$name.zip" -x "$name/worker/*" -d "$stage"
 runtime="$app/Contents/Resources/runtime"
 mv "$stage/$name" "$runtime"
 # Always include current source even when reusing a portable Python archive.
 go build -trimpath -ldflags "-X main.version=$version" -o "$runtime/mesh" ./cmd/mesh
-for file in worker/*.py; do
-    case "$file" in worker/test_*|worker/vllm_stage_worker.py) continue;; esac
-    cp "$file" "$runtime/worker/"
-done
+python3 scripts/copy_worker.py "$runtime/worker"
 "$runtime/python/bin/python3" -I -B -c 'import mlx.core, mlx_lm'
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

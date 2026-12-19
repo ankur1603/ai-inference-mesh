@@ -1,7 +1,13 @@
 name: Mesh macOS
 on:
   pull_request:
-    paths: ['macos/**', 'cmd/mesh/**', '.github/workflows/mesh-macos.yml']
+    paths:
+      - 'macos/**'
+      - 'cmd/mesh/**'
+      - 'scripts/package_worker.py'
+      - 'scripts/copy_worker.py'
+      - 'worker/**'
+      - '.github/workflows/mesh-macos.yml'
   push:
     tags: ['mesh-macos-v*']
   workflow_dispatch:
@@ -50,6 +56,10 @@ jobs:
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/tested.zip"
           if [[ "$GITHUB_EVENT_NAME" != push ]]; then
             macos/feed.sh "$RUNNER_TEMP/tested.zip" https://example.org/test/ "$RUNNER_TEMP/mesh.xml"
+            version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+            python3 macos/make_cask.py "$RUNNER_TEMP/tested.zip" "$RUNNER_TEMP/tap" \
+              --version "$version" --url https://example.org/test/Mesh.app.zip
+            ruby -c "$RUNNER_TEMP/tap/Casks/ai-inference-mesh.rb"
           fi
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'

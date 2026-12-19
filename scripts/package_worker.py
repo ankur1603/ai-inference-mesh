@@ -13,6 +13,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from copy_worker import WORKER_DIR, copy_worker
 from install import ROOT, build_llama
 
 
@@ -20,7 +21,6 @@ TARGETS = {
     ("Darwin", "arm64"): ("darwin-arm64", "mlx"),
     ("Windows", "amd64"): ("windows-amd64", "llama.cpp"),
 }
-WORKER_DIR = ROOT / "worker"
 
 
 def output(*args, env=None):
@@ -70,10 +70,7 @@ def prepare_runtime(package, workspace, args, backend, windows):
     run("uv", "pip", "install", "--python", python, "--target", site_packages, "--only-binary", ":all:", "--link-mode", "copy",
         "-r", WORKER_DIR / requirements)
     worker = package / "worker"
-    worker.mkdir()
-    for path in WORKER_DIR.glob("*.py"):
-        if not path.name.startswith("test_") and path.name != "vllm_stage_worker.py":
-            shutil.copy2(path, worker / path.name)
+    copy_worker(worker)
     config = {"backend": backend, "python": python.relative_to(package).as_posix()}
     if backend == "mlx":
         key, script = "mlx", "mlx_worker.py"

@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import plistlib
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -23,6 +24,12 @@ if args.url:
 with zipfile.ZipFile(args.archive) as z:
     for path in ("Info.plist", "MacOS/Mesh", "Resources/runtime/mesh"):
         z.getinfo("Mesh.app/Contents/" + path)
+    info = plistlib.loads(z.read("Mesh.app/Contents/Info.plist"))
+if info.get("CFBundleShortVersionString") != args.version.split("-")[0]:
+    parser.error("Cask version differs from Mesh.app")
+updater = bool(info.get("SUPublicEDKey") and info.get("SUFeedURL"))
+if args.url and not updater:
+    parser.error("Public releases require a configured Sparkle updater")
 with args.archive.open("rb") as stream:
     digest = hashlib.file_digest(stream, "sha256").hexdigest()
 url = args.url or args.archive.resolve().as_uri()
@@ -37,7 +44,7 @@ target.write_text(f'''cask "ai-inference-mesh" do
   desc "Run distributed inference on a local network"
   homepage "https://github.com/ankur1603/ai-inference-mesh"
 
-  auto_updates true
+  auto_updates {str(updater).lower()}
   depends_on arch: :arm64
   depends_on macos: :tahoe
 
