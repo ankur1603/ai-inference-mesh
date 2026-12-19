@@ -388,25 +388,29 @@ func serveHTTP(ctx context.Context, address, label string, handler http.Handler,
 	return serveAt(ctx, address, label, "/v1", handler, workerDone)
 }
 
-func serveAt(ctx context.Context, address, label, path string, handler http.Handler, workerDone <-chan struct{}) error {
+func listenLoopback(address string, automatic bool) (net.Listener, error) {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
+		return nil, errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
 	}
-	return serveHTTPAt(ctx, address, label, path, handler, workerDone)
+	listener, err := net.Listen("tcp", address)
+	if automatic && errors.Is(err, portalAddressInUse) {
+		log.Printf("portal address %s busy, requesting a free loopback port", address)
+		return net.Listen("tcp", net.JoinHostPort(host, "0"))
+	}
+	return listener, err
 }
 
-func serveHTTPAt(ctx context.Context, address, label, path string, handler http.Handler, workerDone <-chan struct{}) error {
-	listener, err := net.Listen("tcp", address)
+func serveAt(ctx context.Context, address, label, path string, handler http.Handler, workerDone <-chan struct{}) error {
+	listener, err := listenLoopback(address, false)
 	if err != nil {
 		return err
 	}
+	defer listener.Close()
 	return serveBoundHTTP(ctx, listener, label, path, handler, workerDone)
 }
 
 func serveBoundHTTP(ctx context.Context, listener net.Listener, label, path string, handler http.Handler, workerDone <-chan struct{}) error {
-	defer listener.Close()
-
 	server := &http.Server{
 		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return ctx },

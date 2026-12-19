@@ -134,6 +134,26 @@ func runDevicePortal(args []string) error {
 		return fmt.Errorf("lock local Mesh state: %w", err)
 	}
 	defer lock.Close()
+
+	// Bind before starting workers or changing the saved device profile.
+	var listener net.Listener
+	label := "Mesh portal"
+	if containerQUIC != "" {
+		label = "Mesh container portal"
+		listener, err = net.Listen("tcp", *listen)
+	} else {
+		automatic := true
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "listen" {
+				automatic = false
+			}
+		})
+		listener, err = listenLoopback(*listen, automatic)
+	}
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	admin, err := loadPortalAdmin(*dir)
 	if err != nil {
 		return err
@@ -200,36 +220,10 @@ func runDevicePortal(args []string) error {
 		defer closeJoin()
 		manualJoin = catalogui.JoinPortal(d.joinState())
 	}
-	if d.joinOnly {
-		return serveHTTPAt(ctx, *listen, "Mesh container portal", "/", d.routes(join, manualJoin), nil)
-	}
-	automatic := true
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "listen" {
-			automatic = false
-		}
-	})
-	listener, err := listenLocalPortal(*listen, automatic)
-	if err != nil {
-		return err
-	}
 	if *printPort {
 		fmt.Println(listener.Addr().(*net.TCPAddr).Port)
 	}
-	return serveBoundHTTP(ctx, listener, "Mesh portal", "/", d.routes(join, manualJoin), nil)
-}
-
-func listenLocalPortal(address string, automatic bool) (net.Listener, error) {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return nil, errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
-	}
-	listener, err := net.Listen("tcp", address)
-	if automatic && errors.Is(err, syscall.EADDRINUSE) {
-		log.Printf("portal address %s busy, requesting a free loopback port", address)
-		return net.Listen("tcp", net.JoinHostPort(host, "0"))
-	}
-	return listener, err
+	return serveBoundHTTP(ctx, listener, label, "/", d.routes(join, manualJoin), nil)
 }
 
 func (d *devicePortal) author() string    { return filepath.Join(d.dir, "owner") }
