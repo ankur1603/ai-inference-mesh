@@ -401,6 +401,10 @@ func serveHTTPAt(ctx context.Context, address, label, path string, handler http.
 	if err != nil {
 		return err
 	}
+	return serveBoundHTTP(ctx, listener, label, path, handler, workerDone)
+}
+
+func serveBoundHTTP(ctx context.Context, listener net.Listener, label, path string, handler http.Handler, workerDone <-chan struct{}) error {
 	defer listener.Close()
 
 	server := &http.Server{

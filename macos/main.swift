@@ -1,0 +1,191 @@
+import AppKit
+import ServiceManagement
+
+final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let files = FileManager.default
+    private let login = SMAppService.mainApp
+    private var portal: URL? {
+        didSet { dashboard.isEnabled = portal != nil }
+    }
+    private let dashboard = NSMenuItem()
+    private let home = FileManager.default.homeDirectoryForCurrentUser
+    private lazy var agent = home.appendingPathComponent("Library/LaunchAgents/org.ai-inference-mesh.startup.lan-portal.plist")
+    private lazy var logs = home.appendingPathComponent("Library/Logs/Mesh")
+    private lazy var log = logs.appendingPathComponent("portal.log")
+    private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let status = NSMenuItem()
+    private let launch = NSMenuItem()
+    private let restart = NSMenuItem()
+    private var child: Process?
+    private var restarting = false
+    private var quitting = false
+    private var oldAgent: Bool { files.fileExists(atPath: agent.path) }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item.button?.image = NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted", accessibilityDescription: "Mesh")
+            ?? NSImage(systemSymbolName: "network", accessibilityDescription: "Mesh")
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector, _ entry: NSMenuItem = NSMenuItem()) {
+            entry.title = title
+            entry.target = self
+            entry.action = action
+            menu.addItem(entry)
+        }
+        status.isEnabled = false
+        menu.addItem(status)
+        dashboard.isEnabled = false
+        add("Open Dashboard", #selector(openPortal), dashboard)
+        add("Show Logs", #selector(showLogs))
+        add("Restart Portal", #selector(restartPortal), restart)
+        menu.addItem(.separator())
+        add("Launch at Login", #selector(toggleLogin), launch)
+        add("Login Items Settings…", #selector(settings))
+        menu.addItem(.separator())
+        add("Quit Mesh", #selector(quit))
+        item.menu = menu
+        if CommandLine.arguments.contains("--enable-login") && login.status != .enabled {
+            toggleLogin()
+        }
+        start()
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.probe() }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        launch.state = login.status == .enabled ? .on : .off
+        launch.title = login.status == .requiresApproval ? "Approve in Login Items…" : "Launch at Login"
+        launch.isEnabled = !oldAgent
+        restart.title = child == nil ? "Start Portal" : "Restart Portal"
+        restart.isEnabled = !oldAgent && !restarting
+        probe()
+    }
+
+    private func report(_ message: String) {
+        status.title = message
+        item.button?.toolTip = message
+    }
+
+    private func probe() {
+        guard let portal, let process = child, process.isRunning, !restarting else { return }
+        var request = URLRequest(url: portal, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        request.httpMethod = "HEAD"
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            DispatchQueue.main.async {
+                guard self.child === process, process.isRunning, !self.restarting else { return }
+                self.report(response is HTTPURLResponse ? "Portal online · \(portal.port!)" : "Waiting for portal…")
+            }
+        }.resume()
+    }
+
+    private func start() {
+        guard child == nil, !quitting else { return }
+        guard !oldAgent else {
+            report("Portal managed by existing login agent")
+            return
+        }
+        do {
+            try files.createDirectory(at: logs, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if !files.fileExists(atPath: log.path) {
+                files.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            }
+            let output = try FileHandle(forWritingTo: log)
+            defer { try? output.close() }
+            try output.seekToEnd()
+            let runtime = Bundle.main.resourceURL!.appendingPathComponent("runtime")
+            let process = Process()
+            process.executableURL = runtime.appendingPathComponent("mesh")
+            process.arguments = ["portal", "-print-port"]
+            process.currentDirectoryURL = runtime
+            var environment = ProcessInfo.processInfo.environment
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"
+            environment["PYTHONNOUSERSITE"] = "1"
+            environment.removeValue(forKey: "MESH_RUNTIME_CONFIG")
+            process.environment = environment
+            let ports = Pipe()
+            process.standardOutput = ports
+            process.standardError = output
+            process.terminationHandler = { process in
+                DispatchQueue.main.async { self.exited(process) }
+            }
+            try process.run()
+            child = process
+            report("Starting portal…")
+            // Only trust the port reported by this child after it has bound the socket.
+            DispatchQueue.global().async {
+                let reader = ports.fileHandleForReading
+                var line = Data()
+                while line.count <= 5 {
+                    guard let byte = reader.readData(ofLength: 1).first else { return }
+                    if byte == 10 { break }
+                    line.append(byte)
+                }
+                guard let port = UInt16(String(decoding: line, as: UTF8.self)), port > 0 else { return }
+                DispatchQueue.main.async {
+                    guard self.child === process, process.isRunning, !self.restarting else { return }
+                    self.portal = URL(string: "http://127.0.0.1:\(port)/")
+                    self.report("Portal · \(port)")
+                    self.probe()
+                }
+            }
+        } catch {
+            report(error.localizedDescription)
+        }
+    }
+
+    private func exited(_ process: Process) {
+        guard child === process else { return }
+        portal = nil
+        child = nil
+        if quitting {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        } else if restarting {
+            restarting = false
+            start()
+        } else {
+            report("Portal stopped (\(process.terminationStatus)) · See logs")
+        }
+    }
+
+    @objc private func restartPortal() {
+        guard let process = child else { start(); return }
+        portal = nil
+        restarting = true
+        report("Restarting portal…")
+        if process.isRunning { process.terminate() }
+    }
+
+    @objc private func openPortal() {
+        if let portal, child?.isRunning == true { NSWorkspace.shared.open(portal) }
+    }
+    @objc private func showLogs() {
+        let path = oldAgent ? home.appendingPathComponent("Library/Application Support/AI Inference Mesh/device/lan-login.log") : log
+        NSWorkspace.shared.activateFileViewerSelecting([path])
+    }
+    @objc private func settings() { SMAppService.openSystemSettingsLoginItems() }
+    @objc private func toggleLogin() {
+        do {
+            switch login.status {
+            case .enabled: try login.unregister()
+            case .requiresApproval: settings()
+            default:
+                try login.register()
+                if login.status == .requiresApproval { settings() }
+            }
+        } catch {
+            NSAlert(error: error).runModal()
+        }
+    }
+    @objc private func quit() { NSApp.terminate(nil) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let process = child, process.isRunning else { return .terminateNow }
+        quitting = true
+        process.terminate()
+        return .terminateLater
+    }
+}
+
+let delegate = MeshApp()
+let app = NSApplication.shared
+app.delegate = delegate
+app.run()

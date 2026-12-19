@@ -73,7 +73,8 @@ type devicePortal struct {
 func runDevicePortal(args []string) error {
 	flags := flag.NewFlagSet("mesh portal", flag.ContinueOnError)
 	dir := flags.String("dir", "", "local Mesh state directory (defaults to device under MESH_DATA_DIR or the platform data directory)")
-	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address")
+	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address (automatic fallback unless explicitly set)")
+	printPort := flags.Bool("print-port", false, "print the bound local portal port to stdout")
 	metrics := flags.String("metrics-listen", "", "optional loopback listener for local Prometheus metrics")
 	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
 	launcher := flags.String("managed-launcher", "", "path to the saved-cluster launcher (automatically discovered from the checkout for the default device)")
@@ -202,7 +203,33 @@ func runDevicePortal(args []string) error {
 	if d.joinOnly {
 		return serveHTTPAt(ctx, *listen, "Mesh container portal", "/", d.routes(join, manualJoin), nil)
 	}
-	return serveAt(ctx, *listen, "Mesh portal", "/", d.routes(join, manualJoin), nil)
+	automatic := true
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "listen" {
+			automatic = false
+		}
+	})
+	listener, err := listenLocalPortal(*listen, automatic)
+	if err != nil {
+		return err
+	}
+	if *printPort {
+		fmt.Println(listener.Addr().(*net.TCPAddr).Port)
+	}
+	return serveBoundHTTP(ctx, listener, "Mesh portal", "/", d.routes(join, manualJoin), nil)
+}
+
+func listenLocalPortal(address string, automatic bool) (net.Listener, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return nil, errors.New("-listen must use a loopback IP, such as 127.0.0.1:8080")
+	}
+	listener, err := net.Listen("tcp", address)
+	if automatic && errors.Is(err, syscall.EADDRINUSE) {
+		log.Printf("portal address %s busy, requesting a free loopback port", address)
+		return net.Listen("tcp", net.JoinHostPort(host, "0"))
+	}
+	return listener, err
 }
 
 func (d *devicePortal) author() string    { return filepath.Join(d.dir, "owner") }
