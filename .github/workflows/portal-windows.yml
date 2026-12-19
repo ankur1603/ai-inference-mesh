@@ -1,7 +1,5 @@
 name: Windows portal
 on:
-  pull_request:
-    paths: ['cmd/mesh/**', '.github/workflows/portal-windows.yml']
   workflow_dispatch:
 
 permissions:

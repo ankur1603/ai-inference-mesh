@@ -70,8 +70,10 @@ and choose Launch at Login. Homebrew installation does not enable login startup.
 
 ## Signed release workflow
 
-Pull requests and manual runs of **Mesh macOS** build the application and test
-the bundled portal with 8086 occupied. They do not publish releases.
+Use local checks for routine changes. Pushes to branches and pull requests
+do not start builds. A manual run of **Mesh macOS** tests the bundled portal
+with 8086 occupied and exercises the feed with a temporary key. Only explicit
+release tags trigger the publication workflow.
 For a release, configure the GitHub environment `macos-release` with reviewers
 and restrict it to protected tags matching `mesh-macos-v*`. Set these secrets
 in that environment, never in the repository files.

@@ -1,13 +1,5 @@
 name: Mesh macOS
 on:
-  pull_request:
-    paths:
-      - 'macos/**'
-      - 'cmd/mesh/**'
-      - 'scripts/package_worker.py'
-      - 'scripts/copy_worker.py'
-      - 'worker/**'
-      - '.github/workflows/mesh-macos.yml'
   push:
     tags: ['mesh-macos-v*']
   workflow_dispatch:
