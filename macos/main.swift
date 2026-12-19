@@ -1,4 +1,5 @@
 import AppKit
+import Sparkle
 import ServiceManagement
 
 final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -14,6 +15,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var log = logs.appendingPathComponent("portal.log")
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let status = NSMenuItem()
+    private var updates: SPUStandardUpdaterController?
+    private let check = NSMenuItem()
+    private let automatic = NSMenuItem()
     private let launch = NSMenuItem()
     private let restart = NSMenuItem()
     private var child: Process?
@@ -40,6 +44,17 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Show Logs", #selector(showLogs))
         add("Restart Portal", #selector(restartPortal), restart)
         menu.addItem(.separator())
+        if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
+            updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
+                                                   userDriverDelegate: nil)
+            add("Check for Updates…", #selector(checkNow), check)
+            add("Automatically Check for Updates", #selector(toggleChecks), automatic)
+        } else {
+            check.title = "Local build · Updates unavailable"
+            check.isEnabled = false
+            menu.addItem(check)
+        }
+        menu.addItem(.separator())
         add("Launch at Login", #selector(toggleLogin), launch)
         add("Login Items Settings…", #selector(settings))
         menu.addItem(.separator())
@@ -53,6 +68,8 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        check.isEnabled = updates?.updater.canCheckForUpdates == true && !restarting
+        automatic.state = updates?.updater.automaticallyChecksForUpdates == true ? .on : .off
         launch.state = login.status == .enabled ? .on : .off
         launch.title = login.status == .requiresApproval ? "Approve in Login Items…" : "Launch at Login"
         launch.isEnabled = !oldAgent
@@ -153,6 +170,13 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restarting = true
         report("Restarting portal…")
         if process.isRunning { process.terminate() }
+    }
+
+    @objc private func checkNow() { updates?.checkForUpdates(nil) }
+    @objc private func toggleChecks() {
+        guard let updater = updates?.updater else { return }
+        updater.automaticallyChecksForUpdates.toggle()
+        automatic.state = updater.automaticallyChecksForUpdates ? .on : .off
     }
 
     @objc private func openPortal() {

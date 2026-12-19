@@ -25,5 +25,10 @@ for path in runtime.rglob("*"):
     if "Mach-O" in subprocess.check_output(["file", "-b", path], text=True):
         sign(path)
 
+framework = app / "Contents/Frameworks/Sparkle.framework"
+version = framework / "Versions/B"
+for helper in ("XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "Autoupdate", "Updater.app"):
+    sign(version / helper)
+sign(framework)
 sign(app)
 subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)

@@ -37,6 +37,7 @@ target.write_text(f'''cask "ai-inference-mesh" do
   desc "Run distributed inference on a local network"
   homepage "https://github.com/ankur1603/ai-inference-mesh"
 
+  auto_updates true
   depends_on arch: :arm64
   depends_on macos: :tahoe
 

@@ -16,7 +16,15 @@ mkdir -p "$app/Contents/"{MacOS,Resources}
 cp macos/Info.plist "$app/Contents/"
 plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$app/Contents/Info.plist"
-xcrun swiftc -O -target arm64-apple-macos13 -module-cache-path "$out/swift-cache" macos/main.swift -o "$app/Contents/MacOS/Mesh"
+tools=$(macos/sparkle.sh)
+if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then
+    [[ "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || exit 2
+    plutil -insert SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$app/Contents/Info.plist"
+fi
+mkdir -p "$app/Contents/Frameworks"
+ditto "$tools/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cp "$tools/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
+xcrun swiftc -F "$tools" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' -O -target arm64-apple-macos13 -module-cache-path "$out/swift-cache" macos/main.swift -o "$app/Contents/MacOS/Mesh"
 unzip -q "$out/$name.zip" -d "$stage"
 runtime="$app/Contents/Resources/runtime"
 mv "$stage/$name" "$runtime"

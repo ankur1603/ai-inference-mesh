@@ -90,3 +90,28 @@ accepted ticket, checks Gatekeeper, repeats the runtime tests, publishes a
 release and updates the cask. Only run notarize.sh on disposable CI runners,
 as it sets the user keychain search list. If only the tap update fails, use
 the exact published ZIP and URL with make_cask.py instead of rebuilding.
+
+## Sparkle updates
+
+Release builds check daily by default. The menu allows manual checks and
+disabling scheduled checks. Installation requires a user decision. Wait for
+active inference to finish before agreeing to restart. The app does not yet
+coordinate draining with other peers. Local builds without a configured
+public key leave the updater disabled. The cask declares `auto_updates true`
+so ordinary Homebrew upgrades leave app updates to Sparkle.
+
+Run `tools=$(macos/sparkle.sh)` then `"$tools/bin/generate_keys" --account mesh`
+on a trusted development Mac. Save the public key as the Actions repository
+variable `SPARKLE_PUBLIC_KEY`. Export the matching key with the tool's
+`--account mesh -x` option to a protected temporary file. Store the exported
+value as the `SPARKLE_PRIVATE_KEY` secret in the protected macos-release
+environment. Keep a secure backup and remove the temporary export.
+These keys are separate from the Apple Developer ID certificate.
+
+The release workflow signs the stapled ZIP and appcast with Sparkle, checks
+the enclosure against the key inside Mesh.app, and commits the feed and cask
+together in the tap. Never edit the generated XML by hand. Only tag stable
+versions for this feed. Preserve the increasing CFBundleVersion sequence
+when moving the workflow. Each new feed advertises the latest complete ZIP.
+If publishing the tap fails, regenerate the feed with macos/feed.sh from
+the exact published archive and tag URL prefix ending in a slash.
