@@ -123,6 +123,9 @@ def build(args):
         package.mkdir()
         config = prepare_runtime(package, workspace, args, backend, windows)
         executable = "mesh.exe" if windows else "mesh"
+        if windows:
+            launcher = (ROOT / "scripts/Open Mesh.cmd").read_text(encoding="ascii")
+            (package / "Open Mesh.cmd").write_text(launcher, encoding="ascii", newline="\r\n")
         goos, goarch = platform_id.split("-")
         subprocess.run(["go", "build", "-trimpath", "-ldflags", f"-X main.version={args.version}",
                         "-o", str(package / executable), "./cmd/mesh"], cwd=ROOT, check=True,

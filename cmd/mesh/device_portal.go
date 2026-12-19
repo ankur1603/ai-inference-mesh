@@ -74,6 +74,7 @@ func runDevicePortal(args []string) error {
 	flags := flag.NewFlagSet("mesh portal", flag.ContinueOnError)
 	dir := flags.String("dir", "", "local Mesh state directory (defaults to device under MESH_DATA_DIR or the platform data directory)")
 	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address (automatic fallback unless explicitly set)")
+	openBrowser := flags.Bool("open-browser", false, "open the dashboard in the default browser on Windows")
 	printPort := flags.Bool("print-port", false, "print the bound local portal port to stdout")
 	metrics := flags.String("metrics-listen", "", "optional loopback listener for local Prometheus metrics")
 	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
@@ -219,6 +220,9 @@ func runDevicePortal(args []string) error {
 		}
 		defer closeJoin()
 		manualJoin = catalogui.JoinPortal(d.joinState())
+	}
+	if *openBrowser && !d.joinOnly {
+		openWindowsDashboard(listener.Addr().String())
 	}
 	if *printPort {
 		fmt.Println(listener.Addr().(*net.TCPAddr).Port)
