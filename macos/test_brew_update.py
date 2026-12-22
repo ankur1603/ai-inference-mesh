@@ -18,7 +18,7 @@ class BrewUpdate(unittest.TestCase):
             brew.write_text("""#!/bin/bash
 echo "$@" >> calls
 case "$1" in
-  list) if [[ -f updated ]]; then echo 'mesh 2'; else echo 'mesh 1'; fi ;;
+  list) [[ "$4" == ai-inference-mesh ]] || exit 1; if [[ -f updated ]]; then echo 'mesh 2'; else echo 'mesh 1'; fi ;;
   update) [[ "$CASE" != offline ]] ;;
   outdated) if [[ "$CASE" == upgrade ]]; then echo ai-inference-mesh; exit 1; fi ;;
   upgrade) touch updated ;;

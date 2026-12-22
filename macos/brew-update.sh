@@ -9,16 +9,16 @@ cask=ankur1603/tap/ai-inference-mesh
 app=/Applications/Mesh.app
 # Avoid touching a different copy of the app or installing a missing cask.
 [[ "$1" == "$app" && -x "$brew" ]]
-before=$("$brew" list --cask --versions "$cask")
+before=$("$brew" list --cask --versions ai-inference-mesh)
 [[ -n "$before" ]]
 "$brew" update --quiet
 # A named outdated cask returns status 1 along with its name.
-outdated=$("$brew" outdated --quiet --cask "$cask") || {
+outdated=$("$brew" outdated --quiet --cask ai-inference-mesh) || {
     [[ $? == 1 && -n "$outdated" ]] || exit 1
 }
 [[ -n "$outdated" ]] || exit 0
 "$brew" upgrade --cask "$cask"
-after=$("$brew" list --cask --versions "$cask")
+after=$("$brew" list --cask --versions ai-inference-mesh)
 [[ -n "$after" && "$before" != "$after" && -x "$app/Contents/MacOS/Mesh" ]]
 # A distinct success status lets the menu show that a relaunch is pending.
 exit 10
