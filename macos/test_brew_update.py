@@ -1,0 +1,41 @@
+"""Exercise the preview updater against a fake Homebrew without changing installed apps."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+class BrewUpdate(unittest.TestCase):
+    def test_updates(self):
+        script = Path(__file__).with_name("brew-update.sh").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "Mesh.app/Contents/MacOS/Mesh"
+            binary.parent.mkdir(parents=True)
+            binary.touch(mode=0o755)
+            brew = root / "brew"
+            brew.write_text("""#!/bin/bash
+echo "$@" >> calls
+case "$1" in
+  list) if [[ -f updated ]]; then echo 'mesh 2'; else echo 'mesh 1'; fi ;;
+  update) [[ "$CASE" != offline ]] ;;
+  outdated) if [[ "$CASE" == upgrade ]]; then echo ai-inference-mesh; exit 1; fi ;;
+  upgrade) touch updated ;;
+  *) exit 2 ;;
+esac
+""")
+            brew.chmod(0o755)
+            script = script.replace("/opt/homebrew/bin/brew", str(brew)).replace("/Applications/Mesh.app", str(root / "Mesh.app"))
+            for case, status in (("current", 0), ("offline", 1), ("upgrade", 10)):
+                calls = root / "calls"
+                calls.write_text("")
+                proc = subprocess.run(["/bin/bash", "-c", script, "update", str(root / "Mesh.app")],
+                                      cwd=root, env=dict(os.environ, CASE=case))
+                self.assertEqual(proc.returncode, status)
+                upgrades = [line for line in calls.read_text().splitlines() if line.startswith("upgrade ")]
+                self.assertEqual(upgrades, ["upgrade --cask ankur1603/tap/ai-inference-mesh"] if case == "upgrade" else [])
+
+
+if __name__ == "__main__":
+    unittest.main()

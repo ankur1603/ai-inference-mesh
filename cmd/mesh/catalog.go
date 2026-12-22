@@ -29,6 +29,8 @@ func runCluster(args []string) error {
 	dir := flags.String("dir", "", "cluster state directory")
 	var execute func() error
 	switch args[0] {
+	case "wireguard-invite":
+		return runWireGuardInvite(args[1:])
 	case "create":
 		name := flags.String("name", "", "cluster name")
 		seeds := flags.String("seeds", "", "comma-separated bootstrap multiaddresses with peer IDs")

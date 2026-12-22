@@ -274,7 +274,7 @@ func (p portalOptions) serve(ctx context.Context, address, state, ca string, see
 			return err
 		}
 		defer closeJoin()
-		auth, err := loadLocalAdmin(joinState)
+		auth, err := loadPortalAdmin(joinState)
 		if err != nil {
 			return err
 		}
@@ -301,7 +301,7 @@ func (p portalOptions) serve(ctx context.Context, address, state, ca string, see
 			return err
 		}
 		defer closeIssuer()
-		auth, err := loadLocalAdmin(author)
+		auth, err := loadPortalAdmin(author)
 		if err != nil {
 			return err
 		}

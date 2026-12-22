@@ -168,7 +168,7 @@ func (d *devicePortal) serveManagedDetails(w http.ResponseWriter, r *http.Reques
 
 func (d *devicePortal) homeView() meshHomeView {
 	d.mu.Lock()
-	owner, ready, starting, stopping, startupError := d.owner, d.members != nil, d.starting, d.stopping, d.startError
+	owner, ready, starting, stopping, waitingForTunnel, startupError := d.owner, d.members != nil, d.starting, d.stopping, d.waitingForTunnel, d.startError
 	d.mu.Unlock()
 	var createAnother string
 	if d.managed != nil {
@@ -178,7 +178,7 @@ func (d *devicePortal) homeView() meshHomeView {
 		online := ready && !starting && !stopping
 		view := meshHomeView{Cluster: owner.Name, Role: "Owner", State: "Stopped", Network: true,
 			CreateURL: createAnother, JoinURL: "/join-worker", Members: online, Editor: online, Status: online, Error: startupError,
-			Transitioning: starting || stopping, Token: d.token}
+			Transitioning: starting || stopping || waitingForTunnel, Token: d.token}
 		if owner.WireGuard {
 			view.WireGuardIP = owner.IP
 		}
@@ -187,6 +187,8 @@ func (d *devicePortal) homeView() meshHomeView {
 			view.State = "Stopping"
 		case starting:
 			view.State = "Starting"
+		case waitingForTunnel:
+			view.State, view.Action = "Waiting for WireGuard", "stop"
 		case online:
 			view.State, view.Action = "Running", "stop"
 		default:
@@ -235,7 +237,7 @@ func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	start := r.URL.Path == "/cluster/start"
-	if d.starting || d.stopping || start == (d.members != nil) {
+	if d.starting || d.stopping || start == (d.members != nil || d.waitingForTunnel) {
 		http.Error(w, "The cluster state changed. Refresh the cluster page.", http.StatusConflict)
 		return
 	}
@@ -248,6 +250,8 @@ func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) 
 	d.owner = &settings
 	if start {
 		d.startOwner()
+	} else if d.waitingForTunnel {
+		d.waitingForTunnel = false
 	} else {
 		d.stopping = true
 		d.stopOwner()

@@ -12,6 +12,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("archive", type=Path)
 parser.add_argument("tap", type=Path)
 parser.add_argument("--version", required=True)
+parser.add_argument("--preview", action="store_true", help="Publish an explicitly marked Homebrew preview without Sparkle")
 parser.add_argument("--url", help="HTTPS release ZIP URL. Omit for a local-only test.")
 args = parser.parse_args()
 if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){2}(?:-[a-z0-9.]+)?", args.version):
@@ -28,13 +29,20 @@ with zipfile.ZipFile(args.archive) as z:
 if info.get("CFBundleShortVersionString") != args.version.split("-")[0]:
     parser.error("Cask version differs from Mesh.app")
 updater = bool(info.get("SUPublicEDKey") and info.get("SUFeedURL"))
-if args.url and not updater:
+if args.preview:
+    if updater or not info.get("MeshBrewPreview") or not re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", args.version):
+        parser.error("Expected a Homebrew preview bundle and version")
+    if args.url != f"https://github.com/ankur1603/ai-inference-mesh/releases/download/mesh-preview-v{args.version}/Mesh.app.zip":
+        parser.error("Expected the matching versioned Mesh preview asset")
+elif args.url and not updater:
     parser.error("Public releases require a configured Sparkle updater")
 with args.archive.open("rb") as stream:
     digest = hashlib.file_digest(stream, "sha256").hexdigest()
 url = args.url or args.archive.resolve().as_uri()
 target = args.tap / "Casks" / "ai-inference-mesh.rb"
 target.parent.mkdir(parents=True, exist_ok=True)
+notice = ("Preview without Apple notarization. Gatekeeper may block launch. "
+          "Daily updates use Homebrew while Mesh runs in /Applications." if args.preview else "")
 target.write_text(f'''cask "ai-inference-mesh" do
   version "{args.version}"
   sha256 "{digest}"
@@ -51,6 +59,7 @@ target.write_text(f'''cask "ai-inference-mesh" do
   app "Mesh.app"
 
   caveats <<~EOS
+    {notice}
     Open Mesh from Applications. Enable Launch at Login in the menu bar if desired.
     Quit any existing Mesh portal before starting the app.
   EOS

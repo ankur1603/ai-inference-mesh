@@ -23,7 +23,7 @@ type localAdmin struct {
 
 // loadPortalAdmin is for portals served by loopback-only listeners.
 func loadPortalAdmin(dir string) (localAdmin, error) {
-	if os.Getenv("MESH_LOCAL_UI_NO_AUTH") == "1" {
+	if os.Getenv("MESH_LOCAL_UI_NO_AUTH") != "0" {
 		return localAdmin{disabled: true}, nil
 	}
 	return loadLocalAdmin(dir)

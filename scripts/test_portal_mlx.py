@@ -1,7 +1,6 @@
 """Exercise portal enrollment, staged model placement, and chat on one Mac."""
 
 import argparse
-import base64
 from contextlib import ExitStack
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -19,9 +18,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from urllib.parse import urlsplit
 
-ADMIN = {}
 
 
 def wait(check, message, seconds=90):
@@ -39,9 +36,6 @@ def wait(check, message, seconds=90):
 
 def fetch(url, data=None, kind=None):
     headers = {"Content-Type": kind} if kind else {}
-    parsed = urlsplit(url)
-    if parsed.netloc in ADMIN and not parsed.path.startswith("/v1/"):
-        headers["Authorization"] = ADMIN[parsed.netloc]
     with urlopen(Request(url, data, headers), timeout=20) as response:
         return response.read()
 
@@ -147,8 +141,6 @@ def main():
             stack.callback(stop)
             url = wait(lambda: re.search(r"at (http://127\.0\.0\.1:\d+)/", log_path.read_text()),
                        f"{name} portal failed to start")[1]
-            password = (root / name / "admin.token").read_text().strip()
-            ADMIN[urlsplit(url).netloc] = "Basic " + base64.b64encode(f"mesh:{password}".encode()).decode()
             return url
 
         discovery_port, enroll_port = ports(2)

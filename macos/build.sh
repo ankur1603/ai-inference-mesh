@@ -16,6 +16,11 @@ mkdir -p "$app/Contents/"{MacOS,Resources}
 cp macos/Info.plist "$app/Contents/"
 plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$app/Contents/Info.plist"
+if [[ "${MESH_BREW_PREVIEW:-}" == 1 ]]; then
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ && -z "${SPARKLE_PUBLIC_KEY:-}" ]]
+    plutil -insert MeshBrewPreview -bool YES "$app/Contents/Info.plist"
+    cp macos/brew-update.sh "$app/Contents/Resources/"
+fi
 tools=$(macos/sparkle.sh)
 if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then
     [[ "$SPARKLE_PUBLIC_KEY" =~ ^[A-Za-z0-9+/]{43}=$ ]] || exit 2
@@ -31,6 +36,10 @@ mv "$stage/$name" "$runtime"
 # Always include current source even when reusing a portable Python archive.
 go build -trimpath -ldflags "-X main.version=$version" -o "$runtime/mesh" ./cmd/mesh
 python3 scripts/copy_worker.py "$runtime/worker"
+if [[ -n "${MESH_WIREGUARD_COMPANION:-}" ]]; then
+    install -m 755 "$MESH_WIREGUARD_COMPANION" "$runtime/mesh-vpn"
+    "$runtime/mesh-vpn" bootstrap request -h >/dev/null 2>&1
+fi
 "$runtime/python/bin/python3" -I -B -c 'import mlx.core, mlx_lm'
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

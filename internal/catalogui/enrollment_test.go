@@ -74,7 +74,7 @@ func TestEnrollmentJoinLinkFillsTrustedClusterID(t *testing.T) {
 		{name: "configured cluster", query: strings.Repeat("b1", 32), configured: id, want: id},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			handler, stop, err := EnrollmentJoin(context.Background(), t.TempDir(), test.configured, nil)
+			handler, stop, err := EnrollmentJoin(context.Background(), t.TempDir(), test.configured, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -106,7 +106,7 @@ func TestEnrollmentJoinLinkFillsTrustedClusterID(t *testing.T) {
 }
 
 func TestEnrollmentShowsBudgetsAndRequiresComputeChoice(t *testing.T) {
-	handler, stop, err := EnrollmentJoin(context.Background(), t.TempDir(), "", nil)
+	handler, stop, err := EnrollmentJoin(context.Background(), t.TempDir(), "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

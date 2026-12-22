@@ -16,6 +16,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let status = NSMenuItem()
     private var updates: SPUStandardUpdaterController?
+    private lazy var brewManaged = Bundle.main.object(forInfoDictionaryKey: "MeshBrewPreview") as? Bool == true
+        && Bundle.main.bundlePath == "/Applications/Mesh.app"
+        && files.fileExists(atPath: "/opt/homebrew/Caskroom/ai-inference-mesh")
+    private var brewCheck: Process?
+    private var upgradeReady = false
+    private var dailyUpdates: Bool { !UserDefaults.standard.bool(forKey: "DisableDailyBrewUpdates") }
     private let check = NSMenuItem()
     private let automatic = NSMenuItem()
     private let launch = NSMenuItem()
@@ -50,9 +56,14 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Check for Updates…", #selector(checkNow), check)
             add("Automatically Check for Updates", #selector(toggleChecks), automatic)
         } else {
-            check.title = "Local build · Updates unavailable"
-            check.isEnabled = false
-            menu.addItem(check)
+            if brewManaged {
+                add("Check for Homebrew Updates…", #selector(checkNow), check)
+                add("Update Daily with Homebrew", #selector(toggleChecks), automatic)
+            } else {
+                check.title = "Local build · Updates unavailable"
+                check.isEnabled = false
+                menu.addItem(check)
+            }
         }
         menu.addItem(.separator())
         add("Launch at Login", #selector(toggleLogin), launch)
@@ -64,12 +75,20 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toggleLogin()
         }
         start()
+        if brewManaged {
+            Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkIfDue() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkIfDue() }
+        }
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.probe() }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         check.isEnabled = updates?.updater.canCheckForUpdates == true && !restarting
         automatic.state = updates?.updater.automaticallyChecksForUpdates == true ? .on : .off
+        if brewManaged {
+            check.isEnabled = brewCheck == nil && !upgradeReady
+            automatic.state = dailyUpdates ? .on : .off
+        }
         launch.state = login.status == .enabled ? .on : .off
         launch.title = login.status == .requiresApproval ? "Approve in Login Items…" : "Launch at Login"
         launch.isEnabled = !oldAgent
@@ -172,7 +191,47 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if process.isRunning { process.terminate() }
     }
 
-    @objc private func checkNow() { updates?.checkForUpdates(nil) }
+    private func checkIfDue() {
+        let last = UserDefaults.standard.double(forKey: "LastBrewCheck")
+        if dailyUpdates && Date().timeIntervalSince1970 - last >= 86400 { checkNow() }
+    }
+
+    @objc private func checkNow() {
+        guard brewManaged else { updates?.checkForUpdates(nil); return }
+        guard brewCheck == nil, !upgradeReady, !quitting, let resources = Bundle.main.resourceURL else { return }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/bash")
+        task.arguments = [resources.appendingPathComponent("brew-update.sh").path, Bundle.main.bundlePath]
+        task.standardInput = FileHandle.nullDevice
+        do {
+            try files.createDirectory(at: logs, withIntermediateDirectories: true)
+            let updateLog = logs.appendingPathComponent("homebrew.log")
+            files.createFile(atPath: updateLog.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            let output = try FileHandle(forWritingTo: updateLog)
+            defer { try? output.close() }
+            task.standardOutput = output
+            task.standardError = output
+            task.terminationHandler = { [weak self] finished in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.brewCheck = nil
+                    switch finished.terminationStatus {
+                    case 0: self.check.title = "Up to Date · Check Again"
+                    case 10:
+                        self.upgradeReady = true
+                        self.check.title = "Updated · Quit and Reopen Mesh"
+                    default: self.check.title = "Homebrew Update Failed · Retry"
+                    }
+                }
+            }
+            try task.run()
+            brewCheck = task
+            check.title = "Checking Homebrew…"
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "LastBrewCheck")
+        } catch {
+            check.title = "Homebrew Unavailable · Retry"
+        }
+    }
     @objc private func toggleChecks() {
         guard let updater = updates?.updater else { return }
         updater.automaticallyChecksForUpdates.toggle()

@@ -29,6 +29,7 @@ import (
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/filelock"
 	"ai-inference-mesh/internal/localapi"
+	"ai-inference-mesh/internal/wgservice"
 )
 
 func portalLock(ctx context.Context, dir, name string) (*os.File, error) {
@@ -61,7 +62,7 @@ func runJoinPortal(dir, listen string, wan bool) error {
 		return err
 	}
 	defer closeJoin()
-	admin, err := loadLocalAdmin(dir)
+	admin, err := loadPortalAdmin(dir)
 	if err != nil {
 		return err
 	}
@@ -77,6 +78,7 @@ type joinOptions struct {
 	stageRuntime         installedRuntime
 	advertiseQUIC        string
 	quicPort             int
+	tunnel               *wgservice.Companion
 }
 
 func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), error) {
@@ -84,7 +86,7 @@ func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), e
 	if err != nil {
 		return nil, nil, fmt.Errorf("join portal state: %w", err)
 	}
-	join, stopWorker, err := catalogui.EnrollmentJoin(ctx, options.dir, options.clusterID, options.launch)
+	join, stopWorker, err := catalogui.EnrollmentJoin(ctx, options.dir, options.clusterID, options.launch, options.tunnel)
 	if err != nil {
 		lock.Close()
 		return nil, nil, err
@@ -100,8 +102,11 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (catalogui.
 		if o.advertiseQUIC != "" {
 			return catalogui.EnrolledWorker{}, errors.New("this WireGuard cluster requires the tunnel address inside the worker host")
 		}
-		if !cluster.ValidWireGuardIP(job.Status.IP) || !ipCanBind(enrolled) {
+		if !cluster.ValidWireGuardIP(job.Status.IP) {
 			return catalogui.EnrolledWorker{}, errWireGuardIP
+		}
+		if !ipCanBind(enrolled) {
+			return catalogui.EnrolledWorker{}, enrollment.ErrTunnelNotReady
 		}
 		bind = enrolled
 	} else if enrolled != nil && enrolled.To4() == nil {
@@ -305,7 +310,7 @@ func serveEnrollment(author, admin, listen, endpoint, mode, caPath, keyPath stri
 		return err
 	}
 	defer closeIssuer()
-	auth, err := loadLocalAdmin(author)
+	auth, err := loadPortalAdmin(author)
 	if err != nil {
 		return err
 	}

@@ -44,6 +44,37 @@ LaunchAgents, then reopen Mesh and enable Launch at Login. To roll back,
 disable Launch at Login, quit Mesh, restore the saved plist to LaunchAgents,
 and bootstrap it in the user's GUI domain. Leave separate VPN jobs unchanged.
 
+## Homebrew preview
+
+See [installation and daily updates](preview-notes.md). The preview uses a
+versioned archive and a SHA-256 pin in the public tap. No Developer ID or
+notarization is required to build it. macOS can block downloaded builds.
+Homebrew handles upgrades for previews, so the cask sets `auto_updates false`
+and the app does not start Sparkle. Update results appear in the menu and
+`~/Library/Logs/Mesh/homebrew.log`. The first check is due 30 seconds after
+launch and subsequent checks run daily while Mesh is open. Installing a new
+bundle leaves the data directory and login preference alone. Quit and reopen
+the app to use the new version.
+
+Use a clean release checkout with GitHub CLI access to the app and tap.
+Build the companion separately with `go build -trimpath -buildvcs=false` and
+point `MESH_WIREGUARD_COMPANION` to its executable. Only its binary is bundled.
+
+```sh
+python3 macos/test_brew_update.py
+go test ./...
+# Local checks only
+macos/preview.sh 0.1.0-preview.3
+# Explicitly publish from the reviewed commit
+macos/publish-preview.sh 0.1.0-preview.3
+```
+
+Publishing creates a `mesh-preview-v*` tag and a GitHub prerelease. It verifies
+the uploaded archive before pushing the generated cask to the tap. If the tap
+push fails, compare the released asset against its checksum and regenerate
+only the cask with `macos/make_cask.py --preview` from those exact bytes.
+A stable Sparkle feed stops the preview publisher from replacing the cask.
+
 ## Homebrew cask
 
 Use Python 3.11+ to generate a cask for the shared homebrew-tap tap. Supply

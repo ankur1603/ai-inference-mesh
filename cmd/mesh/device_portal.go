@@ -27,6 +27,7 @@ import (
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/telemetry"
+	"ai-inference-mesh/internal/wgservice"
 )
 
 const ownerSettingsFile = "portal-owner.json"
@@ -57,6 +58,7 @@ type devicePortal struct {
 	owner                               *ownerSettings
 	admin                               localAdmin
 	starting, stopping                  bool
+	waitingForTunnel                    bool
 	startError                          string
 	members                             http.Handler
 	done                                chan struct{}
@@ -89,6 +91,7 @@ func runDevicePortal(args []string) error {
 	enrollPort := flags.Int("enroll-port", 8094, "owner's peer enrollment HTTPS port")
 	peerPort := flags.Int("peer-port", 0, "owner's libp2p QUIC port; zero selects an available port")
 	containerPeer := flags.String("container-peer", "", "Docker host LAN IPv4 and published UDP port for joining a cluster from a container")
+	wireGuardCompanion := flags.String("wireguard-companion", "", "absolute path to the locally installed Mesh WireGuard companion")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -155,7 +158,11 @@ func runDevicePortal(args []string) error {
 		return err
 	}
 	defer listener.Close()
-	admin, err := loadPortalAdmin(*dir)
+	loadAdmin := loadPortalAdmin
+	if containerQUIC != "" {
+		loadAdmin = loadLocalAdmin
+	}
+	admin, err := loadAdmin(*dir)
 	if err != nil {
 		return err
 	}
@@ -184,6 +191,7 @@ func runDevicePortal(args []string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	go d.retryOwnerTunnel()
 	defer func() {
 		stop()
 		d.mu.Lock()
@@ -212,9 +220,16 @@ func runDevicePortal(args []string) error {
 
 	var join, manualJoin http.Handler
 	if d.owner == nil {
+		var tunnel *wgservice.Companion
+		if !d.joinOnly {
+			tunnel, err = wgservice.Open(*wireGuardCompanion)
+			if err != nil {
+				return fmt.Errorf("open WireGuard companion: %w", err)
+			}
+		}
 		var closeJoin func()
 		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime,
-			advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost})
+			advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost, tunnel: tunnel})
 		if err != nil {
 			return err
 		}
@@ -274,6 +289,14 @@ func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.Creat
 	} else if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
 		view.IP = settings.IP
 	}
+	if runtime.GOOS == "darwin" {
+		if home, err := os.UserHomeDir(); err == nil {
+			showHomeGrant(&view, filepath.Join(home, "Library", "Application Support", "Mesh WireGuard"))
+		}
+	}
+	if ip := net.ParseIP(view.WireGuardIP); ip != nil {
+		view.TunnelBound = ipCanBind(ip)
+	}
 	view.SetResources(enrollment.WorkerResources{DiskMiB: settings.DiskMiB, WeightsMiB: settings.WeightsMiB, CPUThreads: settings.CPUThreads})
 	return view
 }
@@ -315,9 +338,6 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				settings.IP, settings.WireGuard = ip, view.WireGuard
-				if !settings.WireGuard {
-					settings.Directory = cluster.WireGuardDirectory{}
-				}
 			}
 			networkChanged := settings.IP != previous.IP || settings.WireGuard != previous.WireGuard
 			if networkChanged || settings.Stopped {
@@ -417,7 +437,7 @@ func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerRe
 }
 
 func (d *devicePortal) updateOwnerDirectory(w http.ResponseWriter, r *http.Request) {
-	if !d.owner.WireGuard || d.starting || d.stopping {
+	if d.starting || d.stopping {
 		http.Error(w, "WireGuard directory settings are unavailable during this cluster operation", http.StatusConflict)
 		return
 	}
@@ -444,7 +464,7 @@ func (d *devicePortal) updateOwnerDirectory(w http.ResponseWriter, r *http.Reque
 func (d *devicePortal) downloadOwnerDirectory(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.owner == nil || !d.owner.WireGuard {
+	if d.owner == nil || !d.owner.Directory.Configured() {
 		http.NotFound(w, r)
 		return
 	}
@@ -531,6 +551,11 @@ func ipCanBind(ip net.IP) bool {
 
 func (d *devicePortal) startOwner() {
 	settings := *d.owner
+	if settings.WireGuard && cluster.ValidWireGuardIP(settings.IP) && !ipCanBind(net.ParseIP(settings.IP)) {
+		d.waitingForTunnel, d.startError = true, ""
+		return
+	}
+	d.waitingForTunnel = false
 	if !settings.WireGuard && !ipCanBind(net.ParseIP(settings.IP)) {
 		// A saved LAN address can disappear while the portal is offline.
 		// Reopen on the current LAN, retaining the cluster and peer keys.
@@ -562,6 +587,10 @@ func (d *devicePortal) startOwner() {
 			return
 		}
 		if !stopping {
+			if errors.Is(err, enrollment.ErrTunnelNotReady) {
+				d.waitingForTunnel = true
+				return
+			}
 			d.startError = "The cluster worker stopped."
 			if err != nil {
 				d.startError = err.Error()
@@ -570,13 +599,35 @@ func (d *devicePortal) startOwner() {
 	}()
 }
 
+func (d *devicePortal) retryOwnerTunnel() {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-tick.C:
+			d.mu.Lock()
+			if d.ctx.Err() == nil && d.owner != nil && !d.owner.Stopped && d.waitingForTunnel && !d.starting && !d.stopping {
+				d.startOwner()
+			}
+			d.mu.Unlock()
+		}
+	}
+}
+
 func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) error {
 	author, ip := d.author(), net.ParseIP(settings.IP)
 	if ip == nil {
 		return errors.New("invalid saved peer IP")
 	}
-	if settings.WireGuard && (!cluster.ValidWireGuardIP(settings.IP) || !ipCanBind(ip)) {
-		return errWireGuardIP
+	if settings.WireGuard {
+		if !cluster.ValidWireGuardIP(settings.IP) {
+			return errWireGuardIP
+		}
+		if !ipCanBind(ip) {
+			return enrollment.ErrTunnelNotReady
+		}
 	}
 	discoveryPort, enrollPort := settings.DiscoveryPort, settings.EnrollmentPort
 	if discoveryPort == 0 {
@@ -745,4 +796,35 @@ func defaultPeerIP() string {
 		}
 	}
 	return "127.0.0.1"
+}
+
+// The publisher's grant is separate from the privileged tunnel service copy.
+// Only display metadata for the selected directory authority.
+func showHomeGrant(view *catalogui.CreateView, dir string) {
+	if !view.Directory.Configured() {
+		return
+	}
+	pub, err := os.ReadFile(filepath.Join(dir, "authority.pub"))
+	if err != nil || strings.TrimSpace(string(pub)) != view.Directory.AuthorityKey {
+		return
+	}
+	var grant struct {
+		Body struct {
+			Address string
+			Expires int64
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "home.grant.json"))
+	if err != nil || json.Unmarshal(raw, &grant) != nil || !cluster.ValidWireGuardIP(grant.Body.Address) || grant.Body.Expires <= 0 {
+		return
+	}
+	if view.WireGuardIP == "" {
+		view.WireGuardIP = grant.Body.Address
+	}
+	if view.WireGuardIP != grant.Body.Address {
+		return
+	}
+	end := time.Unix(grant.Body.Expires, 0)
+	view.GrantExpiry = end.Format("2 Jan 2006, 15:04 MST")
+	view.GrantExpired = !time.Now().Before(end)
 }

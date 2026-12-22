@@ -14,7 +14,7 @@
 {{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
-{{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.</p>{{end}}
+{{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
 {{if .Starting}}<p role="status">Starting {{.Name}}…</p>
 {{else if .Saved}}
   <form class="wide" id="resources" action="/create" method="post">
@@ -24,23 +24,24 @@
     <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the local worker.</p>
     <button type="submit">Save resource limits</button>
   </form>
-  <form class="wide section-gap" id="network" action="/create" method="post">
+  <form class="wide section-gap" id="network-settings" action="/create" method="post">
     <h2>Network address</h2>
     <input type="hidden" name="token" value="{{.Token}}">
+    {{if .WireGuardIP}}<p role="status">Tunnel address <strong>{{.WireGuardIP}}</strong> · {{if .TunnelBound}}Available locally{{else}}Unavailable locally. Start the tunnel before applying WireGuard.{{end}}</p>{{end}}
+    {{if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
     {{template "peer-address" .}}
     <p class="hint">If you change the peer network, share a fresh invite with members so they can reconnect.</p>
     <button type="submit">Apply network settings</button>
   </form>
-  {{if .WireGuard}}
   <form class="wide section-gap" id="directory" action="/create" method="post">
     <h2>WireGuard directory</h2>
+    <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="directory">
     {{template "directory-fields" .Directory}}
     <button type="submit">Save directory settings</button>
     {{if .Directory.Configured}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
   </form>
-  {{end}}
 {{else if not .Joined}}
   <form class="wide" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
@@ -62,13 +63,13 @@
   </form>
 {{end}}
 {{define "directory-fields"}}
-  <label for="directory-primary">Primary directory URL</label>
+  <label for="directory-primary">Primary directory URL (Cloud Run gateway or other HTTPS origin)</label>
   <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com">
   <label for="directory-backup">Backup directory URL (optional)</label>
   <input id="directory-backup" name="directory_backup" type="url" value="{{.BackupURL}}">
   <label for="directory-authority">WireGuard authority public key</label>
   <input id="directory-authority" name="directory_authority" value="{{.AuthorityKey}}" spellcheck="false" autocomplete="off">
-  <p class="hint">Leave all fields blank to use WireGuard without a directory. Mesh shares these settings in the signed cluster invite.</p>
+  <p class="hint">Leave all fields blank to use WireGuard without a directory. Use the gateway origin without a path. The seed address stays on the tunnel. Only enter the public key.</p>
 {{end}}
 </main></body></html>
 {{define "peer-address"}}

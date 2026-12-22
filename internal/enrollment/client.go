@@ -23,6 +23,8 @@ import (
 	"ai-inference-mesh/internal/cluster"
 )
 
+var ErrTunnelNotReady = errors.New("waiting for the WireGuard tunnel address")
+
 const PeerCA = "enrolled-ca.pem"
 const PeerCert = "enrolled-peer.pem"
 const PeerKey = "enrolled-peer.key"
@@ -129,6 +131,29 @@ func (j *Job) UpdateWorkerResources(dir string, resources WorkerResources) error
 	return nil
 }
 
+// A signed refresh may extend an expired self-signed root with the same
+// subject and public key. Never accept extra roots in a renewal.
+func renewedAuthority(previous, next []byte, now time.Time) bool {
+	parse := func(raw []byte) *x509.Certificate {
+		raw = bytes.TrimSpace(raw)
+		if !bytes.HasPrefix(raw, []byte("-----BEGIN CERTIFICATE-----")) {
+			return nil
+		}
+		block, rest := pem.Decode(raw)
+		if block == nil || len(bytes.TrimSpace(rest)) != 0 || !bytes.Equal(raw, bytes.TrimSpace(pem.EncodeToMemory(block))) {
+			return nil
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || !cert.IsCA || cert.CheckSignatureFrom(cert) != nil {
+			return nil
+		}
+		return cert
+	}
+	old, current := parse(previous), parse(next)
+	return old != nil && current != nil && !now.Before(old.NotAfter) && !now.Before(current.NotBefore) && now.Before(current.NotAfter) &&
+		bytes.Equal(old.RawSubject, current.RawSubject) && bytes.Equal(old.RawSubjectPublicKeyInfo, current.RawSubjectPublicKeyInfo)
+}
+
 // RefreshInvite updates endpoints for an enrolled peer without changing its
 // identity. An expired certificate goes through approval again with the same key.
 func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
@@ -139,7 +164,7 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) {
+	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) && !renewedAuthority(j.Invite.Body.CA, invite.Body.CA, now) {
 		return errors.New("invitation changes the enrolled cluster CA")
 	}
 	block, _ := pem.Decode(j.Status.Certificate)
@@ -152,7 +177,7 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	}
 	next := *j
 	next.Invite = invite
-	if !now.Before(cert.NotAfter) || invite.Body.WireGuard != j.Invite.Body.WireGuard {
+	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) || !now.Before(cert.NotAfter) || invite.Body.WireGuard != j.Invite.Body.WireGuard {
 		if j.Resources().WeightsMiB == 0 {
 			return errors.New("set worker resources before renewing this membership")
 		}

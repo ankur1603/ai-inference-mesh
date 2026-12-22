@@ -14,7 +14,54 @@
 
   <h1>Join a cluster</h1>
   {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{.Mode}}</p>{{end}}
-  {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard. Keep its tunnel active on this device.</p>{{end}}
+  {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard.</p>{{end}}
+  {{if .Tunnel.Available}}
+  <section id="wireguard">
+    <h2>WireGuard tunnel</h2>
+    {{if .Tunnel.State}}<p role="status">{{.Tunnel.State}}</p>{{end}}
+    {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
+    {{if not .Tunnel.Busy}}
+      {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
+        {{if .Tunnel.Retry}}
+        <form method="post" action="/enroll" enctype="multipart/form-data">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <button name="action" value="wireguard-bootstrap-retry">Retry tunnel setup</button>
+        </form>
+        {{end}}
+      {{else if not .Tunnel.PublicKey}}
+      <form method="post" action="/enroll" enctype="multipart/form-data">
+        <input type="hidden" name="token" value="{{.Token}}">
+        <button name="action" value="wireguard-prepare">Prepare this device</button>
+      </form>
+      {{else}}
+      {{if not .Tunnel.Installed}}
+      <p>Share this device’s public signing key with the cluster owner to receive its WireGuard grant.</p>
+      <p><code>{{.Tunnel.PublicKey}}</code></p>
+      {{else}}
+      <details>
+        <summary>Device signing key for grant renewal</summary>
+        <p><code>{{.Tunnel.PublicKey}}</code></p>
+      </details>
+      <form method="post" action="/enroll" enctype="multipart/form-data">
+        <input type="hidden" name="token" value="{{.Token}}">
+        {{if .Tunnel.Running}}<button name="action" value="wireguard-stop">Stop tunnel</button>
+        {{else}}<button name="action" value="wireguard-start">Start tunnel</button>{{end}}
+      </form>
+      {{end}}
+      <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
+        <input type="hidden" name="token" value="{{.Token}}">
+        <label for="wireguard-grant">Signed WireGuard device grant</label>
+        <input id="wireguard-grant" name="wireguard_grant" type="file" accept=".json" required>
+        {{if .Tunnel.Installed}}<button name="action" value="wireguard-renew">Renew tunnel grant</button>
+        {{else}}<button name="action" value="wireguard-install">Install and start background tunnel</button>{{end}}
+        <p class="hint">Approve the local administrator prompt to apply the service change.</p>
+      </form>
+      {{end}}
+    {{end}}
+  </section>
+  {{else if .Directory.Configured}}
+  <p class="hint">Install the Mesh WireGuard companion on this device to set up a background tunnel here.</p>
+  {{end}}
   {{if .Directory.Configured}}
   <details>
     <summary>WireGuard directory</summary>

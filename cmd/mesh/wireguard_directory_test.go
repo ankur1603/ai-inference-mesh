@@ -83,3 +83,29 @@ func TestUpdateOwnerWireGuardDirectory(t *testing.T) {
 		t.Fatalf("unexpected directory export: %d %s", res.Code, res.Body)
 	}
 }
+
+func TestPrepareDirectoryBeforeTunnel(t *testing.T) {
+	d := &devicePortal{dir: t.TempDir(), token: "token", owner: &ownerSettings{IP: "127.0.0.1", Name: "LAN"}}
+	if _, err := cluster.Create(d.author(), "LAN", nil); err != nil {
+		t.Fatal(err)
+	}
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	form := url.Values{"token": {d.token}, "action": {"directory"}, "directory_primary": {"https://gateway.example.com"}, "directory_authority": {key}}
+	r := httptest.NewRequest("POST", "/create", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	d.create(w, r)
+	if w.Code != 303 || d.owner.WireGuard || !d.owner.Directory.Configured() {
+		t.Fatalf("save: %d %s", w.Code, w.Body.String())
+	}
+	if dir, err := d.ownerDirectory(); err != nil || dir.Configured() {
+		t.Fatalf("LAN directory: %v %v", dir, err)
+	}
+	w = httptest.NewRecorder()
+	d.createPage(w, httptest.NewRequest("GET", "/create", nil))
+	for _, want := range []string{"LAN invites omit", "https://gateway.example.com", "Download directory settings"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}

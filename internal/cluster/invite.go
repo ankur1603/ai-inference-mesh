@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/netip"
@@ -32,6 +34,7 @@ type Invite struct {
 		Expires    time.Time          `json:"expires"`
 		WireGuard  bool               `json:"wireguard,omitempty"`
 		Directory  WireGuardDirectory `json:"wireguard_directory,omitzero"`
+		Bootstrap  json.RawMessage    `json:"wireguard_bootstrap,omitempty"`
 	} `json:"invite"`
 	Signature []byte `json:"signature"`
 }
@@ -71,6 +74,56 @@ func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, exp
 func (i Invite) WithWireGuardDirectory(dir string, desc Descriptor, directory WireGuardDirectory, now time.Time) (Invite, error) {
 	i.Body.Directory = directory
 	return i.sign(dir, desc, now)
+}
+
+// WithWireGuardBootstrap attaches an authority-issued ticket to a single-device invite.
+func (i Invite) WithWireGuardBootstrap(dir string, desc Descriptor, ticket json.RawMessage, now time.Time) (Invite, error) {
+	i.Body.Bootstrap = ticket
+	expires, err := i.checkBootstrap(now)
+	if err != nil {
+		return i, err
+	}
+	if expires.Before(i.Body.Expires) {
+		i.Body.Expires = expires
+	}
+	return i.sign(dir, desc, now)
+}
+
+// Keep the field names and signed bytes aligned with the companion's
+// WireGuard bootstrap ticket format.
+func (i Invite) checkBootstrap(now time.Time) (time.Time, error) {
+	var ticket struct {
+		Body struct {
+			Cluster string
+			ID      string
+			Address string
+			Expires int64
+		} `json:"body"`
+		Signature []byte `json:"signature"`
+	}
+	invalid := errors.New("invalid or expired WireGuard bootstrap ticket")
+	raw := i.Body.Bootstrap
+	if !i.Body.WireGuard || !i.Body.Directory.Configured() || len(raw) > 4096 || json.Unmarshal(raw, &ticket) != nil {
+		return time.Time{}, invalid
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(i.Body.Directory.AuthorityKey)
+	if err != nil || len(key) != ed25519.PublicKeySize || fingerprint(key) != ticket.Body.Cluster {
+		return time.Time{}, invalid
+	}
+	id, err := hex.DecodeString(ticket.Body.ID)
+	if err != nil || len(id) != 32 || hex.EncodeToString(id) != ticket.Body.ID || !ValidWireGuardIP(ticket.Body.Address) {
+		return time.Time{}, invalid
+	}
+	endpoint, err := url.Parse(i.Body.Endpoint)
+	if err != nil || endpoint.Hostname() == ticket.Body.Address {
+		return time.Time{}, invalid
+	}
+	payload, err := json.Marshal(ticket.Body)
+	expires := time.Unix(ticket.Body.Expires, 0).UTC()
+	if err != nil || !now.Before(expires) || !ed25519.Verify(key, append([]byte("mesh-vpn/v1/bootstrap-ticket\x00"), payload...), ticket.Signature) {
+		return time.Time{}, invalid
+	}
+	return expires, nil
 }
 
 func (i Invite) sign(dir string, desc Descriptor, now time.Time) (Invite, error) {
@@ -129,6 +182,15 @@ func (i Invite) validate(now time.Time) error {
 		}
 		if normalized, err := i.Body.Directory.Normalize(); err != nil || normalized != i.Body.Directory {
 			return errors.New("invalid WireGuard directory settings")
+		}
+	}
+	if len(i.Body.Bootstrap) != 0 {
+		expires, err := i.checkBootstrap(now)
+		if err != nil {
+			return err
+		}
+		if i.Body.Expires.After(expires) {
+			return errors.New("invitation outlives its WireGuard bootstrap ticket")
 		}
 	}
 	if len(i.Body.Seeds) == 0 || len(i.Body.Seeds) > 16 {

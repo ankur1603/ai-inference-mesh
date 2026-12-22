@@ -23,6 +23,7 @@ import (
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/hostinfo"
+	"ai-inference-mesh/internal/wgservice"
 )
 
 //go:embed enrollment.html
@@ -46,6 +47,7 @@ type enrollmentView struct {
 	ClusterID                                 string
 	Resources                                 resourceView
 	Directory                                 cluster.WireGuardDirectory
+	Tunnel                                    tunnelSetupView
 }
 
 type resourceView struct {
@@ -238,10 +240,20 @@ type joining struct {
 	stopWorker                 context.CancelFunc
 	restart                    bool
 	started                    bool
+	waitingForTunnel           bool
 	memory                     memoryOptions
+	tunnel                     *wgservice.Companion
+	tunnelContext              context.Context
+	tunnelBusy                 bool
+	tunnelError                string
+	bootstrapMessage           string
+	bootstrapNext              time.Time
+	bootstrapReady             bool
+	bootstrapNeedsRetry        bool
+	tunnelDone                 chan struct{}
 }
 
-func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnrolledWorker) (http.Handler, func(), error) {
+func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnrolledWorker, tunnel *wgservice.Companion) (http.Handler, func(), error) {
 	job, err := enrollment.ReadJob(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -249,9 +261,9 @@ func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnr
 	if job != nil && clusterID != "" && job.ClusterID != clusterID {
 		return nil, nil, errors.New("the join state belongs to another cluster")
 	}
-	join := &joining{dir: dir, clusterID: clusterID, token: rand.Text(), job: job, launch: launch,
-		memory: modelMemoryOptions(hostinfo.PhysicalMemory())}
 	ctx, cancel := context.WithCancel(ctx)
+	join := &joining{dir: dir, clusterID: clusterID, token: rand.Text(), job: job, launch: launch,
+		memory: modelMemoryOptions(hostinfo.PhysicalMemory()), tunnel: tunnel, tunnelContext: ctx}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -264,14 +276,24 @@ func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnr
 	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("download") == "wireguard-directory" {
 			join.mu.Lock()
-			defer join.mu.Unlock()
-			DownloadWireGuardDirectory(w, r, join.directorySettings())
+			settings := join.directorySettings()
+			join.mu.Unlock()
+			DownloadWireGuardDirectory(w, r, settings)
 			return
 		}
 		join.page(w, r, http.StatusOK, "")
 	})
 	mux.HandleFunc("POST /enroll", join.submit)
-	return mux, func() { cancel(); <-done }, nil
+	return mux, func() {
+		cancel()
+		<-done
+		join.mu.Lock()
+		tunnelDone := join.tunnelDone
+		join.mu.Unlock()
+		if tunnelDone != nil {
+			<-tunnelDone
+		}
+	}, nil
 }
 
 func (j *joining) poll(ctx context.Context) {
@@ -305,6 +327,13 @@ func (j *joining) step(ctx context.Context) {
 		j.started, j.restart = false, false
 	}
 	if j.job.Status.State != enrollment.Approved {
+		if len(j.job.Invite.Body.Bootstrap) != 0 && !j.bootstrapReady {
+			j.startWireGuardBootstrap()
+			return
+		}
+		if j.tunnelBusy {
+			return
+		}
 		j.err = ""
 		if err := j.job.Advance(ctx, j.dir); err != nil {
 			j.err = err.Error()
@@ -325,10 +354,16 @@ func (j *joining) step(ctx context.Context) {
 		worker, err := j.launch(workerCtx, *j.job)
 		if err != nil {
 			stop()
+			if errors.Is(err, enrollment.ErrTunnelNotReady) {
+				j.started, j.waitingForTunnel = false, true
+				return
+			}
+			j.waitingForTunnel = false
 			j.err = "Worker could not start: " + err.Error()
 			return
 		}
 		j.worker, j.stopWorker, j.updateWorker = worker.Done, stop, worker.Update
+		j.waitingForTunnel = false
 	}
 	select {
 	case err := <-j.worker:
@@ -353,11 +388,10 @@ func (j *joining) directorySettings() cluster.WireGuardDirectory {
 }
 
 func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message string) {
+	candidate := strings.ToLower(strings.TrimSpace(r.FormValue("cluster_id")))
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	id := j.clusterID
 	if id == "" {
-		candidate := strings.ToLower(strings.TrimSpace(r.FormValue("cluster_id")))
 		if len(candidate) == 64 {
 			if _, err := hex.DecodeString(candidate); err == nil {
 				id = candidate
@@ -383,7 +417,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			view.Resources.WorkerResources = job.Resources()
 			view.Status = "Approved · Installing credentials"
 			view.Waiting = !j.started
-			if j.restart {
+			if j.waitingForTunnel {
+				view.Status, view.Waiting = "Waiting for WireGuard", true
+			} else if j.restart {
 				view.Status, view.Waiting = "Updating cluster connection", true
 			} else if j.started && j.err == "" {
 				view.Status = "Joined"
@@ -400,6 +436,22 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			view.Status, view.Waiting = "Invitation expired · Import a new invite", false
 		}
 	}
+	setup, available := j.tunnelSetup()
+	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
+	bootstrap := j.job != nil && len(j.job.Invite.Body.Bootstrap) != 0
+	bootstrapMessage, retry := j.bootstrapMessage, j.bootstrapNeedsRetry
+	j.mu.Unlock()
+
+	// The companion can take a second to answer. Never block enrollment
+	// progress on a subprocess or on a slow dashboard client.
+	if available {
+		view.Tunnel = tunnelView(r.Context(), companion, setup, busy, tunnelError)
+		view.Tunnel.Bootstrap, view.Tunnel.Retry = bootstrap, retry
+		if bootstrapMessage != "" {
+			view.Tunnel.State = bootstrapMessage
+		}
+	}
+	view.Waiting = view.Waiting || view.Tunnel.Busy
 	renderEnrollment(w, code, view)
 }
 
@@ -416,6 +468,18 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.PostForm.Get("action") == "resources" {
 		j.updateResources(w, r)
+		return
+	}
+	switch r.PostForm.Get("action") {
+	case "wireguard-bootstrap-retry":
+		j.mu.Lock()
+		j.bootstrapNeedsRetry = false
+		j.bootstrapNext = time.Time{}
+		j.mu.Unlock()
+		http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
+		return
+	case "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-start", "wireguard-stop":
+		j.configureTunnel(w, r)
 		return
 	}
 	file, _, err := r.FormFile("invite")
@@ -439,8 +503,8 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j.mu.Lock()
-	if j.job != nil && (j.job.Status.State == enrollment.Approved ||
-		(j.job.Status.State != enrollment.Rejected && time.Now().Before(j.job.Invite.Body.Expires))) {
+	if j.tunnelBusy || (j.job != nil && (j.job.Status.State == enrollment.Approved ||
+		(j.job.Status.State != enrollment.Rejected && time.Now().Before(j.job.Invite.Body.Expires)))) {
 		j.mu.Unlock()
 		j.page(w, r, http.StatusConflict, "This node already has an enrollment request.")
 		return
@@ -456,6 +520,8 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads})
 	if err == nil {
 		j.job, j.err, j.started = job, "", false
+		j.bootstrapReady, j.bootstrapNeedsRetry = false, false
+		j.bootstrapMessage, j.tunnelError, j.bootstrapNext = "", "", time.Time{}
 	}
 	j.mu.Unlock()
 	if err != nil {
