@@ -21,8 +21,15 @@ outdated=$("$brew" outdated --quiet --cask ai-inference-mesh) || {
     [[ $? == 1 && -n "$outdated" ]] || exit 1
 }
 [[ -n "$outdated" ]] || exit 0
-"$brew" upgrade --cask "$cask"
+# Homebrew can fail during unrelated post-upgrade maintenance after it
+# has already replaced the app. Check the receipt and bundle in either case.
+result=0
+"$brew" upgrade --cask "$cask" || result=$?
 after=$("$brew" list --cask --versions ai-inference-mesh)
 [[ -n "$after" && "$before" != "$after" && -x "$app/Contents/MacOS/Mesh" ]]
+if [[ "$result" != 0 ]]; then
+    "$brew" outdated --quiet --cask ai-inference-mesh
+    echo "Mesh updated. Homebrew also reported status $result. See the preceding log." >&2
+fi
 # A distinct success status lets the menu show that a relaunch is pending.
 exit 10
