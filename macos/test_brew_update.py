@@ -19,13 +19,25 @@ class BrewUpdate(unittest.TestCase):
 echo "$@" >> calls
 case "$1" in
   list) [[ "$4" == ai-inference-mesh ]] || exit 1; if [[ -f updated ]]; then echo 'mesh 2'; else echo 'mesh 1'; fi ;;
-  update) [[ "$CASE" != offline ]] ;;
+  --repository) echo "$PWD/tap" ;;
   outdated) if [[ "$CASE" == upgrade ]]; then echo ai-inference-mesh; exit 1; fi ;;
   upgrade) touch updated ;;
   *) exit 2 ;;
 esac
 """)
             brew.chmod(0o755)
+            (root / "tap/.git").mkdir(parents=True)
+            git = root / "git"
+            git.write_text("""#!/bin/bash
+case "$3" in
+  branch) echo main ;;
+  status) exit 0 ;;
+  pull) [[ "$CASE" != offline ]] ;;
+  *) exit 2 ;;
+esac
+""")
+            git.chmod(0o755)
+            script = script.replace("git -C", f"{git} -C")
             script = script.replace("/opt/homebrew/bin/brew", str(brew)).replace("/Applications/Mesh.app", str(root / "Mesh.app"))
             for case, status in (("current", 0), ("offline", 1), ("upgrade", 10)):
                 calls = root / "calls"

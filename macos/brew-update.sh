@@ -11,7 +11,11 @@ app=/Applications/Mesh.app
 [[ "$1" == "$app" && -x "$brew" ]]
 before=$("$brew" list --cask --versions ai-inference-mesh)
 [[ -n "$before" ]]
-"$brew" update --quiet
+# Refresh just our trusted tap. A global brew update can migrate unrelated packages.
+tap=$("$brew" --repository ankur1603/tap)
+[[ -d "$tap/.git" && "$(git -C "$tap" branch --show-current)" == main ]]
+[[ -z "$(git -C "$tap" status --porcelain)" ]]
+git -C "$tap" pull --quiet --ff-only --no-rebase origin main
 # A named outdated cask returns status 1 along with its name.
 outdated=$("$brew" outdated --quiet --cask ai-inference-mesh) || {
     [[ $? == 1 && -n "$outdated" ]] || exit 1

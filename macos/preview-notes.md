@@ -12,6 +12,6 @@ open /Applications/Mesh.app
 
 If Homebrew requests trust, review the [cask](https://github.com/ankur1603/homebrew-tap/blob/main/Casks/ai-inference-mesh.rb) first. Use `brew trust --cask ankur1603/tap/ai-inference-mesh` if required.
 
-The menu-bar app checks daily while running from the default Homebrew installation in /Applications. It runs `brew update` to refresh package metadata and upgrades only this cask. Quit and reopen Mesh to load an installed update. Turn off **Update Daily with Homebrew** to manage updates manually. **Launch at Login** is a separate option.
+The menu-bar app checks daily while running from the default Homebrew installation in /Applications. It fast-forwards the clean Mesh tap checkout and uses Homebrew to upgrade only this cask. Quit and reopen Mesh to load an installed update. Turn off **Update Daily with Homebrew** to manage updates manually. **Launch at Login** is a separate option.
 
 After installation, open **Mesh → Open Dashboard**. Existing members can import a current signed invite under **Refresh connection settings**. A private mesh still requires approval.
