@@ -19,6 +19,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 )
 
 require (

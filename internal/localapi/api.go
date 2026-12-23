@@ -119,13 +119,18 @@ func (api *API) models(w http.ResponseWriter, _ *http.Request) {
 }
 
 type chatRequest struct {
-	Model               string              `json:"model"`
-	Messages            []inference.Message `json:"messages"`
-	MaxTokens           *int                `json:"max_tokens"`
-	MaxCompletionTokens *int                `json:"max_completion_tokens"`
-	Temperature         *float64            `json:"temperature"`
-	TopP                *float64            `json:"top_p"`
-	Stream              bool                `json:"stream"`
+	Model               string          `json:"model"`
+	Messages            []chatMessage   `json:"messages"`
+	Tools               []toolSpec      `json:"tools"`
+	ToolChoice          json.RawMessage `json:"tool_choice"`
+	Parallel            *bool           `json:"parallel_tool_calls"`
+	Format              *responseFormat `json:"response_format"`
+	N                   *int            `json:"n"`
+	MaxTokens           *int            `json:"max_tokens"`
+	MaxCompletionTokens *int            `json:"max_completion_tokens"`
+	Temperature         *float64        `json:"temperature"`
+	TopP                *float64        `json:"top_p"`
+	Stream              bool            `json:"stream"`
 	StreamOptions       *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
@@ -147,15 +152,16 @@ type completion struct {
 }
 
 type choice struct {
-	Index        int                `json:"index"`
-	Message      *inference.Message `json:"message,omitempty"`
-	Delta        *delta             `json:"delta,omitempty"`
-	FinishReason *string            `json:"finish_reason"`
+	Index        int          `json:"index"`
+	Message      *chatMessage `json:"message,omitempty"`
+	Delta        *delta       `json:"delta,omitempty"`
+	FinishReason *string      `json:"finish_reason"`
 }
 
 type delta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	ToolCalls []toolCall `json:"tool_calls,omitempty"`
+	Role      string     `json:"role,omitempty"`
+	Content   string     `json:"content,omitempty"`
 }
 
 func (api *API) chat(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +193,8 @@ func (api *API) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	telemetry.SetModel(r.Context(), request.Model)
-	generation, err := request.generation()
+	plan := &chatPlan{backend: generator}
+	generation, err := request.generation(plan)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())
 		return
@@ -200,14 +207,15 @@ func (api *API) chat(w http.ResponseWriter, r *http.Request) {
 	result := completion{
 		ID: "chatcmpl-" + hex.EncodeToString(idBytes[:]), Created: time.Now().Unix(), Model: request.Model,
 	}
+	plan.id = result.ID
 	if request.Stream {
-		stream(w, r, generator, request, generation, result)
+		stream(w, r, plan, request, generation, result)
 		return
 	}
 
 	var text strings.Builder
 	var final inference.Event
-	err = generator.Generate(r.Context(), generation, func(event inference.Event) error {
+	err = plan.Generate(r.Context(), generation, func(event inference.Event) error {
 		text.WriteString(event.Text)
 		final = event
 		return nil
@@ -218,24 +226,18 @@ func (api *API) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	result.Object = "chat.completion"
 	result.Choices = []choice{{
-		Index: 0, Message: &inference.Message{Role: "assistant", Content: text.String()},
+		Index: 0, Message: &chatMessage{Role: "assistant", Content: textContent(text.String()), ToolCalls: plan.calls},
 		FinishReason: &final.FinishReason,
 	}}
 	result.Usage = tokenUsage(final)
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (request chatRequest) generation() (inference.Request, error) {
-	result := inference.Request{Messages: request.Messages, MaxTokens: 256, TopP: 1}
-	if len(request.Messages) == 0 {
-		return result, errors.New("messages must contain at least one text message")
-	}
-	for _, message := range request.Messages {
-		switch message.Role {
-		case "system", "user", "assistant":
-		default:
-			return result, errors.New("supported roles are system, user, and assistant")
-		}
+func (request chatRequest) generation(plan *chatPlan) (inference.Request, error) {
+	messages, err := plan.prepare(request)
+	result := inference.Request{Messages: messages, MaxTokens: 256, TopP: 1}
+	if err != nil {
+		return result, err
 	}
 	if request.MaxTokens != nil && request.MaxCompletionTokens != nil {
 		return result, errors.New("supply only one of max_tokens or max_completion_tokens")
@@ -267,7 +269,7 @@ func (request chatRequest) generation() (inference.Request, error) {
 	return result, nil
 }
 
-func stream(w http.ResponseWriter, r *http.Request, generator Generator, request chatRequest, generation inference.Request, result completion) {
+func stream(w http.ResponseWriter, r *http.Request, generator *chatPlan, request chatRequest, generation inference.Request, result completion) {
 	result.Object = "chat.completion.chunk"
 	controller := http.NewResponseController(w)
 	started := false
@@ -305,6 +307,14 @@ func stream(w http.ResponseWriter, r *http.Request, generator Generator, request
 		if event.FinishReason == "" {
 			return nil
 		}
+		if len(generator.calls) > 0 {
+			for i := range generator.calls {
+				generator.calls[i].Index = &i
+			}
+			if err := sendChoice(delta{ToolCalls: generator.calls}, nil); err != nil {
+				return err
+			}
+		}
 		if err := sendChoice(delta{}, &event.FinishReason); err != nil {
 			return err
 		}
@@ -335,6 +345,10 @@ func tokenUsage(event inference.Event) *usage {
 func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
 	telemetry.FailRequest(r.Context(), err)
 	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, errInvalidOutput) {
+		writeError(w, http.StatusBadGateway, "server_error", "invalid_model_output", err.Error())
 		return
 	}
 	if errors.Is(err, inference.ErrBusy) {
