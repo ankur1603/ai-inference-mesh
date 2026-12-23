@@ -40,6 +40,7 @@
         <header class="coverage-stage-heading">
           <h3>{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</h3>
           <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
+          {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<a class="hint" href="/debug/stage-history?model={{urlquery $model.Model}}&amp;bundle={{urlquery $model.Bundle}}&amp;rank={{.Rank}}">Stage history</a>{{end}}
           {{with .Peers}}<span class="hint">{{len .}} QUIC {{if eq (len .) 1}}peer{{else}}peers{{end}}</span>{{end}}
         </header>
         {{with .Peers}}

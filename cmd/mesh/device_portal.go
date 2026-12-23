@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/telemetry"
 	"ai-inference-mesh/internal/wgservice"
@@ -68,6 +70,7 @@ type devicePortal struct {
 	joinOnly                            bool
 	serveRelay                          bool
 	nodeLogs                            *telemetry.NodeLogs
+	stageHistory                        *stageHistorySource
 	readPeerLogs                        func(context.Context, string) ([]telemetry.NodeLogEntry, error)
 	controlPeerServing                  func(context.Context, string, bool) error
 }
@@ -729,6 +732,29 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		d.readPeerLogs = func(ctx context.Context, peerID string) ([]telemetry.NodeLogEntry, error) {
 			return node.ReadNodeLogs(ctx, author, store.Descriptor, peerID)
 		}
+		d.stageHistory = &stageHistorySource{
+			read: d.readPeerLogs,
+			lookup: func(stage discovery.Stage) ([]stageHistoryWorker, bool) {
+				catalog, _ := store.Current()
+				valid := slices.ContainsFunc(cluster.StagedModels(catalog), func(model cluster.Model) bool {
+					return stage.Model == model.Alias && stage.Bundle == model.Bundle && stage.Rank < model.Stages
+				})
+				if !valid {
+					return nil, false
+				}
+				workers := []stageHistoryWorker{{ID: node.ID(), Name: worker.identity.Name, Local: true}}
+				seen := map[string]bool{node.ID(): true}
+				for _, entry := range enrolled() {
+					id := entry.PeerID()
+					if entry.Status.State != enrollment.Approved || id == "" || seen[id] {
+						continue
+					}
+					seen[id] = true
+					workers = append(workers, stageHistoryWorker{ID: id, Name: entry.Request.Name})
+				}
+				return workers, true
+			},
+		}
 		d.controlPeerServing = func(ctx context.Context, id string, paused bool) error {
 			if id == node.ID() && worker.control != nil {
 				return worker.control.pause(paused)
@@ -744,6 +770,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		return func() {
 			d.mu.Lock()
 			d.readPeerLogs = nil
+			d.stageHistory = nil
 			d.controlPeerServing = nil
 			d.mu.Unlock()
 			closeIssuer()

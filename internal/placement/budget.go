@@ -25,6 +25,16 @@ const (
 
 var ErrCapacity = errors.New("insufficient host memory for stage admission")
 
+type CapacityError struct {
+	Required, Available int64
+}
+
+func (e *CapacityError) Error() string {
+	return fmt.Sprintf("%s: need %d MiB, have %d MiB", ErrCapacity, (e.Required+(1<<20)-1)>>20, e.Available>>20)
+}
+
+func (e *CapacityError) Unwrap() error { return ErrCapacity }
+
 // Offer is a worker's usable capacity. Processes on one host share a Host ID.
 type Offer struct {
 	RuntimeProfile
@@ -189,7 +199,7 @@ func (h *Host) ReserveInstall(ctx context.Context, bytes, disk int64, cache stri
 		return nil, err
 	}
 	if bytes <= 0 || bytes > left.Memory {
-		return nil, fmt.Errorf("%w: need %d MiB, have %d MiB", ErrCapacity, (bytes+(1<<20)-1)>>20, left.Memory>>20)
+		return nil, &CapacityError{Required: bytes, Available: left.Memory}
 	}
 	if disk > 0 {
 		free, err := hostinfo.FreeDisk(cache)

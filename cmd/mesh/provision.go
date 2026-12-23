@@ -90,11 +90,13 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			if p.rank == -1 {
 				claim, err = p.node.BeginStageClaim(ctx, choice.stage())
 				if err != nil {
+					stageFailure(ctx, choice.stage(), "claim_unavailable", err)
 					continue
 				}
 				if !claim.Confirm() {
 					log.Printf("stage claim lost for %s stage %d; checking other stages", choice.model.Alias, choice.rank)
 					claim.Release()
+					stageDecision(ctx, choice.stage(), telemetry.StageDecision{Action: "skipped", Reason: "claim_lost"})
 					continue
 				}
 				ready, lookupErr := p.node.Find(ctx, choice.stage())
@@ -104,6 +106,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 					continue
 				}
 				log.Printf("claimed catalog model %s stage %d", choice.model.Alias, choice.rank)
+				stageDecision(ctx, choice.stage(), telemetry.StageDecision{Action: "claimed"})
 			}
 			var root string
 			weights, kv := choice.memoryInputs()
@@ -121,6 +124,9 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 				}
 			}
 			err = budgetErr
+			if err != nil {
+				stageFailure(ctx, choice.stage(), "preparation_failed", err)
+			}
 			if errors.Is(err, artifact.ErrCacheFull) {
 				full = fmt.Errorf("%s: %w", choice.model.Alias, err)
 			}
@@ -200,6 +206,10 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 		limit = p.disk
 	}
 	install = artifact.WithDownloadLimit(install, limit)
+	install, transferred := telemetry.CountStageTransfer(install, func(bytes int64) {
+		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "downloading", TransferBytes: bytes})
+	})
+	stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "preparing"})
 	var err error
 	if a.hub != nil {
 		*root, err = a.hub.Install(install, p.cache, a.model.Bundle, a.rank, p.disk, p.cachePolicy)
@@ -208,6 +218,16 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 			a.index, a.rank, p.disk, p.cachePolicy)
 	}
 	installed(err)
+	bytes := transferred()
+	if err == nil {
+		reason := "downloaded"
+		if bytes == 0 {
+			reason = "verified_cache"
+		}
+		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "prepared", Reason: reason, TransferBytes: bytes})
+	} else if bytes > 0 {
+		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "transfer_incomplete", TransferBytes: bytes})
+	}
 	return err
 }
 
@@ -219,12 +239,20 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 	var choices []assignment
 	var indexErr error
 	var diskErr error
-	fits := func(alias string, rank int, disk, weights int64) bool {
-		if (p.rank != -1 && rank != p.rank) || weights > p.weights {
+	fits := func(model cluster.Model, rank int, disk, weights int64) bool {
+		id := (assignment{model: model, rank: rank}).stage()
+		if p.rank != -1 && rank != p.rank {
+			return false
+		}
+		if weights > p.weights {
+			stageDecision(ctx, id, telemetry.StageDecision{Action: "skipped", Reason: "weight_budget",
+				RequiredBytes: weights, AvailableBytes: p.weights})
 			return false
 		}
 		if disk > p.disk {
-			diskErr = fmt.Errorf("%s stage %d: %w, needs %d bytes with %d offered", alias, rank, artifact.ErrCacheFull, disk, p.disk)
+			stageDecision(ctx, id, telemetry.StageDecision{Action: "skipped", Reason: "cache_budget",
+				RequiredBytes: disk, AvailableBytes: p.disk})
+			diskErr = fmt.Errorf("%s stage %d: %w, needs %d bytes with %d offered", model.Alias, rank, artifact.ErrCacheFull, disk, p.disk)
 			return false
 		}
 		return true
@@ -259,19 +287,24 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 			}
 			if plan.Hybrid != nil && (!p.hybridText || p.middleOnly) {
 				indexErr = errors.New("Qwen3.5 requires an MLX worker with hybrid text support")
+				for rank := range plan.Stages {
+					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
+				}
 				continue
 			}
 			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !p.middleOnly
 			for rank := range plan.Stages {
 				if err := plan.ValidateSelection(rank); err != nil {
 					indexErr = err
+					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_artifact"})
 					continue
 				}
 				if p.middleOnly && !plan.NativeMiddle(rank) {
+					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
 					continue
 				}
 				disk, weights, _ := plan.Sizes(rank)
-				if fits(model.Alias, rank, disk, weights) {
+				if fits(model, rank, disk, weights) {
 					choices = append(choices, assignment{model: model, hub: &plan, rank: rank})
 				}
 			}
@@ -295,10 +328,11 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 		}
 		for rank := range index.Stages {
 			if p.middleOnly && (rank == 0 || rank == len(index.Stages)-1) {
+				stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
 				continue
 			}
 			disk, weights := index.Sizes(rank)
-			if fits(model.Alias, rank, disk, weights) {
+			if fits(model, rank, disk, weights) {
 				choices = append(choices, assignment{model: model, index: index, rank: rank})
 			}
 		}
@@ -352,6 +386,11 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 		}
 		if p.accept != nil {
 			choices = slices.DeleteFunc(choices, func(choice assignment) bool { return choice.sleeping || !p.accept(choice) })
+		}
+		for _, choice := range choices {
+			if choice.claimed {
+				stageDecision(ctx, choice.stage(), telemetry.StageDecision{Action: "skipped", Reason: "claimed_elsewhere"})
+			}
 		}
 		markStageCacheAffinity(p.cache, choices)
 		choices = availableAssignments(choices)

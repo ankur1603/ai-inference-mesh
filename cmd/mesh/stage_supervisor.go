@@ -18,6 +18,7 @@ import (
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/peerstage"
 	"ai-inference-mesh/internal/placement"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 const managedStageIdle = 5 * time.Minute
@@ -154,9 +155,9 @@ func (s *stageSupervisor) run(ctx context.Context) error {
 			}
 			s.launch(ctx, selected.prepared, cancel)
 		case event := <-s.events:
-			s.stageChanged(event)
+			s.stageChanged(ctx, event)
 		case result := <-s.idleCheck:
-			s.finishIdleCheck(result)
+			s.finishIdleCheck(ctx, result)
 		}
 	}
 }
@@ -173,14 +174,16 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 		}
 	}
 	for id, stage := range s.active {
-		if paused || !slices.ContainsFunc(catalog.Body.Models, stage.prepared.model.SameAssignment) {
-			s.drain(stage)
+		if paused {
+			s.drain(ctx, stage, "worker_paused")
+		} else if !slices.ContainsFunc(catalog.Body.Models, stage.prepared.model.SameAssignment) {
+			s.drain(ctx, stage, "catalog_changed")
 		}
 		if stage.draining && !stage.cooling {
 			delete(s.wanted, id)
 		}
 	}
-	s.enforceStageLimit()
+	s.enforceStageLimit(ctx)
 	for id, stop := range s.cold {
 		approved := slices.ContainsFunc(catalog.Body.Models, func(model cluster.Model) bool {
 			return model.Alias == id.Model && model.Bundle == id.Bundle && id.Rank < model.Stages
@@ -221,7 +224,7 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 	}
 }
 
-func (s *stageSupervisor) enforceStageLimit() {
+func (s *stageSupervisor) enforceStageLimit(ctx context.Context) {
 	var serving []*managedStage
 	for _, stage := range s.active {
 		if !stage.draining {
@@ -241,7 +244,7 @@ func (s *stageSupervisor) enforceStageLimit() {
 	})
 	for _, stage := range serving[:excess] {
 		stage.cooling = true
-		s.drain(stage)
+		s.drain(ctx, stage, "stage_limit")
 	}
 }
 
@@ -335,7 +338,7 @@ func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *
 		for {
 			used := s.used.Load()
 			if bytes > s.budget-used {
-				return nil, fmt.Errorf("%w: stage needs %d MiB, %d MiB remains in the device budget", placement.ErrCapacity, bytes>>20, (s.budget-used)>>20)
+				return nil, &placement.CapacityError{Required: bytes, Available: max(0, s.budget-used)}
 			}
 			if s.used.CompareAndSwap(used, used+bytes) {
 				break
@@ -362,10 +365,11 @@ func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *
 	})
 }
 
-func (s *stageSupervisor) stageChanged(event stageEvent) {
+func (s *stageSupervisor) stageChanged(ctx context.Context, event stageEvent) {
 	stage := event.stage
 	id := stage.prepared.stage
 	if !event.ended {
+		stageDecision(ctx, id, telemetry.StageDecision{Action: "ready"})
 		stage.reg = event.reg
 		if stop, cached := s.cold[id]; cached {
 			if stop != nil {
@@ -386,10 +390,12 @@ func (s *stageSupervisor) stageChanged(event stageEvent) {
 	}
 	if event.err != nil && !stage.draining {
 		log.Printf("stage %s/%d stopped: %v", id.Model, id.Rank, event.err)
+		stageFailure(ctx, id, "worker_stopped", event.err)
 		s.retry[id] = time.Now().Add(30 * time.Second)
 		return
 	}
 	if stage.cooling {
+		stageDecision(ctx, id, telemetry.StageDecision{Action: "cached"})
 		s.cold[id] = nil
 	}
 }
@@ -412,9 +418,10 @@ func (s *stageSupervisor) advertiseCold(id discovery.Stage) func() {
 	return stop
 }
 
-func (s *stageSupervisor) drain(stage *managedStage) {
+func (s *stageSupervisor) drain(ctx context.Context, stage *managedStage, reason string) {
 	if !stage.draining {
 		stage.draining = true
+		stageDecision(ctx, stage.prepared.stage, telemetry.StageDecision{Action: "draining", Reason: reason})
 		if stage.reg.Drain != nil {
 			stage.reg.Drain()
 		}
@@ -470,7 +477,7 @@ func (s *stageSupervisor) protectCoverage(ctx context.Context, id discovery.Stag
 	return nil, false
 }
 
-func (s *stageSupervisor) finishIdleCheck(result idleResult) {
+func (s *stageSupervisor) finishIdleCheck(ctx context.Context, result idleResult) {
 	s.checking = false
 	stage := result.stage
 	id := stage.prepared.stage
@@ -480,7 +487,11 @@ func (s *stageSupervisor) finishIdleCheck(result idleResult) {
 	if result.allow && policyAllows && s.active[id] == stage && !stage.draining && !s.control.snapshot().Paused && stage.reg.DrainIdle(s.idle) {
 		stage.cooling = true
 		stage.idleLock = result.lock
-		s.drain(stage)
+		reason := "idle_replica_ready"
+		if result.lock == nil {
+			reason = "idle_scale_to_zero"
+		}
+		s.drain(ctx, stage, reason)
 		return
 	}
 	if result.lock != nil {

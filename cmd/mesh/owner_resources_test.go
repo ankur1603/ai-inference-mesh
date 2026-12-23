@@ -89,8 +89,8 @@ func TestLowerStageLimitDrainsOnlyTheExcessStage(t *testing.T) {
 			reg: peerstage.Registration{Drain: func() <-chan struct{} { return make(chan struct{}) }}}
 	}
 	supervisor := stageSupervisor{limit: 2, plan: provisioner{node: &discovery.Node{}}, active: active}
-	supervisor.enforceStageLimit()
-	supervisor.enforceStageLimit() // An in-progress drain must count toward the reduction.
+	supervisor.enforceStageLimit(t.Context())
+	supervisor.enforceStageLimit(t.Context()) // An in-progress drain must count toward the reduction.
 	for id, stage := range active {
 		if stage.draining != (id.Rank == 2) {
 			t.Errorf("stage %d draining = %t", id.Rank, stage.draining)

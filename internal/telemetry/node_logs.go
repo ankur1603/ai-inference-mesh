@@ -2,11 +2,13 @@ package telemetry
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"log"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,16 +20,18 @@ const nodeLogLineLimit = 1024
 type nodeLogKey struct{}
 
 type NodeLogEntry struct {
-	Time    time.Time `json:"time"`
-	Source  string    `json:"source"`
-	Message string    `json:"message"`
+	Time    time.Time      `json:"time"`
+	Source  string         `json:"source"`
+	Message string         `json:"message,omitempty"`
+	Stage   *StageDecision `json:"stage,omitempty"`
 }
 
 type NodeLogs struct {
-	mu      sync.Mutex
-	entries [nodeLogLimit]NodeLogEntry
-	next    int
-	count   int
+	mu        sync.Mutex
+	entries   [nodeLogLimit]NodeLogEntry
+	next      int
+	count     int
+	decisions []NodeLogEntry
 }
 
 // CaptureNodeLogs retains a short local tail alongside normal console logging.
@@ -59,6 +63,14 @@ func (l *NodeLogs) Tail() []NodeLogEntry {
 	for i := range entries {
 		entries[i] = l.entries[(start+i)%nodeLogLimit]
 	}
+	for _, entry := range l.decisions {
+		stage := *entry.Stage
+		entry.Stage = &stage
+		entries = append(entries, entry)
+	}
+	slices.SortStableFunc(entries, func(a, b NodeLogEntry) int {
+		return cmp.Compare(a.Time.UnixNano(), b.Time.UnixNano())
+	})
 	return entries
 }
 

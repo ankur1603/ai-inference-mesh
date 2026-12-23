@@ -4,6 +4,17 @@ Telemetry is owned by `internal/telemetry`. The API, coordinator, and peer adapt
 
 Every inference endpoint returns an `X-Request-ID` header. The requester propagates that ID through authenticated QUIC reservations. A replacement route has a new reservation session ID and keeps the original request ID and trace. Structured records on stderr include the daemon instance, request ID, session or rank where applicable, and trace ID when available. Records contain counts, durations, and the approved model alias. Prompt text, generated text, audio data, tensors, and raw error messages are excluded from telemetry.
 
+## Stage decision history
+
+On the owner portal, open **Cluster status** and choose **Stage history** beside
+a rank. This shows recent decisions for the selected model bundle, including
+claim conflicts, resource and backend rejections, bytes transferred, verified
+cache reuse, worker readiness and reasons for draining. Each device retains a
+bounded in-memory history, separate from its ordinary log tail. History resets
+when its portal restarts. Devices that do not respond are identified in the
+view. Older workers can return ordinary logs while supplying no stage decisions.
+The history request reads at most 24 enrolled workers in addition to the owner.
+
 ## Local metrics and optional tracing
 
 Add a loopback metrics listener to the requester and each worker, using a different port for multiple daemons on one Mac:

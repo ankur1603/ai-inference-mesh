@@ -161,6 +161,7 @@ func ArtifactExpected(ctx context.Context, bytes int64) {
 }
 
 func ArtifactProgress(ctx context.Context, count int) {
+	recordStageTransfer(ctx, count)
 	if rt := runtimeFrom(ctx); rt != nil {
 		rt.infra.artifactProgress.WithLabelValues("transferred").Add(float64(count))
 		rt.infra.artifactDownloaded.Add(float64(count))

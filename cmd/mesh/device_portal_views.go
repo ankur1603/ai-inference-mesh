@@ -43,6 +43,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.Handle("/members/", d.admin.protect(http.HandlerFunc(d.serveMembers)))
 	mux.Handle("GET /debug/logs", d.admin.protect(http.HandlerFunc(d.serveNodeLogs)))
 	mux.Handle("GET /debug/nodes/{peer}/logs", d.admin.protect(http.HandlerFunc(d.servePeerLogs)))
+	mux.Handle("GET /debug/stage-history", d.admin.protect(http.HandlerFunc(d.serveStageHistory)))
 	return localapi.LoopbackOnly(mux)
 }
 

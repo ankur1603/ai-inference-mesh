@@ -67,9 +67,11 @@ func TestNodeLogsRequireOwnerProof(t *testing.T) {
 	defer net.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, logs, stopLogs := telemetry.CaptureNodeLogs(ctx)
+	ctx, logs, stopLogs := telemetry.CaptureNodeLogs(ctx)
 	defer stopLogs()
 	log.Print("stage 1 connected")
+	decision := telemetry.StageDecision{Model: "qwen", Bundle: "bundle", Rank: 1, Action: "ready"}
+	telemetry.RecordStageDecision(ctx, decision)
 	hosts := net.Hosts()
 	owner := &Node{host: hosts[0], protocol: "/mesh-tests/logs"}
 	worker := &Node{host: hosts[1], protocol: owner.protocol}
@@ -90,7 +92,7 @@ func TestNodeLogsRequireOwnerProof(t *testing.T) {
 		t.Fatal("peer received logs without an owner signature")
 	}
 	entries, err := owner.ReadNodeLogs(ctx, author, desc, worker.ID())
-	if err != nil || len(entries) != 1 || entries[0].Message == "" {
+	if err != nil || len(entries) != 2 || entries[0].Message == "" || entries[1].Stage == nil || *entries[1].Stage != decision {
 		t.Fatalf("owner did not receive node logs: %+v, %v", entries, err)
 	}
 }
