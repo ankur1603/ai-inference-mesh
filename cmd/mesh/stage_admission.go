@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,7 +43,13 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 	if err != nil {
 		return nil, 0, err
 	}
-	var kv int64
+	var model struct {
+		Context int `json:"max_position_embeddings"`
+	}
+	if err := json.Unmarshal(config, &model); err != nil {
+		return nil, 0, err
+	}
+	var kvPerToken int64
 	tokens := placement.ContextTokens
 	if prepared.hybrid != nil {
 		if backend != "" && backend != "mlx" {
@@ -52,20 +59,15 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 		if err != nil || *layout != *prepared.hybrid {
 			return nil, 0, errors.New("hybrid configuration differs from the signed plan")
 		}
+		model.Context = layout.Context
 	} else {
-		kv, err = placement.KVPerLayer(config)
+		kvPerToken, err = placement.KVAtContext(config, 1)
 		if err != nil {
 			return nil, 0, err
 		}
 	}
-	if backend == "mlx" || backend == "" {
-		if raw := os.Getenv("MESH_STAGE_CONTEXT_TOKENS"); raw != "" {
-			requested, err := strconv.Atoi(raw)
-			if err != nil || requested < placement.ContextTokens || requested > placement.MaxContextTokens {
-				return nil, 0, errors.New("MESH_STAGE_CONTEXT_TOKENS must be between 4096 and 32768")
-			}
-			tokens = requested
-		}
+	if model.Context < 1 || model.Context > math.MaxInt32 {
+		return nil, 0, errors.New("invalid model context limit")
 	}
 	var partition struct {
 		Start int64 `json:"start_layer"`
@@ -86,39 +88,55 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 		return nil, 0, err
 	}
 	native := backend == "llama.cpp" || backend == "vllm"
+	tokens = min(tokens, model.Context)
+	layers := partition.End - partition.Start
 
-	// Prefer the requested coding context. Reduce concurrent slots before
-	// reducing context, always reserving at least the catalog planning baseline.
-	for {
-		sessionKV := (partition.End - partition.Start) * kv
+	if !native {
+		recurrent := int64(0)
+		perToken := layers * kvPerToken
 		if prepared.hybrid != nil {
-			attention, recurrent := prepared.hybrid.State(int(partition.Start), int(partition.End), tokens)
-			sessionKV = attention + recurrent
-		} else if tokens > placement.ContextTokens {
-			perLayer, err := placement.KVAtContext(config, tokens)
-			if err != nil {
-				return nil, 0, err
-			}
-			sessionKV = (partition.End - partition.Start) * perLayer
+			perToken, recurrent = prepared.hybrid.State(int(partition.Start), int(partition.End), 1)
 		}
-		memory, disk := placement.StageCost(native, weights, sessionKV)
-		if backend != "llama.cpp" {
-			disk = 0
+		// MLX allocates cache tensors lazily. Keep the weights resident and
+		// account for KV growth and transient reallocations per request.
+		memory, disk := placement.StageCost(false, weights, 0)
+		lease, err := reserve(ctx, memory, disk)
+		if err != nil {
+			return nil, 0, err
 		}
-		extra := placement.Memory(0, sessionKV*2, 0)
-		for slots := maximum; slots >= 1; slots-- {
-			lease, err := reserve(ctx, memory+int64(slots-1)*extra, disk)
-			if err == nil {
-				prepared.contextLimit = tokens
-				return lease, slots, nil
+		prepared.contextLimit = model.Context
+		prepared.reserveContext = func(ctx context.Context, requested int) (io.Closer, error) {
+			if requested < 1 || requested > model.Context {
+				return nil, errors.New("invalid requested context")
 			}
-			if !errors.Is(err, placement.ErrCapacity) || (slots == 1 && tokens == placement.ContextTokens) {
-				return nil, 0, err
+			// MLX KV caches grow in 256-token increments.
+			padded := (int64(requested) + 255) / 256 * 256
+			if perToken > (math.MaxInt64/2-recurrent)/padded {
+				return nil, placement.ErrCapacity
 			}
+			return reserve(ctx, 2*(padded*perToken+recurrent), 0)
 		}
-		tokens = max(placement.ContextTokens, tokens/2)
+		return lease, maximum, nil
 	}
 
+	// Native runtimes currently allocate fixed-size context pools.
+	sessionKV := layers * kvPerToken * int64(tokens)
+	memory, disk := placement.StageCost(true, weights, sessionKV)
+	if backend != "llama.cpp" {
+		disk = 0
+	}
+	extra := placement.Memory(0, sessionKV*2, 0)
+	for slots := maximum; slots > 0; slots-- {
+		lease, err := reserve(ctx, memory+int64(slots-1)*extra, disk)
+		if err == nil {
+			prepared.contextLimit = tokens
+			return lease, slots, nil
+		}
+		if !errors.Is(err, placement.ErrCapacity) || slots == 1 {
+			return nil, 0, err
+		}
+	}
+	return nil, 0, placement.ErrCapacity
 }
 
 func stageWeightBytes(dir, backend string, selected int64) (int64, error) {

@@ -12,36 +12,53 @@ import (
 	"ai-inference-mesh/internal/placement"
 )
 
-func TestStageAdmitsOnlySessionsWithKVCapacity(t *testing.T) {
+func TestMLXReservesOnlyWeightsAtStartupAndAdmitsActualContext(t *testing.T) {
 	t.Setenv("MESH_MAX_STAGE_SESSIONS", "2")
 	root := t.TempDir()
 	dir := filepath.Join(root, "stage-000")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	config := `{"head_dim":64,"num_key_value_heads":4,"max_position_embeddings":4096}`
+	config := `{"head_dim":64,"num_key_value_heads":4,"max_position_embeddings":32768}`
 	for name, data := range map[string]string{"config.json": config, "partition.json": `{"start_layer":0,"end_layer":2}`, "model.safetensors": "weights"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	perLayer, err := placement.KVPerLayer([]byte(config))
+	perToken, err := placement.KVAtContext([]byte(config), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget := placement.Memory(7, 2*perLayer, 0)
+	weights := placement.Memory(7, 0, 0)
+	const contextBudget = 8192
+	budget := weights + 2*2*perToken*contextBudget
 	var attempts []int64
-	lease, slots, err := reserveStage(t.Context(), &provisionedStage{root: root}, "mlx", func(_ context.Context, bytes, _ int64) (io.Closer, error) {
+	stage := provisionedStage{root: root}
+	lease, slots, err := reserveStage(t.Context(), &stage, "mlx", func(_ context.Context, bytes, _ int64) (io.Closer, error) {
 		attempts = append(attempts, bytes)
-		if bytes > budget {
+		if len(attempts) == 1 && bytes > budget || len(attempts) > 1 && bytes > budget-weights {
 			return nil, placement.ErrCapacity
 		}
 		return io.NopCloser(strings.NewReader("")), nil
 	})
-	if err != nil || slots != 1 || len(attempts) != 2 || attempts[1] != budget {
-		t.Fatalf("slots = %d, attempts = %v, err = %v", slots, attempts, err)
+	if err != nil || slots != 2 || stage.contextLimit != 32768 || len(attempts) != 1 || attempts[0] != weights {
+		t.Fatalf("slots = %d, context = %d, attempts = %v, err = %v", slots, stage.contextLimit, attempts, err)
 	}
-	lease.Close()
+	defer lease.Close()
+	reservation, err := stage.reserveContext(t.Context(), 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation.Close()
+	if attempts[1] != 2*2*perToken*8192 {
+		t.Fatalf("unexpected KV reservation: %d", attempts[1])
+	}
+	if _, err := stage.reserveContext(t.Context(), 8193); err != placement.ErrCapacity {
+		t.Fatalf("context over host capacity was not rejected: %v", err)
+	}
+	if _, err := stage.reserveContext(t.Context(), 32769); err == nil || err == placement.ErrCapacity {
+		t.Fatalf("model limit was not distinguished from capacity: %v", err)
+	}
 }
 
 func TestStageWeightBytesWithWholeShardFallback(t *testing.T) {
@@ -66,9 +83,8 @@ func TestStageWeightBytesWithWholeShardFallback(t *testing.T) {
 	}
 }
 
-func TestHybridStageContextFallsBackWithinBudget(t *testing.T) {
+func TestHybridStageKeepsNativeLimitAndBudgetsRecurrentMemory(t *testing.T) {
 	t.Setenv("MESH_MAX_STAGE_SESSIONS", "2")
-	t.Setenv("MESH_STAGE_CONTEXT_TOKENS", "16384")
 	root := t.TempDir()
 	dir := filepath.Join(root, "stage-000")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -85,8 +101,10 @@ func TestHybridStageContextFallsBackWithinBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := provisionedStage{root: root, hybrid: layout}
-	budget := placement.Memory(7, 8192*64*8+9728, 0)
+	budget := placement.Memory(7, 0, 0)
+	var requested int64
 	reserve := func(_ context.Context, bytes, _ int64) (io.Closer, error) {
+		requested = bytes
 		if bytes > budget {
 			return nil, placement.ErrCapacity
 		}
@@ -96,10 +114,18 @@ func TestHybridStageContextFallsBackWithinBudget(t *testing.T) {
 		t.Fatal("incompatible runtime admitted")
 	}
 	lease, slots, err := reserveStage(t.Context(), &stage, "mlx", reserve)
-	if err != nil || slots != 1 || stage.contextLimit != 8192 {
+	if err != nil || slots != 2 || stage.contextLimit != 262144 {
 		t.Fatalf("slots=%d context=%d err=%v", slots, stage.contextLimit, err)
 	}
 	lease.Close()
+	state, err := stage.reserveContext(t.Context(), 8192)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Close()
+	if requested != 2*(8192*64*8+9728) {
+		t.Fatalf("did not budget attention and recurrent memory: %d", requested)
+	}
 	budget = 0
 	if _, _, err := reserveStage(t.Context(), &stage, "mlx", reserve); err != placement.ErrCapacity {
 		t.Fatalf("insufficient memory: %v", err)

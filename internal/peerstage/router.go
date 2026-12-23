@@ -227,7 +227,7 @@ func (r *Router) reserveCandidates(ctx context.Context, request inference.Reques
 			peerCtx, peerDone := telemetry.Start(ctx, "peer.reserve", telemetry.String("peer", address),
 				telemetry.Int("rank", index))
 			peer, info, err := r.reservePeer(peerCtx, address, frame{
-				Kind: "reserve", Session: session, Next: next, Generation: &settings, Seed: seed,
+				Kind: "reserve", Session: session, Next: next, Generation: &settings, Seed: seed, DynamicContext: true,
 			})
 			if err != nil {
 				peerDone(err)
@@ -242,7 +242,7 @@ func (r *Router) reserveCandidates(ctx context.Context, request inference.Reques
 			}
 			if info.Rank != index || info.Model != r.model || (r.bundle != "" && info.Bundle != r.bundle) ||
 				(expected != nil && info != expected[index]) ||
-				(recovery != nil && info != recovery.previous.stages[index]) {
+				(recovery != nil && !sameStageLayout(info, recovery.previous.stages[index])) {
 				releaseRoute([]*link{peer})
 				peer.close()
 				lastErr = fmt.Errorf("peer %s has an incompatible identity for stage %d", address, index)
@@ -322,6 +322,7 @@ func (r *Router) reservePeer(ctx context.Context, address string, request frame)
 		return nil, stageInfo{}, err
 	}
 	peer.pipelined = ready.Pipelined
+	peer.dynamicContext = ready.DynamicContext
 	return peer, *ready.Stage, nil
 }
 
@@ -361,17 +362,8 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 		return nil, frame{}, err
 	}
 	length := len(prompt.Tokens)
-	limit := p.stages[0].ContextLimit
-	for _, stage := range p.stages[1:] {
-		limit = min(limit, stage.ContextLimit)
-	}
-	if length == 0 {
-		return nil, frame{}, errors.New("stage tokenizer returned an empty prompt")
-	}
-	if length+request.MaxTokens > limit {
-		return nil, frame{}, &inference.ContextLengthError{
-			PromptTokens: length, CompletionTokens: request.MaxTokens, Limit: limit,
-		}
+	if err := p.prepareContext(length, request.MaxTokens); err != nil {
+		return nil, frame{}, err
 	}
 	var result frame
 	pipeline := p.supportsPipeline()
@@ -385,6 +377,46 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 		}
 	}
 	return prompt.Tokens, result, nil
+}
+
+func (p *route) prepareContext(prompt, output int) error {
+	limitingRank := 0
+	for rank, stage := range p.stages {
+		if stage.ContextLimit < p.stages[limitingRank].ContextLimit {
+			limitingRank = rank
+		}
+	}
+	limit := p.stages[limitingRank].ContextLimit
+	if prompt == 0 {
+		return errors.New("stage tokenizer returned an empty prompt")
+	}
+	if prompt+output > limit {
+		overflow := &inference.ContextLengthError{
+			PromptTokens: prompt, CompletionTokens: output, Limit: limit,
+		}
+		// A fixed-context peer can have a smaller window than another
+		// replica serving the same signed stage.
+		if !p.links[limitingRank].dynamicContext {
+			return &failedStage{rank: limitingRank, cause: overflow}
+		}
+		return overflow
+	}
+	for rank, link := range p.links {
+		if !link.dynamicContext {
+			continue
+		}
+		link.deadline()
+		if err := writeFrame(link.stream, frame{Kind: "prepare_context", Count: prompt + output}, nil); err != nil {
+			return stageTransportFailure(rank, err)
+		}
+		if _, _, err := expectFrame(link.stream, "context_ready"); err != nil {
+			if errors.Is(err, inference.ErrContextCapacity) {
+				return &failedStage{rank: rank, cause: err}
+			}
+			return stageTransportFailure(rank, err)
+		}
+	}
+	return nil
 }
 
 func (p *route) step(tokens []int, sample bool, forced *int, prefill bool) (frame, error) {
@@ -429,19 +461,33 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 	_, prefillDone := telemetry.Start(ctx, "route.prefill")
 	tokens, next, err := p.prefill(request)
 	var failed *failedStage
-	if err != nil && ctx.Err() == nil && errors.As(err, &failed) {
+	excluded := make(map[string]bool)
+	for attempt := 0; attempt < 3 && err != nil && ctx.Err() == nil && errors.As(err, &failed); attempt++ {
+		var contextLimit *inference.ContextLengthError
+		budgetFailure := errors.Is(err, inference.ErrContextCapacity) || errors.As(err, &contextLimit)
+		if attempt > 0 && !budgetFailure {
+			break
+		}
 		// No tokens have reached the client. Restart prefill on the replacement
 		// route so no worker skips or duplicates part of the prompt.
 		recovery := p.recovery(ctx, err)
+		for address := range recovery.excluded {
+			excluded[address] = true
+		}
+		for address := range excluded {
+			recovery.excluded[address] = true
+		}
 		releaseRoute(p.links)
 		p.close()
 		replacement, reserveErr := r.reserve(ctx, request, recovery, seed)
-		if reserveErr == nil {
-			p = replacement
-			tokens, next, err = p.prefill(request)
-		} else {
-			err = reserveErr
+		if reserveErr != nil {
+			if !budgetFailure || !errors.Is(reserveErr, inference.ErrUnavailable) {
+				err = reserveErr
+			}
+			break
 		}
+		p = replacement
+		tokens, next, err = p.prefill(request)
 	}
 	position := len(tokens)
 	prefillDetails := []telemetry.Attr{
@@ -564,6 +610,11 @@ func (r *Router) restore(ctx context.Context, request inference.Request, recover
 	if err != nil {
 		return nil, fmt.Errorf("reserve replacement route: %w", err)
 	}
+	if err := p.prepareContext(position, request.MaxTokens); err != nil {
+		releaseRoute(p.links)
+		p.close()
+		return nil, err
+	}
 	for rank, peer := range p.links {
 		if !lease.Touch() {
 			p.close()
@@ -630,4 +681,9 @@ func compatibleStage(model string, first, part stageInfo, rank, stages, start in
 		part.Config != "" && part.Config == first.Config && part.Hidden > 0 && part.Hidden == first.Hidden &&
 		part.ContextLimit > 0 && part.Layers == first.Layers &&
 		part.Model == model
+}
+
+func sameStageLayout(a, b stageInfo) bool {
+	a.ContextLimit = b.ContextLimit
+	return a == b
 }

@@ -18,6 +18,7 @@ import (
 
 	"ai-inference-mesh/internal/inference"
 	"ai-inference-mesh/internal/localworker"
+	"ai-inference-mesh/internal/placement"
 	"ai-inference-mesh/internal/telemetry"
 )
 
@@ -35,6 +36,14 @@ type stageServer struct {
 	lookup      StageLookup
 	lifetime    context.Context
 	nextLookup  singleflight.Group
+	admission   ContextAdmission
+}
+
+// ContextAdmission holds each reservation until the runtime releases the cache.
+// Retain keeps reservations without a cleanup acknowledgement until runtime exit.
+type ContextAdmission struct {
+	Reserve func(context.Context, int) (io.Closer, error)
+	Retain  func(io.Closer)
 }
 
 type stageSession struct {
@@ -53,6 +62,10 @@ type stageSession struct {
 	upstream           string
 	inputBytes         int64
 	checkpointTooLarge bool
+	dynamicContext     bool
+	contextLimit       int
+	contextPosition    int
+	contextLease       io.Closer
 }
 
 // Registration describes a stage only after its worker and listener are ready.
@@ -68,14 +81,17 @@ type Registration struct {
 
 // Serve exposes the verified local stage to authenticated peers.
 func Serve(ctx context.Context, address, socket, model string, slots int, credentials Credentials, identity PeerIdentity,
-	lookup StageLookup, ready func(Registration) error) error {
+	lookup StageLookup, admission ContextAdmission, ready func(Registration) error) error {
+	if admission.Reserve != nil && admission.Retain == nil {
+		return errors.New("context admission needs runtime cleanup tracking")
+	}
 	info, workerSlots, err := readWorkerInfo(ctx, socket)
 	if err != nil {
 		return fmt.Errorf("get local stage: %w", err)
 	}
 	info.Model = model
 	server := &stageServer{info: info, socket: socket, credentials: credentials, identity: identity,
-		lookup: lookup, lifetime: ctx,
+		lookup: lookup, lifetime: ctx, admission: admission,
 		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0, lastActive: time.Now()}
 	publish := func(address string) error {
 		if ready != nil {
@@ -197,6 +213,7 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 			s.mu.Unlock()
 			_ = stream.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			err = writeFrame(stream, frame{Kind: "info", Stage: &s.info, Busy: busy, Peer: &s.identity,
+				DynamicContext: s.admission.Reserve != nil,
 				ActiveSessions: active, SessionLimit: s.limit}, nil)
 		default:
 			err = errors.New("unknown peer operation")
@@ -211,6 +228,8 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 		}
 		if errors.Is(err, inference.ErrBusy) {
 			failure.Kind, failure.Error = "busy", ""
+		} else if errors.Is(err, inference.ErrContextCapacity) {
+			failure.Kind, failure.Error = "context_capacity", ""
 		} else {
 			log.Printf("stage %d: %v", s.info.Rank, err)
 		}
@@ -249,6 +268,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	defer cancel()
 	session := &stageSession{
 		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx, s.info.Model, s.info.Bundle, s.info.Rank),
+		dynamicContext: s.admission.Reserve != nil,
 	}
 	if err := s.admit(session); err != nil {
 		return err
@@ -261,11 +281,13 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 		if err == nil {
 			released.PrefillTransfer = session.stats.PrefillTransfer()
 		}
-		if err == nil && stageCtx.Err() == nil && s.workerEnd && session.local != nil && session.workerIO.TryLock() {
+		runtimeReleased := session.local == nil
+		if s.workerEnd && session.local != nil && (err == nil || session.contextLease != nil) && session.workerIO.TryLock() {
 			// Release runtime state before making this reservation available again.
 			_ = session.local.SetDeadline(time.Now().Add(time.Second))
 			if writeFrame(session.local, frame{Kind: "end"}, nil) == nil {
-				_, _, _ = expectFrame(session.local, "ended")
+				_, _, endErr := expectFrame(session.local, "ended")
+				runtimeReleased = endErr == nil
 			}
 			session.workerIO.Unlock()
 		}
@@ -276,9 +298,25 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 		if session.local != nil {
 			_ = session.local.Close()
 		}
+		if session.contextLease != nil {
+			if runtimeReleased {
+				_ = session.contextLease.Close()
+			} else {
+				s.admission.Retain(session.contextLease)
+			}
+		}
 		s.release(session.id)
 	}()
 
+	info := s.info
+	dynamic := request.DynamicContext && session.dynamicContext
+	if session.dynamicContext && !dynamic {
+		// Old requesters do not announce their token budget.
+		info.ContextLimit = min(info.ContextLimit, placement.ContextTokens)
+		if err := s.reserveContext(session, info.ContextLimit); err != nil {
+			return err
+		}
+	}
 	local, err := localworker.DialStage(stageCtx, s.socket)
 	if err != nil {
 		return err
@@ -306,7 +344,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	if _, _, err := expectFrame(local, "ready"); err != nil {
 		return err
 	}
-	if err := writeFrame(stream, frame{Kind: "reserved", Stage: &s.info, Pipelined: true}, nil); err != nil {
+	if err := writeFrame(stream, frame{Kind: "reserved", Stage: &info, Pipelined: true, DynamicContext: dynamic}, nil); err != nil {
 		return err
 	}
 	if s.info.Rank == 0 {
@@ -397,6 +435,14 @@ func (session *stageSession) sendInputs(stream stageStream, position int) error 
 
 func (s *stageServer) checkpointCommand(session *stageSession, stream stageStream, message frame, payload []byte) error {
 	switch message.Kind {
+	case "prepare_context":
+		if len(payload) != 0 || !session.dynamicContext {
+			return errors.New("unexpected context reservation")
+		}
+		if err := s.reserveContext(session, message.Count); err != nil {
+			return err
+		}
+		return writeFrame(stream, frame{Kind: "context_ready"}, nil)
 	case "bind_upstream":
 		s.mu.Lock()
 		if s.info.Rank == 0 || session.upstream != "" || session.attached || len(payload) != 0 || !validPeerFingerprint(message.Upstream) {
@@ -456,6 +502,23 @@ func (s *stageServer) checkpointCommand(session *stageSession, stream stageStrea
 	}
 }
 
+func (s *stageServer) reserveContext(session *stageSession, tokens int) error {
+	session.workerIO.Lock()
+	defer session.workerIO.Unlock()
+	if session.contextLease != nil || tokens < 1 || tokens > s.info.ContextLimit {
+		return errors.New("invalid or repeated context reservation")
+	}
+	lease, err := s.admission.Reserve(session.ctx, tokens)
+	if errors.Is(err, placement.ErrCapacity) {
+		return inference.ErrContextCapacity
+	}
+	if err != nil {
+		return err
+	}
+	session.contextLimit, session.contextLease = tokens, lease
+	return nil
+}
+
 func (s *stageServer) attach(ctx context.Context, stream stageStream, id string) error {
 	s.mu.Lock()
 	session := s.active[id]
@@ -497,7 +560,7 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 		if ingress && message.Kind == "release" && len(payload) == 0 {
 			return nil
 		}
-		if ingress && message.Kind == "rebuild" {
+		if ingress && (message.Kind == "rebuild" || message.Kind == "prepare_context") {
 			if err := s.checkpointCommand(session, upstream, message, payload); err != nil {
 				return err
 			}
@@ -615,6 +678,12 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 func (session *stageSession) forward(message frame, payload []byte, replyKind, phase string) (frame, []byte, error) {
 	session.workerIO.Lock()
 	defer session.workerIO.Unlock()
+	if session.dynamicContext && message.Kind == "forward" {
+		if message.Count < 1 || message.Count > session.contextLimit-session.contextPosition {
+			return frame{}, nil, errors.New("forward exceeds the admitted context")
+		}
+		session.contextPosition += message.Count
+	}
 	if phase != "" && session.stats != nil {
 		started := time.Now()
 		defer func() { session.stats.IPC(phase, time.Since(started)) }()

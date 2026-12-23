@@ -73,3 +73,18 @@ func TestContextOverflowIsNonRetryableBeforeStreaming(t *testing.T) {
 		}
 	}
 }
+
+func TestInsufficientContextMemoryIsSeparateFromModelLimit(t *testing.T) {
+	handler := New("test-model", generatorFunc(func(context.Context, inference.Request, func(inference.Event) error) error {
+		return inference.ErrContextCapacity
+	}))
+	request := httptest.NewRequest(http.MethodPost, "http://localhost/v1/chat/completions", strings.NewReader(
+		`{"model":"test-model","messages":[{"role":"user","content":"fixture"}],"stream":true}`,
+	))
+	request.Header.Set("Content-Type", "application/json")
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, request)
+	if out.Code != http.StatusServiceUnavailable || out.Flushed || !strings.Contains(out.Body.String(), `"code":"insufficient_context_capacity"`) {
+		t.Fatalf("unexpected context memory response: %d %s", out.Code, out.Body.String())
+	}
+}

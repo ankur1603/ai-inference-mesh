@@ -91,6 +91,8 @@ func outcome(err error) string {
 		return "invalid_audio"
 	case errors.As(err, &overflow):
 		return "context_length_exceeded"
+	case errors.Is(err, inference.ErrContextCapacity):
+		return "insufficient_context_capacity"
 	default:
 		return "error"
 	}

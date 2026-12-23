@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"ai-inference-mesh/internal/discovery"
@@ -68,6 +70,32 @@ type stagePublication struct {
 	drain func() <-chan struct{}
 }
 
+type pendingContextLeases struct {
+	mu     sync.Mutex
+	closed bool
+	leases []io.Closer
+}
+
+func (p *pendingContextLeases) retain(lease io.Closer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		_ = lease.Close()
+		return
+	}
+	p.leases = append(p.leases, lease)
+}
+
+func (p *pendingContextLeases) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	for _, lease := range p.leases {
+		_ = lease.Close()
+	}
+	p.leases = nil
+}
+
 func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retire <-chan struct{}) error {
 	lease, slots, err := stageAdmission(ctx, &prepared, w.backend)
 	if err != nil {
@@ -85,13 +113,16 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 		args = append(args, "--hybrid-text")
 	}
 	args = append(args, w.options...)
+	var pending pendingContextLeases
+	defer pending.close()
+	admission := peerstage.ContextAdmission{Reserve: prepared.reserveContext, Retain: pending.retain}
 	return serveStageProcess(ctx, w.python, args, slots, func(ctx context.Context, socket string) error {
 		stageCtx, stop := context.WithCancel(ctx)
 		defer stop()
 		published := make(chan stagePublication, 1)
 		done := make(chan error, 1)
 		go func() {
-			done <- peerstage.Serve(stageCtx, w.listen, socket, model, slots, w.creds, w.identity, freshStageLookup(w.node), func(reg peerstage.Registration) error {
+			done <- peerstage.Serve(stageCtx, w.listen, socket, model, slots, w.creds, w.identity, freshStageLookup(w.node), admission, func(reg peerstage.Registration) error {
 				select {
 				case <-retire:
 					return context.Canceled

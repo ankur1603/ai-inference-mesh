@@ -368,6 +368,12 @@ func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusServiceUnavailable, "server_error", "worker_busy", "model is busy")
 		return
 	}
+	if errors.Is(err, inference.ErrContextCapacity) {
+		w.Header().Set("Retry-After", "3")
+		writeError(w, http.StatusServiceUnavailable, "server_error", "insufficient_context_capacity",
+			"Workers lack free KV-cache memory for this request. Shorten the input or output allowance, or retry when memory is available.")
+		return
+	}
 	if errors.Is(err, inference.ErrWarming) {
 		w.Header().Set("Retry-After", "5")
 		writeError(w, http.StatusServiceUnavailable, "server_error", "model_warming", "a worker is loading the model")

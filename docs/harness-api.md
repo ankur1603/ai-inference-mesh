@@ -26,6 +26,9 @@ must fit the selected route's context budget.
   `context_limit`. Narrow tool results or compact the conversation before
   resubmitting. Lowering the requested output helps when the prompt fits by
   itself. Mesh keeps the submitted conversation intact.
+- A request that fits the window can still fail admission if workers lack
+  free KV-cache memory. HTTP 503 `insufficient_context_capacity` reports this
+  separately. Shorten the request or retry when memory is available.
 - Use function `tools` and `tool_choice` set to `auto`, `none`, `required` or a
   named function. Set `parallel_tool_calls` to false to allow only one call.
 - On `finish_reason: "tool_calls"`, append the assistant message, then send

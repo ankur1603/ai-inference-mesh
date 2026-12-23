@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/rand/v2"
 	"os"
@@ -63,6 +64,7 @@ func (a assignment) stage() discovery.Stage {
 type provisionedStage struct {
 	hybrid              *artifact.HybridLayout
 	contextLimit        int
+	reserveContext      func(context.Context, int) (io.Closer, error)
 	root                string
 	stage               discovery.Stage
 	claim               *discovery.StageClaim

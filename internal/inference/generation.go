@@ -52,3 +52,5 @@ var ErrBusy = errors.New("worker is serving another request")
 var ErrUnavailable = errors.New("no complete model route is available")
 
 var ErrWarming = errors.New("a worker is loading the model")
+
+var ErrContextCapacity = errors.New("workers do not have enough free memory for this request's context")

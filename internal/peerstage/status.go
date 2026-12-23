@@ -46,6 +46,8 @@ type PeerAvailability struct {
 	State          string        `json:"state"`
 	ActiveSessions int           `json:"active_sessions"`
 	SessionLimit   int           `json:"session_limit,omitempty"`
+	ContextLimit   int           `json:"context_limit,omitempty"`
+	DynamicContext bool          `json:"dynamic_context,omitempty"`
 	stage          stageInfo
 }
 
@@ -237,6 +239,7 @@ func probePeer(ctx context.Context, credentials Credentials, query StatusQuery, 
 			return result
 		}
 		result.stage = *report.Stage
+		result.ContextLimit, result.DynamicContext = report.Stage.ContextLimit, report.DynamicContext
 		if 0 < report.SessionLimit && report.SessionLimit <= 8 &&
 			0 <= report.ActiveSessions && report.ActiveSessions <= report.SessionLimit {
 			result.ActiveSessions, result.SessionLimit = report.ActiveSessions, report.SessionLimit

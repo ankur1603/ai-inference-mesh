@@ -56,6 +56,7 @@ type WorkerProfile struct {
 
 type frame struct {
 	PrefillTransfer *telemetry.PrefillTransfer `json:"prefill_transfer,omitempty"`
+	DynamicContext  bool                       `json:"dynamic_context,omitempty"`
 
 	WorkerProfile  *telemetry.WorkerSample  `json:"worker_profile,omitempty"`
 	Peer           *PeerIdentity            `json:"peer,omitempty"`
@@ -159,6 +160,8 @@ func expectFrame(r io.Reader, kind string) (frame, []byte, error) {
 	switch header.Kind {
 	case "busy":
 		return header, nil, inference.ErrBusy
+	case "context_capacity":
+		return header, nil, inference.ErrContextCapacity
 	case "error":
 		return header, nil, fmt.Errorf("stage: %s", header.Error)
 	case kind:

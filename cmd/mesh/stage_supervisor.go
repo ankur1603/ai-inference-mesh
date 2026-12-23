@@ -331,8 +331,21 @@ func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage,
 	})
 }
 
+type budgetLease struct {
+	io.Closer
+	release func()
+	once    sync.Once
+}
+
+func (l *budgetLease) Close() (err error) {
+	l.once.Do(func() {
+		err = l.Closer.Close()
+		l.release()
+	})
+	return err
+}
+
 func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *managedStage) error {
-	var allocated int64
 	prepared := stage.prepared
 	lease, slots, err := reserveStage(ctx, &prepared, worker.backend, func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
 		for {
@@ -349,13 +362,11 @@ func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *
 			s.used.Add(-bytes)
 			return nil, err
 		}
-		allocated = bytes
-		return file, nil
+		return &budgetLease{Closer: file, release: func() { s.used.Add(-bytes) }}, nil
 	})
 	if err != nil {
 		return err
 	}
-	defer s.used.Add(-allocated)
 	defer lease.Close()
 	return worker.serveAdmitted(ctx, prepared, slots, stage.retire, func(reg peerstage.Registration) {
 		select {

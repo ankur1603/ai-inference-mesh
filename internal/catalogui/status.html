@@ -103,6 +103,7 @@
     {{end}}
   {{end}}
   {{if .SessionLimit}}<p class="quic-peer-sessions"><strong>{{.ActiveSessions}} / {{.SessionLimit}}</strong> sessions active</p>{{end}}
+  {{if .ContextLimit}}<p class="hint">{{if .DynamicContext}}Model limit {{.ContextLimit}} tokens · Memory checked per request{{else}}Serving limit {{.ContextLimit}} tokens{{end}}</p>{{end}}
   <details class="quic-peer-address">
     <summary>QUIC address</summary>
     <code>{{.Address}}</code>

@@ -47,7 +47,7 @@ go run ./cmd/mesh cluster inspect-hub-model \
   -revision b37225b589745ba642a3f7d8c21455b93fe066e3 -stages 3 -context-tokens 16384
 ```
 
-Set `MESH_STAGE_CONTEXT_TOKENS=16384` in each MLX worker’s environment before launch to request that context. The default is 4,096 and the allowed range is 4,096 to 32,768. Automatic placement plans at the default. During admission, each worker tries the requested context, reducing concurrency first and then halving the context down to the default if memory is tight. The model limit and the smallest admitted context on the route bound the combined prompt, template, tool history and generated tokens. Inspection alone does not change the running workers.
+Updated MLX workers use the model’s declared context window. After tokenization, each stage reserves enough KV-cache memory for the rendered prompt and requested output. If a stage lacks memory, Mesh can try another replica. The 4,096-token estimate used for automatic placement is a planning baseline. Older peers and runtimes with fixed-size context pools can still limit the selected route.
 
 ## Provision directly from Hugging Face
 

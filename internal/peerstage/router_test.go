@@ -3,12 +3,15 @@ package peerstage
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"ai-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/placement"
 	"ai-inference-mesh/internal/telemetry"
 	"github.com/quic-go/quic-go"
 )
@@ -233,7 +236,7 @@ func TestPrefillRejectsPromptAndOutputOverSmallestStageLimit(t *testing.T) {
 		done <- writeFrame(worker, frame{Kind: "tokens", Tokens: make([]int, 4090)}, nil)
 	}()
 	selected := route{
-		links:  []*link{{stream: requester}},
+		links:  []*link{{stream: requester}, {dynamicContext: true}},
 		stages: []stageInfo{{ContextLimit: 8192}, {ContextLimit: 4096}},
 	}
 	_, _, err := selected.prefill(inference.Request{MaxTokens: 64})
@@ -243,5 +246,108 @@ func TestPrefillRejectsPromptAndOutputOverSmallestStageLimit(t *testing.T) {
 	var overflow *inference.ContextLengthError
 	if !errors.As(err, &overflow) || overflow.PromptTokens != 4090 || overflow.CompletionTokens != 64 || overflow.Limit != 4096 {
 		t.Fatalf("wrong overflow details: %v", err)
+	}
+}
+
+func TestGenerateRetriesContextAdmissionOnReplica(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	creds := testQUICCredentials(t)
+	defer creds.Close()
+	var rejected, admitted atomic.Int32
+	start := func(rank int, deny bool) string {
+		t.Helper()
+		worker, stop := context.WithCancel(ctx)
+		return startTestQUIC(t, worker, stop, creds, func(_ context.Context, stream *quic.Stream) {
+			initial, _, err := readFrame(stream)
+			if err != nil || initial.Kind != "reserve" || !initial.DynamicContext {
+				return
+			}
+			info := stageInfo{Bundle: "bundle", Config: "config", Model: "qwen", Rank: rank, Stages: 2,
+				Start: rank, End: rank + 1, Layers: 2, Hidden: 2, ContextLimit: 32768}
+			if writeFrame(stream, frame{Kind: "reserved", Stage: &info, Pipelined: true, DynamicContext: true}, nil) != nil {
+				return
+			}
+			for {
+				command, _, err := readFrame(stream)
+				if err != nil {
+					return
+				}
+				switch command.Kind {
+				case "bind_upstream":
+					err = writeFrame(stream, frame{Kind: "bound"}, nil)
+				case "tokenize":
+					err = writeFrame(stream, frame{Kind: "tokens", Tokens: make([]int, 4500)}, nil)
+				case "prepare_context":
+					if command.Count != 4501 {
+						return
+					}
+					if deny {
+						rejected.Add(1)
+						_ = writeFrame(stream, frame{Kind: "context_capacity"}, nil)
+						return
+					}
+					if rank == 1 {
+						admitted.Add(1)
+					}
+					err = writeFrame(stream, frame{Kind: "context_ready"}, nil)
+					if err == nil && rank == 1 {
+						err = writeFrame(stream, frame{Kind: "result", Event: &inference.Event{
+							Text: "ok", FinishReason: "stop", CompletionTokens: 1,
+						}}, nil)
+					}
+				case "forward":
+					err = writeFrame(stream, frame{Kind: "ack"}, nil)
+				case "release":
+					_ = writeFrame(stream, frame{Kind: "released"}, nil)
+					return
+				default:
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		})
+	}
+	head, primary, replica := start(0, false), start(1, true), start(1, false)
+	router := &Router{model: "qwen", bundle: "bundle", credentials: creds, candidates: func(context.Context) ([][]string, error) {
+		return [][]string{{head}, {primary, replica}}, nil
+	}}
+	var output inference.Event
+	err := router.Generate(ctx, inference.Request{MaxTokens: 1, TopP: 1}, func(event inference.Event) error {
+		output = event
+		return nil
+	})
+	if err != nil || output.Text != "ok" || output.PromptTokens != 4500 || rejected.Load() != 1 || admitted.Load() != 1 {
+		t.Fatalf("did not retry on replica: %v, output=%+v, admissions=%d/%d", err, output, rejected.Load(), admitted.Load())
+	}
+}
+
+func TestDynamicStageRefusesUnreservedWorkAndRepeatedLease(t *testing.T) {
+	stage := &stageServer{info: stageInfo{ContextLimit: 32768}, admission: ContextAdmission{
+		Reserve: func(_ context.Context, tokens int) (io.Closer, error) {
+			if tokens > 8192 {
+				return nil, placement.ErrCapacity
+			}
+			return io.NopCloser(strings.NewReader("")), nil
+		},
+	}}
+	session := &stageSession{ctx: t.Context(), dynamicContext: true}
+	if _, _, err := session.forward(frame{Kind: "forward", Count: 1}, nil, "activation", "prefill"); err == nil {
+		t.Fatal("stage accepted computing before context admission")
+	}
+	if err := stage.reserveContext(session, 32768); !errors.Is(err, inference.ErrContextCapacity) {
+		t.Fatalf("wrong memory rejection: %v", err)
+	}
+	if err := stage.reserveContext(session, 8192); err != nil {
+		t.Fatal(err)
+	}
+	defer session.contextLease.Close()
+	if err := stage.reserveContext(session, 8192); err == nil {
+		t.Fatal("stage accepted a repeated memory lease")
+	}
+	if _, _, err := session.forward(frame{Kind: "forward", Count: 8193}, nil, "activation", "prefill"); err == nil {
+		t.Fatal("stage accepted more tokens than it reserved")
 	}
 }

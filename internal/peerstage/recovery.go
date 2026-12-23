@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/quic-go/quic-go"
 	"ai-inference-mesh/internal/inference"
 	"ai-inference-mesh/internal/telemetry"
+	"github.com/quic-go/quic-go"
 )
 
 type failedStage struct {
@@ -17,6 +17,10 @@ type failedStage struct {
 }
 
 func (f *failedStage) Error() string {
+	var overflow *inference.ContextLengthError
+	if errors.Is(f.cause, inference.ErrContextCapacity) || errors.As(f.cause, &overflow) {
+		return fmt.Sprintf("stage %d rejected context admission: %v", f.rank, f.cause)
+	}
 	return fmt.Sprintf("stage %d connection lost: %v", f.rank, f.cause)
 }
 func (f *failedStage) Unwrap() error { return f.cause }
