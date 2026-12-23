@@ -113,6 +113,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if statErr == nil {
 		telemetry.Placement(ctx, telemetry.PlacementVerifying)
 		if err := verify(target); err == nil {
+			clearStageEvicted(cache, filepath.Base(target))
 			if resumable {
 				_ = os.RemoveAll(filepath.Join(cache, resumeName))
 				_ = os.RemoveAll(filepath.Join(target, resumeMetadata))
@@ -142,6 +143,16 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		}
 	}
 	if statErr == nil {
+		pin, err := openStagePin(cache, filepath.Base(target))
+		if err != nil {
+			return "", err
+		}
+		defer pin.Close()
+		if locked, err := filelock.TryAcquire(pin); err != nil {
+			return "", err
+		} else if !locked {
+			return "", errors.New("cannot replace stage cache files while a worker is using them")
+		}
 		if err := os.RemoveAll(target); err != nil {
 			return "", err
 		}
@@ -150,7 +161,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if len(policy) != 0 {
 		evict = policy[0]
 	}
-	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName)
+	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName, key)
 	if err != nil {
 		return "", err
 	}
@@ -179,6 +190,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if err := os.Rename(temp, target); err != nil {
 		return "", err
 	}
+	clearStageEvicted(cache, filepath.Base(target))
 	if resumable {
 		_ = os.RemoveAll(filepath.Join(target, resumeMetadata))
 	}

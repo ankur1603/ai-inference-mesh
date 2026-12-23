@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/localworker"
 	"ai-inference-mesh/internal/peerstage"
@@ -107,6 +108,16 @@ func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retir
 
 func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStage, slots int, retire <-chan struct{}, ready func(peerstage.Registration)) error {
 	root, model, rank := prepared.root, prepared.stage.Model, prepared.stage.Rank
+	pin, err := artifact.PinStage(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer pin.Close()
+	used := func() {
+		if err := artifact.TouchStage(root); err != nil {
+			log.Printf("record cache use for %s stage %d: %v", model, rank, err)
+		}
+	}
 	args := []string{w.script, "--stage-root", root, "--stage-index", strconv.Itoa(rank),
 		"--context-limit", strconv.Itoa(prepared.contextLimit)}
 	if prepared.hybrid != nil {
@@ -122,7 +133,7 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 		published := make(chan stagePublication, 1)
 		done := make(chan error, 1)
 		go func() {
-			done <- peerstage.Serve(stageCtx, w.listen, socket, model, slots, w.creds, w.identity, freshStageLookup(w.node), admission, func(reg peerstage.Registration) error {
+			done <- peerstage.Serve(stageCtx, w.listen, socket, model, slots, w.creds, w.identity, freshStageLookup(w.node), admission, used, func(reg peerstage.Registration) error {
 				select {
 				case <-retire:
 					return context.Canceled

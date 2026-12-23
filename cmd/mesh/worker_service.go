@@ -187,14 +187,8 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	}
 	if c.managedCache {
 		p.cachePolicy = func(digest string, remove func() error) (bool, error) {
-			catalog, ok := w.store.Current()
-			if !ok {
+			if _, ok := w.store.Current(); !ok {
 				return false, nil
-			}
-			for _, model := range cluster.StagedModels(catalog) {
-				if model.Bundle == digest || model.ArtifactHash == digest {
-					return false, nil
-				}
 			}
 			return true, remove()
 		}

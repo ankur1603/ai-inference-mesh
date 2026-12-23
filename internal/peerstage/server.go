@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -37,6 +38,7 @@ type stageServer struct {
 	lifetime    context.Context
 	nextLookup  singleflight.Group
 	admission   ContextAdmission
+	onUse       func()
 }
 
 // ContextAdmission holds each reservation until the runtime releases the cache.
@@ -66,6 +68,7 @@ type stageSession struct {
 	contextLimit       int
 	contextPosition    int
 	contextLease       io.Closer
+	used               atomic.Bool
 }
 
 // Registration describes a stage only after its worker and listener are ready.
@@ -81,7 +84,7 @@ type Registration struct {
 
 // Serve exposes the verified local stage to authenticated peers.
 func Serve(ctx context.Context, address, socket, model string, slots int, credentials Credentials, identity PeerIdentity,
-	lookup StageLookup, admission ContextAdmission, ready func(Registration) error) error {
+	lookup StageLookup, admission ContextAdmission, onUse func(), ready func(Registration) error) error {
 	if admission.Reserve != nil && admission.Retain == nil {
 		return errors.New("context admission needs runtime cleanup tracking")
 	}
@@ -91,7 +94,7 @@ func Serve(ctx context.Context, address, socket, model string, slots int, creden
 	}
 	info.Model = model
 	server := &stageServer{info: info, socket: socket, credentials: credentials, identity: identity,
-		lookup: lookup, lifetime: ctx, admission: admission,
+		lookup: lookup, lifetime: ctx, admission: admission, onUse: onUse,
 		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0, lastActive: time.Now()}
 	publish := func(address string) error {
 		if ready != nil {
@@ -278,6 +281,9 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	}
 	defer func() {
 		session.stats.Report(err)
+		if session.used.Load() && s.onUse != nil {
+			s.onUse()
+		}
 		if err == nil {
 			released.PrefillTransfer = session.stats.PrefillTransfer()
 		}
@@ -694,6 +700,9 @@ func (session *stageSession) forward(message frame, payload []byte, replyKind, p
 	}
 	reply, data, err := expectFrame(session.local, replyKind)
 	if err == nil {
+		if message.Kind == "forward" {
+			session.used.Store(true)
+		}
 		session.stats.Sample(phase, reply.WorkerProfile)
 		reply.WorkerProfile = nil
 	}

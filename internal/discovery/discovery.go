@@ -452,7 +452,7 @@ func (n *Node) resolveEndpoint(stream network.Stream) {
 		return
 	}
 	if value, exists := n.coldStages.Load(queried); exists && value.(*coldStage).ctx.Err() == nil {
-		_ = json.NewEncoder(stream).Encode("cached")
+		_ = json.NewEncoder(stream).Encode(value.(*coldStage).state)
 		return
 	}
 	if queried == workerOfferQuery {

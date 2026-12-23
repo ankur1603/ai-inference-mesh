@@ -53,6 +53,8 @@
         <p class="hint" data-stage-reason>Mesh could not look up providers. Check the worker connection and try again.</p>
         {{else if eq .State "Check timed out"}}
         <p class="hint" data-stage-reason>Mesh could not confirm stage readiness before the check timed out.</p>
+        {{else if eq .State "Download required"}}
+        <p class="hint" data-stage-reason>Mesh reclaimed this stage’s cache. Requesting the model can download it again.</p>
         {{end}}
         {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}
         {{with .Peers}}

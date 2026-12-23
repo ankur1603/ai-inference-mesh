@@ -15,7 +15,8 @@
     const s = entry.stage;
     const labels = {claimed:"Assigned", preparing:"Checking cache", downloading:"Downloading",
       prepared:s.reason === "verified_cache" ? "Cached · loading" : "Downloaded · loading",
-      failed:"Failed", transfer_incomplete:"Download interrupted", cached:"Cached", draining:"Unloading"};
+      failed:"Failed", transfer_incomplete:"Download interrupted", cached:"Cached", draining:"Unloading",
+      evicted:"Cache reclaimed"};
     if (!Object.hasOwn(labels, s.action)) return null;
     const age = Date.now() - Date.parse(entry.time);
     if (!Number.isFinite(age) || age > 300000 || age < -60000) return null;

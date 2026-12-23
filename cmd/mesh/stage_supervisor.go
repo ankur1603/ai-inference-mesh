@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/peerstage"
@@ -63,18 +65,20 @@ type stageSupervisor struct {
 	idle    time.Duration
 	active  map[discovery.Stage]*managedStage
 	cold    map[discovery.Stage]func()
+	evicted map[discovery.Stage]func()
 	retry   map[discovery.Stage]time.Time
 	wanted  map[discovery.Stage]time.Time
 	wakes   chan discovery.Stage
 
-	selecting context.CancelFunc
-	selection chan stageSelection
-	events    chan stageEvent
-	idleCheck chan idleResult
-	checking  bool
-	offer     placement.WorkerOffer
-	nextTry   time.Time
-	workers   sync.WaitGroup
+	selecting     context.CancelFunc
+	selection     chan stageSelection
+	events        chan stageEvent
+	idleCheck     chan idleResult
+	checking      bool
+	offer         placement.WorkerOffer
+	nextTry       time.Time
+	lastCacheTrim time.Time
+	workers       sync.WaitGroup
 }
 
 func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stageControl, limit int, offer placement.WorkerOffer) error {
@@ -92,7 +96,8 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 	}
 	p.hybridText = w.supportsHybrid(ctx)
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
-		active: make(map[discovery.Stage]*managedStage), cold: make(map[discovery.Stage]func()), retry: make(map[discovery.Stage]time.Time),
+		active: make(map[discovery.Stage]*managedStage), cold: make(map[discovery.Stage]func()),
+		evicted: make(map[discovery.Stage]func()), retry: make(map[discovery.Stage]time.Time),
 		wanted: make(map[discovery.Stage]time.Time), wakes: make(chan discovery.Stage, 32),
 		selection: make(chan stageSelection), events: make(chan stageEvent), idleCheck: make(chan idleResult), offer: offer}
 	if w.backend == "mlx" || p.middleOnly {
@@ -125,6 +130,11 @@ func (s *stageSupervisor) run(ctx context.Context) error {
 				stop()
 			}
 		}
+		for _, stop := range s.evicted {
+			if stop != nil {
+				stop()
+			}
+		}
 	}()
 	for {
 		changed := s.plan.store.Changed()
@@ -138,7 +148,9 @@ func (s *stageSupervisor) run(ctx context.Context) error {
 		case <-s.control.change:
 			s.nextTry = time.Time{}
 		case id := <-s.wakes:
-			if _, cold := s.cold[id]; cold && !s.control.snapshot().Paused {
+			_, cold := s.cold[id]
+			_, evicted := s.evicted[id]
+			if (cold || evicted) && !s.control.snapshot().Paused {
 				if _, seen := s.wanted[id]; !seen {
 					s.wanted[id] = time.Now().Add(2 * time.Minute)
 					delete(s.retry, id)
@@ -184,6 +196,8 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 		}
 	}
 	s.enforceStageLimit(ctx)
+	s.trimCacheIfNeeded()
+	s.reconcileEvicted(ctx, catalog, paused)
 	for id, stop := range s.cold {
 		approved := slices.ContainsFunc(catalog.Body.Models, func(model cluster.Model) bool {
 			return model.Alias == id.Model && model.Bundle == id.Bundle && id.Rank < model.Stages
@@ -253,8 +267,11 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 	p.once = true
 	p.weights = max(0, s.budget-s.used.Load())
 	p.retry = maps.Clone(s.retry)
-	active, cold, wanted := maps.Clone(s.active), maps.Clone(s.cold), maps.Clone(s.wanted)
-	p.exclude = func(id discovery.Stage) bool { return active[id] != nil }
+	active, cold, wanted, evicted := maps.Clone(s.active), maps.Clone(s.cold), maps.Clone(s.wanted), maps.Clone(s.evicted)
+	p.exclude = func(id discovery.Stage) bool {
+		_, removed := evicted[id]
+		return active[id] != nil || (removed && wanted[id].IsZero())
+	}
 	p.demand = func(id discovery.Stage) bool { return !wanted[id].IsZero() }
 	p.accept = func(a assignment) bool {
 		if a.hub != nil && (a.hub.Hybrid != nil || p.middleOnly) {
@@ -266,16 +283,7 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 		_, cached := cold[a.stage()]
 		return !cached || p.demand(a.stage()) || (!a.model.ScaleToZero && a.peers == 0)
 	}
-	if policy := p.cachePolicy; policy != nil {
-		p.cachePolicy = func(digest string, remove func() error) (bool, error) {
-			for _, item := range active {
-				if model := item.prepared.model; model.Bundle == digest || model.ArtifactHash == digest {
-					return false, nil
-				}
-			}
-			return policy(digest, remove)
-		}
-	}
+	p.cachePolicy = protectActiveCache(p.cachePolicy, active)
 	selectionCtx, stop := context.WithCancel(ctx)
 	s.selecting = stop
 	s.workers.Go(func() {
@@ -286,6 +294,33 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 			stop()
 		}
 	})
+}
+
+func protectActiveCache(policy artifact.CachePolicy, active map[discovery.Stage]*managedStage) artifact.CachePolicy {
+	if policy == nil {
+		return nil
+	}
+	return func(digest string, remove func() error) (bool, error) {
+		for _, item := range active {
+			if model := item.prepared.model; model.Bundle == digest || model.ArtifactHash == digest {
+				return false, nil
+			}
+		}
+		return policy(digest, remove)
+	}
+}
+
+func (s *stageSupervisor) trimCacheIfNeeded() {
+	if s.plan.cachePolicy == nil || s.selecting != nil || time.Since(s.lastCacheTrim) < time.Minute {
+		return
+	}
+	s.lastCacheTrim = time.Now()
+	err := artifact.TrimStageCache(s.plan.cache, s.plan.disk, protectActiveCache(s.plan.cachePolicy, s.active))
+	if errors.Is(err, artifact.ErrCacheFull) && s.plan.cacheHealth != nil {
+		s.plan.cacheHealth(err)
+	} else if err != nil {
+		log.Printf("trim model cache: %v", err)
+	}
 }
 
 func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage, releaseClaim context.CancelFunc) {
@@ -412,7 +447,15 @@ func (s *stageSupervisor) stageChanged(ctx context.Context, event stageEvent) {
 }
 
 func (s *stageSupervisor) advertiseCold(id discovery.Stage) func() {
-	stop, err := s.plan.node.AdvertiseCold(id, func() bool {
+	return s.advertiseDormant(id, false)
+}
+
+func (s *stageSupervisor) advertiseDormant(id discovery.Stage, evicted bool) func() {
+	advertise := s.plan.node.AdvertiseCold
+	if evicted {
+		advertise = s.plan.node.AdvertiseDownload
+	}
+	stop, err := advertise(id, func() bool {
 		if s.control.snapshot().Paused {
 			return false
 		}
@@ -427,6 +470,56 @@ func (s *stageSupervisor) advertiseCold(id discovery.Stage) func() {
 		log.Printf("advertise cached stage %s/%d: %v", id.Model, id.Rank, err)
 	}
 	return stop
+}
+
+// Rebuild dormant entries from disk so eviction does not turn into an
+// automatic re-download on either reconciliation or a portal restart.
+func (s *stageSupervisor) reconcileEvicted(ctx context.Context, catalog cluster.Catalog, paused bool) {
+	if s.plan.cachePolicy == nil {
+		return
+	}
+	seen := make(map[discovery.Stage]bool)
+	for _, model := range cluster.StagedModels(catalog) {
+		digest := model.Bundle
+		if model.ArtifactHash != "" {
+			digest = model.ArtifactHash
+		}
+		for rank := range model.Stages {
+			if s.plan.middleOnly && (rank == 0 || rank == model.Stages-1) {
+				continue
+			}
+			id := discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank}
+			if !artifact.StageEvicted(s.plan.cache, digest, rank) {
+				continue
+			}
+			seen[id] = true
+			if stop, ok := s.cold[id]; ok {
+				if stop != nil {
+					stop()
+				}
+				delete(s.cold, id)
+			}
+			stop, known := s.evicted[id]
+			if !known {
+				stageDecision(ctx, id, telemetry.StageDecision{Action: "evicted", Reason: "cache_budget"})
+				s.evicted[id] = nil
+			}
+			if paused && stop != nil {
+				stop()
+				s.evicted[id] = nil
+			} else if !paused && stop == nil {
+				s.evicted[id] = s.advertiseDormant(id, true)
+			}
+		}
+	}
+	for id, stop := range s.evicted {
+		if !seen[id] {
+			if stop != nil {
+				stop()
+			}
+			delete(s.evicted, id)
+		}
+	}
 }
 
 func (s *stageSupervisor) drain(ctx context.Context, stage *managedStage, reason string) {
@@ -525,6 +618,11 @@ func (s *stageSupervisor) report() {
 	for id := range s.cold {
 		if s.active[id] == nil {
 			assignments = append(assignments, workerAssignment{id.Model, id.Rank, "Cached"})
+		}
+	}
+	for id := range s.evicted {
+		if s.active[id] == nil {
+			assignments = append(assignments, workerAssignment{id.Model, id.Rank, "Download required"})
 		}
 	}
 	slices.SortFunc(assignments, func(a, b workerAssignment) int {

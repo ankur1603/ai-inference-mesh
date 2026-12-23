@@ -15,7 +15,15 @@ type coldStage struct {
 	enqueue   func() bool
 	mu        sync.Mutex
 	requested time.Time
+	state     StageCacheState
 }
+
+type StageCacheState string
+
+const (
+	StageCached        StageCacheState = "cached"
+	StageNeedsDownload StageCacheState = "download_required"
+)
 
 func (s *coldStage) wake() bool {
 	s.mu.Lock()
@@ -44,12 +52,22 @@ func coldStageKey(stage Stage) (cid.Cid, error) {
 
 // AdvertiseCold registers a cached assignment separately from ready providers.
 func (n *Node) AdvertiseCold(stage Stage, enqueue func() bool) (func(), error) {
+	return n.advertiseCold(stage, StageCached, enqueue)
+}
+
+// AdvertiseDownload keeps an evicted stage discoverable as a re-download
+// candidate without advertising that its weights are still on disk.
+func (n *Node) AdvertiseDownload(stage Stage, enqueue func() bool) (func(), error) {
+	return n.advertiseCold(stage, StageNeedsDownload, enqueue)
+}
+
+func (n *Node) advertiseCold(stage Stage, state StageCacheState, enqueue func() bool) (func(), error) {
 	key, err := coldStageKey(stage)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(n.ctx)
-	record := &coldStage{ctx: ctx, enqueue: enqueue}
+	record := &coldStage{ctx: ctx, enqueue: enqueue, state: state}
 	n.coldStages.Store(key.String(), record)
 	go n.publishLoop(ctx, key, -1, nil)
 	return func() {
@@ -59,19 +77,30 @@ func (n *Node) AdvertiseCold(stage Stage, enqueue func() bool) (func(), error) {
 }
 
 func (n *Node) ColdStageAvailable(ctx context.Context, stage Stage) bool {
+	return n.ColdStageState(ctx, stage) == StageCached
+}
+
+func (n *Node) ColdStageState(ctx context.Context, stage Stage) StageCacheState {
 	key, err := coldStageKey(stage)
 	if err != nil {
-		return false
+		return ""
 	}
+	var state StageCacheState
 	if value, local := n.coldStages.Load(key.String()); local && value.(*coldStage).ctx.Err() == nil {
-		return true
-	}
-	for _, response := range n.providerResponses(ctx, key, maxProviders) {
-		if response.value == "cached" {
-			return true
+		state = value.(*coldStage).state
+		if state == StageCached {
+			return state
 		}
 	}
-	return false
+	for _, response := range n.providerResponses(ctx, key, maxProviders) {
+		switch StageCacheState(response.value) {
+		case StageCached:
+			return StageCached
+		case StageNeedsDownload:
+			state = StageNeedsDownload
+		}
+	}
+	return state
 }
 
 // WakeStage asks one cached provider to make an approved stage ready again.
@@ -80,7 +109,7 @@ func (n *Node) WakeStage(ctx context.Context, stage Stage) bool {
 	if err != nil {
 		return false
 	}
-	if local, ok := n.coldStages.Load(key.String()); ok && local.(*coldStage).wake() {
+	if local, ok := n.coldStages.Load(key.String()); ok && local.(*coldStage).state == StageCached && local.(*coldStage).wake() {
 		return true
 	}
 	result := n.coldWake.DoChan(key.String(), func() (any, error) {
@@ -97,13 +126,21 @@ func (n *Node) WakeStage(ctx context.Context, stage Stage) bool {
 }
 
 func (n *Node) wakeRemoteStage(ctx context.Context, key cid.Cid) bool {
-	for _, response := range n.providerResponses(ctx, key, maxProviders) {
-		if response.value != "cached" {
-			continue
+	responses := n.providerResponses(ctx, key, maxProviders)
+	for _, state := range []StageCacheState{StageCached, StageNeedsDownload} {
+		if state == StageNeedsDownload {
+			if local, ok := n.coldStages.Load(key.String()); ok && local.(*coldStage).wake() {
+				return true
+			}
 		}
-		value, _, err := n.queryPeer(ctx, peer.AddrInfo{ID: response.id}, "warm:"+key.String())
-		if err == nil && value == "warming" {
-			return true
+		for _, response := range responses {
+			if response.value != string(state) {
+				continue
+			}
+			value, _, err := n.queryPeer(ctx, peer.AddrInfo{ID: response.id}, "warm:"+key.String())
+			if err == nil && value == "warming" {
+				return true
+			}
 		}
 	}
 	return false

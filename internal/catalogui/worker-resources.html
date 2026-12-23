@@ -4,7 +4,7 @@
       <p class="hint">Choose the resources this device offers to the cluster.</p>
       <label for="disk">Model cache limit (MiB)</label>
       <input id="disk" name="disk" type="number" min="1" max="1048576" value="{{if .DiskInput}}{{.DiskInput}}{{else}}{{.DiskMiB}}{{end}}" aria-describedby="disk-hint" required>
-      <p class="hint" id="disk-hint">The default is 32 GiB. Mesh uses this space as it downloads models. Choose a limit that fits the free space on this drive.</p>
+      <p class="hint" id="disk-hint">The default is 32 GiB. Mesh frees space by removing the least recently used cached models when a download would exceed this limit. Loaded stages are protected.</p>
       {{if .OptionalCompute}}
       <label class="choice"><input type="checkbox" name="compute" value="on"{{if .Compute}} checked{{end}}> Serve inference on this device</label>
       {{end}}

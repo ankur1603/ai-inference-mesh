@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"ai-inference-mesh/internal/filelock"
 )
 
 func TestCacheEvictsOnlyEligibleArtifacts(t *testing.T) {
@@ -81,5 +84,83 @@ func TestCacheCountsCheckpointsAndKeepsTheStageBeingResumed(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestRollingCacheReclaimsLeastRecentlyUsedModelAsAGroup(t *testing.T) {
+	old, recent := strings.Repeat("b", 64), strings.Repeat("a", 64)
+	for _, pinOld := range []bool{false, true} {
+		root := t.TempDir()
+		put := func(digest string, rank int, at time.Time) string {
+			t.Helper()
+			dir := filepath.Join(root, digest+"-"+stageDir(rank))
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "weights"), make([]byte, 10), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := TouchStage(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(filepath.Join(dir, stageLastUsed), at, at); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}
+		stale := put(old, 0, time.Now().Add(-2*time.Hour))
+		put(old, 1, time.Now().Add(-time.Hour))
+		put(recent, 0, time.Now())
+		want := old
+		if pinOld {
+			pin, err := PinStage(t.Context(), stale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pin.Close()
+			want = recent
+		}
+		var removed string
+		if _, err := fitCache(root, 10, 30, true, func(digest string, remove func() error) (bool, error) {
+			removed = digest
+			return true, remove()
+		}); err != nil || removed != want {
+			t.Fatalf("pinOld=%v removed %q want %q: %v", pinOld, removed, want, err)
+		}
+		if StageEvicted(root, old, 0) == pinOld || StageEvicted(root, old, 1) == pinOld ||
+			StageEvicted(root, recent, 0) != pinOld {
+			t.Fatalf("pinOld=%v eviction split a model or missed its durable marker", pinOld)
+		}
+	}
+}
+
+func TestTrimStageCacheSkipsActiveInstall(t *testing.T) {
+	root := t.TempDir()
+	digest := strings.Repeat("a", 64)
+	stage := filepath.Join(root, digest+"-"+stageDir(0))
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "weights"), make([]byte, 10), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := filelock.Acquire(t.Context(), lock); err != nil {
+		lock.Close()
+		t.Fatal(err)
+	}
+	policy := func(_ string, remove func() error) (bool, error) { return true, remove() }
+	if err := TrimStageCache(root, 5, policy); err != nil || StageEvicted(root, digest, 0) {
+		lock.Close()
+		t.Fatalf("trim modified a busy cache: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := TrimStageCache(root, 5, policy); err != nil || !StageEvicted(root, digest, 0) {
+		t.Fatalf("trim did not reclaim an idle over-budget cache: %v", err)
 	}
 }

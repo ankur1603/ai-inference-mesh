@@ -254,7 +254,7 @@ func wakeStageLookup(node *discovery.Node, ready peerstage.StageLookup) peerstag
 			case <-tick.C:
 			}
 		}
-		return nil, inference.ErrUnavailable
+		return nil, inference.ErrWarming
 	}
 }
 

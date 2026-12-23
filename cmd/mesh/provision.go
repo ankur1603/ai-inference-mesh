@@ -372,8 +372,10 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 			group.Go(func() error {
 				addresses, err := p.node.FindCached(child, choice.stage())
 				choice.peers = len(addresses)
-				if err == nil && p.demand != nil && choice.model.ScaleToZero && choice.peers == 0 && !p.demand(choice.stage()) && p.node.ColdStageAvailable(child, choice.stage()) {
-					choice.sleeping = true
+				if err == nil && p.demand != nil && choice.peers == 0 && !p.demand(choice.stage()) {
+					state := p.node.ColdStageState(child, choice.stage())
+					choice.sleeping = state == discovery.StageNeedsDownload ||
+						(choice.model.ScaleToZero && state == discovery.StageCached)
 				}
 				return err
 			})

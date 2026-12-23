@@ -1,6 +1,26 @@
 package peerstage
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
+
+func TestEvictedStageRequiresDownloadBeforeServing(t *testing.T) {
+	query := StatusQuery{Model: "qwen", Bundle: "bundle", Stages: 2,
+		Residency: func(_ context.Context, rank int) StageResidency {
+			if rank == 0 {
+				return StageResidencyCached
+			}
+			return StageResidencyDownload
+		},
+	}
+	got := Inspect(t.Context(), query, func(context.Context, string, string, int) ([]string, error) {
+		return nil, nil
+	}, Credentials{})
+	if got.State != downloadState || got.Ready() || !got.CanStart() || got.Stages[1].State != downloadState {
+		t.Fatalf("unexpected evicted route status: %+v", got)
+	}
+}
 
 func TestReadyRedundancyNeedsACompatibleRouteAfterHostLoss(t *testing.T) {
 	query := StatusQuery{Model: "qwen", Bundle: "bundle", Stages: 3}

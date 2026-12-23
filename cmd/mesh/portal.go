@@ -28,8 +28,15 @@ func requesterPages(store *cluster.Store, node *discovery.Node, credentials peer
 	status := catalogui.NewStatus(store, func(ctx context.Context, model cluster.Model) peerstage.Availability {
 		return peerstage.Inspect(ctx, peerstage.StatusQuery{
 			Model: model.Alias, Bundle: model.Bundle, Stages: model.Stages, Capability: model.Capability,
-			IsCached: func(ctx context.Context, rank int) bool {
-				return node.ColdStageAvailable(ctx, discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank})
+			Residency: func(ctx context.Context, rank int) peerstage.StageResidency {
+				switch node.ColdStageState(ctx, discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank}) {
+				case discovery.StageCached:
+					return peerstage.StageResidencyCached
+				case discovery.StageNeedsDownload:
+					return peerstage.StageResidencyDownload
+				default:
+					return peerstage.StageResidencyUnknown
+				}
 			},
 		}, lookup, credentials)
 	}, editor != nil, identity, workerCache...)

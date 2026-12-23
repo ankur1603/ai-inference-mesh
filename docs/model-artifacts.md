@@ -68,6 +68,8 @@ Native middle workers use strict downloads for Hub stages. On dense MLX workers 
 
 Both commands accept `-download-mib` for a per-install payload budget. Zero or omitted uses the configured disk budget. This covers stage assets, weights, prepared bundle files and retries. It excludes catalog planning, index discovery, HTTP overhead and bytes sent unsolicited by a server. A new placement attempt starts a new budget. Cache hits and verified bytes reused from strict checkpoints require no payload allowance. Portal-managed workers use strict mode and the disk budget. Prepared bundles continue to use the published stage file list.
 
+On portal-managed workers, Mesh checks the projected cache size before starting a download and periodically checks for an over-budget cache. It reclaims incomplete downloads first, then evicts cached files for the least recently used model on that device. All locally cached stages of an evicted model are removed together. Mesh protects loaded stages, the model currently being installed, and unrelated files. Eviction leaves the signed catalog entry in place. An evicted stage shows **Download required** and stays dormant until requested. If there is still insufficient space, the download waits for capacity.
+
 The Hub must serve header ranges for metadata planning. Sliced weights are retrieved directly from the pinned revision over HTTPS. Mesh checks the returned byte offsets and sizes and records a local checksum for future cache checks. That checksum does not independently authenticate the slice against the original full-shard hash, so these slices are not shared over the mesh. Use **Download on workers** with a prepared index to keep using published stage bundles.
 
 ## Publish a downloadable bundle

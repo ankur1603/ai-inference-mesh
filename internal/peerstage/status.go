@@ -22,7 +22,9 @@ type Availability struct {
 
 func (a Availability) Ready() bool { return a.State == readyState }
 
-func (a Availability) CanStart() bool { return a.Ready() || a.State == coldRouteState }
+func (a Availability) CanStart() bool {
+	return a.Ready() || a.State == coldRouteState || a.State == downloadState
+}
 
 // StaticAvailability checks the addresses of an explicitly configured route.
 func (r *Router) StaticAvailability(ctx context.Context) Availability {
@@ -55,8 +57,16 @@ type StatusQuery struct {
 	Model, Bundle string
 	Stages        int
 	Capability    inference.Capability
-	IsCached      func(context.Context, int) bool
+	Residency     func(context.Context, int) StageResidency
 }
+
+type StageResidency int
+
+const (
+	StageResidencyUnknown StageResidency = iota
+	StageResidencyCached
+	StageResidencyDownload
+)
 
 const (
 	readyState        = "Ready"
@@ -67,6 +77,7 @@ const (
 	timeoutState      = "Check timed out"
 	coldState         = "Cached · cold"
 	coldRouteState    = "Cold start available"
+	downloadState     = "Download required"
 )
 
 func Inspect(ctx context.Context, query StatusQuery, lookup StageLookup, credentials Credentials) Availability {
@@ -107,13 +118,16 @@ func Inspect(ctx context.Context, query StatusQuery, lookup StageLookup, credent
 	_ = group.Wait()
 	status.State = coverage(query, status.Stages)
 	if status.State == "Missing coverage" {
-		var cold bool
+		var cold, download bool
 		complete := true
 		for _, stage := range status.Stages {
 			cold = cold || stage.State == coldState
-			complete = complete && (stage.State == coldState || stage.State == readyState)
+			download = download || stage.State == downloadState
+			complete = complete && (stage.State == coldState || stage.State == readyState || stage.State == downloadState)
 		}
-		if cold && complete {
+		if download && complete {
+			status.State = downloadState
+		} else if cold && complete {
 			status.State = coldRouteState
 		}
 	}
@@ -137,8 +151,13 @@ func inspectRank(ctx context.Context, query StatusQuery, lookup StageLookup, cre
 	}
 	if len(addresses) == 0 {
 		status.State = missingState
-		if query.IsCached != nil && query.IsCached(ctx, rank) {
-			status.State = coldState
+		if query.Residency != nil {
+			switch query.Residency(ctx, rank) {
+			case StageResidencyCached:
+				status.State = coldState
+			case StageResidencyDownload:
+				status.State = downloadState
+			}
 		}
 		return status
 	}
