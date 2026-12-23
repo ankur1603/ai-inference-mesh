@@ -31,3 +31,25 @@ To upgrade manually, run `brew update` and then
 `brew upgrade --formula ankur1603/tap/mesh-local`. To test the installed
 package, run `brew test ankur1603/tap/mesh-local`. The formula and the old
 cask have different package names. Uninstalling the old cask is optional.
+
+## Reset & Recovery
+
+Open the Mesh menu and choose **Reset & Recovery**, or run one command below.
+Each command opens a confirmation dialog. The shell returns before you confirm.
+Wait for the dashboard to reopen before quitting or reinstalling Mesh.
+
+| Command | Effect on this Mac |
+| --- | --- |
+| `mesh-local reset --layers` | Clear stage and model caches in active profiles. Running workers can download them again after restart. |
+| `mesh-local reset --leave` | Remove the joined profile, including its credentials and downloads. The owner profile remains. |
+| `mesh-local reset --all` | Remove both active profiles, the device admin token and app preferences. Type `RESET` to confirm. |
+
+Factory reset can permanently destroy the owner's cluster authority. Use it on a test
+worker to return to onboarding. Remote records, separate model libraries, backups,
+logs, login items and system VPN settings remain. Recovery uses the default macOS
+data directory. Stop standalone workers and legacy login agents first.
+
+For a clean application reinstall as well, complete factory reset, quit Mesh,
+then run `brew reinstall --formula ankur1603/tap/mesh-local` and `mesh-local`.
+Normal Homebrew upgrades and uninstall preserve profiles. Daily updates default
+to enabled after factory reset. Quit and reopen Mesh to activate a new version.

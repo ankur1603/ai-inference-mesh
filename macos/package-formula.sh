@@ -7,7 +7,7 @@ output=${2:?pass an empty output directory}
 mkdir -p "$output/source/macos"
 output=$(cd "$output" && pwd)
 [[ ! -e "$output/runtime" && -x "$runtime/mesh-vpn" ]]
-git archive HEAD go.mod go.sum cmd internal worker macos/Info.plist macos/main.swift \
+git archive HEAD go.mod go.sum cmd internal worker macos/Info.plist macos/main.swift macos/Recovery.swift \
     macos/formula-build.sh macos/formula-update.sh | tar -xf - -C "$output/source"
 go mod vendor -o "$output/source/vendor"
 MACOSX_DEPLOYMENT_TARGET=14.0 uv pip install --python "$runtime/python/bin/python3" \

@@ -37,6 +37,77 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var quitting = false
     private var oldAgent: Bool { files.fileExists(atPath: agent.path) }
 
+    #if MESH_FORMULA
+    private var pendingRecovery: Recovery?
+    private var confirming = false
+    private var revealDashboard = false
+    private static let request = Notification.Name("org.ai-inference-mesh.desktop.recovery")
+
+    private func configureRecovery(_ menu: NSMenu) {
+        let sub = NSMenu(title: "Reset & Recovery")
+        for action in Recovery.allCases {
+            let entry = sub.addItem(withTitle: action.title + "…", action: #selector(selectRecovery(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = action.rawValue
+        }
+        let parent = menu.addItem(withTitle: sub.title, action: nil, keyEquivalent: "")
+        parent.submenu = sub
+        parent.isEnabled = true
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(requestRecovery(_:)),
+            name: Self.request, object: nil)
+    }
+
+    @objc private func selectRecovery(_ entry: NSMenuItem) {
+        if let value = entry.representedObject as? String { confirmRecovery(value) }
+    }
+
+    @objc private func requestRecovery(_ note: Notification) {
+        if let value = note.object as? String { confirmRecovery(value) }
+    }
+
+    private func confirmRecovery(_ value: String) {
+        guard let action = Recovery(rawValue: value), !confirming, pendingRecovery == nil else { return }
+        confirming = true
+        defer { confirming = false }
+        NSApp.activate(ignoringOtherApps: true)
+        guard !oldAgent, !restarting, !quitting, brewCheck == nil, !upgradeReady,
+              ProcessInfo.processInfo.environment["MESH_DATA_DIR"] == nil,
+              ProcessInfo.processInfo.environment["HOME"] == home.path else {
+            NSAlert(error: Recovery.failure("Use the default data directory, stop any legacy agent and finish pending updates or restarts first.")).runModal()
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = action.title + "?"
+        alert.informativeText = action.detail + "\n\nMesh will stop and reopen the portal. This cannot be undone."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: action.title).hasDestructiveAction = true
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 270, height: 24))
+        if action == .factory {
+            alert.informativeText += "\n\nType RESET to confirm permanent deletion."
+            alert.accessoryView = field
+        }
+        guard alert.runModal() == .alertSecondButtonReturn, !quitting,
+              action != .factory || field.stringValue == "RESET" else { return }
+        pendingRecovery = action
+        if child == nil { finishRecovery() } else { restartPortal() }
+    }
+
+    private func finishRecovery() {
+        guard let action = pendingRecovery else { return }
+        do {
+            try action.perform(device: home.appendingPathComponent("Library/Application Support/AI Inference Mesh/device"))
+            if action == .factory {
+                UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier!)
+            }
+            revealDashboard = true
+        } catch { NSAlert(error: error).runModal() }
+        pendingRecovery = nil
+        restarting = false
+        start()
+    }
+    #endif
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         item.button?.image = NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted", accessibilityDescription: "Mesh")
             ?? NSImage(systemSymbolName: "network", accessibilityDescription: "Mesh")
@@ -57,6 +128,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Restart Portal", #selector(restartPortal), restart)
         menu.addItem(.separator())
         #if MESH_FORMULA
+        configureRecovery(menu)
         add("Check for Homebrew Updates…", #selector(checkNow), check)
         add("Update Daily with Homebrew", #selector(toggleChecks), automatic)
         #else
@@ -86,6 +158,11 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             toggleLogin()
         }
         start()
+        #if MESH_FORMULA
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "reset" {
+            DispatchQueue.main.async { self.confirmRecovery(CommandLine.arguments[2]) }
+        }
+        #endif
         if brewManaged {
             Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkIfDue() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkIfDue() }
@@ -107,6 +184,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launch.isEnabled = !oldAgent
         restart.title = child == nil ? "Start Portal" : "Restart Portal"
         restart.isEnabled = !oldAgent && !restarting
+        #if MESH_FORMULA
+        restart.isEnabled = restart.isEnabled && !confirming && pendingRecovery == nil
+        #endif
         probe()
     }
 
@@ -174,6 +254,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard self.child === process, process.isRunning, !self.restarting else { return }
                     self.portal = URL(string: "http://127.0.0.1:\(port)/")
                     self.report("Portal · \(port)")
+                    #if MESH_FORMULA
+                    if self.revealDashboard {
+                        self.revealDashboard = false
+                        self.openPortal()
+                    }
+                    #endif
                     self.probe()
                 }
             }
@@ -189,6 +275,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if quitting {
             NSApp.reply(toApplicationShouldTerminate: true)
         } else if restarting {
+            #if MESH_FORMULA
+            if pendingRecovery != nil { finishRecovery(); return }
+            #endif
             restarting = false
             start()
         } else {
@@ -212,6 +301,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func checkNow() {
         #if !MESH_FORMULA
         guard brewManaged else { updates?.checkForUpdates(nil); return }
+        #endif
+        #if MESH_FORMULA
+        guard !confirming, pendingRecovery == nil else { return }
         #endif
         guard brewCheck == nil, !upgradeReady, !quitting, let resources = Bundle.main.resourceURL else { return }
         let task = Process()
@@ -291,6 +383,18 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+#if MESH_FORMULA
+// A second launch can only request a confirmation dialog in the running app.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "reset",
+   let id = Bundle.main.bundleIdentifier,
+   NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+       $0.processIdentifier != getpid() && $0.bundleURL?.resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath()
+   }) {
+    DistributedNotificationCenter.default().postNotificationName(Notification.Name("org.ai-inference-mesh.desktop.recovery"),
+        object: CommandLine.arguments[2], userInfo: nil, deliverImmediately: true)
+    exit(0)
+}
+#endif
 let delegate = MeshApp()
 let app = NSApplication.shared
 app.delegate = delegate
