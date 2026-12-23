@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/enrollment"
 )
 
 func TestUpdateOwnerWireGuardDirectory(t *testing.T) {
@@ -107,5 +109,35 @@ func TestPrepareDirectoryBeforeTunnel(t *testing.T) {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+}
+
+func TestLANRemembersGatewayWithoutActivatingIt(t *testing.T) {
+	view := catalogui.CreateView{Name: "Test", Mode: "private", IP: "127.0.0.1", Directory: cluster.WireGuardDirectory{PrimaryURL: "https://ALPHA.example:443/"}}
+	settings, err := parseOwnerSettings(view, enrollment.WorkerResources{})
+	if err != nil || settings.PendingDirectory.PrimaryURL != "https://alpha.example" || settings.Directory.Configured() {
+		t.Fatal(settings, err)
+	}
+	d := &devicePortal{dir: t.TempDir(), token: "token", owner: &settings, members: http.NotFoundHandler(), stopOwner: func() { t.Fatal("URL edit restarted owner") }}
+	if err = d.saveOwner(settings); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"token": {"token"}, "network": {"lan"}, "ip": {"127.0.0.1"}, "directory_primary": {"https://beta.example"}}
+	r := httptest.NewRequest("POST", "/create", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	d.create(w, r)
+	saved, err := readOwnerSettings(d.author())
+	if w.Code != 303 || err != nil || saved.PendingDirectory.PrimaryURL != "https://beta.example" || saved.WireGuard {
+		t.Fatal(w.Code, saved, err)
+	}
+	if conf, err := d.ownerDirectory(); err != nil || conf.Configured() {
+		t.Fatal("LAN invite exposed pending directory")
+	}
+	d.owner = saved
+	w = httptest.NewRecorder()
+	d.createPage(w, httptest.NewRequest("GET", "/create", nil))
+	if !strings.Contains(w.Body.String(), `value="https://beta.example"`) || strings.Contains(w.Body.String(), "Download directory settings") {
+		t.Fatal("saved gateway missing or incomplete directory exposed")
 	}
 }

@@ -26,6 +26,7 @@
   </form>
   <form class="wide section-gap" id="network-settings" action="/create" method="post">
     <h2>Network address</h2>
+    {{if .WireGuard}}<p>WireGuard is selected.</p>{{else}}<p>LAN is selected.{{if .Directory.PrimaryURL}} The saved directory will be used when you enable WireGuard.{{else}} No WireGuard directory URL is saved.{{end}}</p>{{end}}
     <input type="hidden" name="token" value="{{.Token}}">
     {{if .WireGuardIP}}<p role="status">Tunnel address <strong>{{.WireGuardIP}}</strong> · {{if .TunnelBound}}Available locally{{else}}Unavailable locally. Start the tunnel before applying WireGuard.{{end}}</p>{{end}}
     {{if and .GrantExpiry .ManagedTunnel}}<p class="hint">Owner grant expires {{.GrantExpiry}}. Keep Mesh running for automatic renewal. macOS may ask for administrator approval.</p>{{else if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
@@ -44,7 +45,7 @@
     <input type="hidden" name="action" value="directory">
     {{template "directory-fields" .}}
     <button type="submit">Save directory settings</button>
-    {{if .Directory.Configured}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
+    {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
   </form>
 </details>{{end}}
 {{else if not .Joined}}
@@ -79,7 +80,7 @@
 {{define "directory-origin"}}
   <label for="directory-primary">WireGuard directory URL</label>
   <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-help">
-  <p class="hint" id="directory-help">Automatic setup requires this cluster’s HTTPS gateway URL without a path. Mesh manages the public key. Leave blank for LAN.</p>
+  <p class="hint" id="directory-help">Automatic setup requires this cluster’s HTTPS gateway URL without a path. Mesh manages the public key. LAN can save this URL for later.</p>
 {{end}}
 {{define "peer-address"}}
   <label for="network">Peer network</label>
@@ -90,9 +91,10 @@
   </select>
   {{if not .Saved}}{{template "directory-origin" .Directory}}
   {{else if and .CanManageTunnel (not .Directory.AuthorityKey)}}
-    <label for="managed-primary">WireGuard directory URL for automatic setup</label>
+    <label for="managed-primary">WireGuard directory URL</label>
     <input type="url" id="managed-primary" name="directory_primary" value="{{.Directory.PrimaryURL}}" placeholder="https://directory.example.com">
-  {{else if .Directory.Configured}}<p class="hint">Automatic setup uses {{.Directory.PrimaryURL}}</p>{{end}}
+    <p class="hint">Apply network settings to save this URL. Select automatic setup to enable WireGuard.</p>
+  {{else if .Directory.Configured}}<p><strong>WireGuard directory URL</strong><br><code>{{.Directory.PrimaryURL}}</code></p>{{end}}
   {{if .CanManageTunnel}}<p class="hint">Automatic setup stores the authority in Keychain, verifies gateway access and installs the owner tunnel. Approve the macOS prompts. New authorities need an authorized directory registrar.</p>{{end}}
   <details class="details" {{if and .WireGuard (not .ManagedTunnel)}}open{{end}}><summary>Existing WireGuard tunnel</summary>
   <label for="wireguard-ip">WireGuard IPv4 address</label>

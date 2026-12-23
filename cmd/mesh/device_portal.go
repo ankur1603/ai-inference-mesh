@@ -38,7 +38,8 @@ var errPeerIP = errors.New("enter a peer IP address assigned to this laptop")
 var errWireGuardIP = errors.New("start WireGuard and enter this laptop's private tunnel IPv4 address")
 
 type ownerSettings struct {
-	ManagedTunnel       bool `json:",omitempty"`
+	PendingDirectory    cluster.WireGuardDirectory `json:",omitzero"`
+	ManagedTunnel       bool                       `json:",omitempty"`
 	Name, Mode, IP      string
 	DiskMiB, WeightsMiB int64
 	CPUThreads          int
@@ -291,6 +292,9 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.CreateView {
 	view := catalogui.CreateView{Saved: true, Token: d.token, Starting: d.starting || d.stopping,
 		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError, WireGuard: settings.WireGuard, Directory: settings.Directory}
+	if !settings.Directory.Configured() {
+		view.Directory = settings.PendingDirectory
+	}
 	if settings.WireGuard {
 		view.WireGuardIP = settings.IP
 	} else if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
@@ -349,7 +353,10 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			settings := *d.owner
 			if automatic {
 				if !settings.Directory.Configured() {
-					settings.Directory.PrimaryURL = strings.TrimSpace(r.PostForm.Get("directory_primary"))
+					settings.Directory = settings.PendingDirectory
+					if r.PostForm.Has("directory_primary") {
+						settings.Directory.PrimaryURL = strings.TrimSpace(r.PostForm.Get("directory_primary"))
+					}
 				}
 				if err := d.provision(r.Context(), &settings); err != nil {
 					view := d.ownerSettingsView(previous)
@@ -359,6 +366,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
 					return
 				}
+				settings.PendingDirectory = cluster.WireGuardDirectory{}
 				d.tunnelError = ""
 			} else if r.PostForm.Has("ip") {
 				view := d.ownerSettingsView(settings)
@@ -368,6 +376,19 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 				}
 				if r.PostForm.Has("network") {
 					view.WireGuard = r.PostForm.Get("network") == "wireguard"
+				}
+				if !settings.Directory.Configured() && r.PostForm.Has("directory_primary") {
+					view.Directory.PrimaryURL = strings.TrimSpace(r.PostForm.Get("directory_primary"))
+					if view.WireGuard && view.Directory.Configured() {
+						view.Error = "Choose automatic setup or add the public key in Advanced settings before using an existing tunnel."
+						catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+						return
+					}
+					if err := settings.setDirectory(view.Directory); err != nil {
+						view.Error = err.Error()
+						catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+						return
+					}
 				}
 				ip, err := selectedNetworkIP(view)
 				if err != nil {
@@ -379,7 +400,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 				settings.ManagedTunnel = false
 			}
 			networkChanged := settings.IP != previous.IP || settings.WireGuard != previous.WireGuard || settings.ManagedTunnel != previous.ManagedTunnel || settings.Directory != previous.Directory
-			if networkChanged || settings.Stopped {
+			if networkChanged || settings.Stopped || settings.PendingDirectory != previous.PendingDirectory {
 				settings.Stopped = false
 				if err := writeOwnerSettings(d.author(), settings); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -474,15 +495,32 @@ func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerRe
 	if err != nil {
 		return ownerSettings{}, err
 	}
-	var directory cluster.WireGuardDirectory
-	if view.WireGuard {
-		directory, err = view.Directory.Normalize()
-		if err != nil {
-			return ownerSettings{}, err
-		}
+	settings := ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, WireGuard: view.WireGuard}
+	if err := settings.setDirectory(view.Directory); err != nil {
+		return ownerSettings{}, err
 	}
-	return ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB,
-		WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, WireGuard: view.WireGuard, Directory: directory}, nil
+	return settings, nil
+}
+
+// A LAN profile can remember gateway URLs without advertising a directory
+// or requiring a signing key before managed setup.
+func (s *ownerSettings) setDirectory(d cluster.WireGuardDirectory) error {
+	if !s.WireGuard && strings.TrimSpace(d.AuthorityKey) == "" && d.Configured() {
+		pending, err := d.NormalizeOrigins()
+		if err != nil {
+			return err
+		}
+		s.PendingDirectory = pending
+		s.Directory = cluster.WireGuardDirectory{}
+		return nil
+	}
+	directory, err := d.Normalize()
+	if err != nil {
+		return err
+	}
+	s.Directory = directory
+	s.PendingDirectory = cluster.WireGuardDirectory{}
+	return nil
 }
 
 func (d *devicePortal) updateOwnerDirectory(w http.ResponseWriter, r *http.Request) {
@@ -493,9 +531,7 @@ func (d *devicePortal) updateOwnerDirectory(w http.ResponseWriter, r *http.Reque
 	settings := *d.owner
 	view := d.ownerSettingsView(settings)
 	view.Directory = catalogui.DirectoryForm(r.PostForm)
-	var err error
-	settings.Directory, err = view.Directory.Normalize()
-	if err != nil {
+	if err := settings.setDirectory(view.Directory); err != nil {
 		view.Error = err.Error()
 		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
 		return
@@ -630,6 +666,7 @@ func (d *devicePortal) startOwner() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.starting, d.stopping, d.members = false, false, nil
+		settings.PendingDirectory = d.owner.PendingDirectory
 		settings.Directory = d.owner.Directory // Directory metadata does not affect the worker lifecycle.
 		if d.ctx.Err() == nil && !d.owner.Stopped && *d.owner != settings {
 			d.startOwner()
