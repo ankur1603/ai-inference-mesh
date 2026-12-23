@@ -325,7 +325,18 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         portal = nil
         restarting = true
         report("Restarting portal…")
-        if process.isRunning { process.terminate() }
+        stopPortal(process)
+    }
+
+    private func stopPortal(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        // A blocked worker can keep the portal alive and hold the state lock.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(15)) { [weak self, weak process] in
+            guard let self, let process, self.child === process, process.isRunning else { return }
+            NSLog("Mesh portal did not shut down within 15 seconds. Stopping PID %d.", process.processIdentifier)
+            kill(process.processIdentifier, SIGKILL)
+        }
     }
 
     private func checkIfDue() {
@@ -413,7 +424,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let process = child, process.isRunning else { return .terminateNow }
         quitting = true
-        process.terminate()
+        stopPortal(process)
         return .terminateLater
     }
 }
