@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -117,5 +120,81 @@ func TestAdaptiveFallbackRequiresBudget(t *testing.T) {
 	p.Adaptive = false
 	if _, err := p.Install(context.Background(), cache, digest, 0, 4<<20); err == nil || whole != 1 {
 		t.Fatal("strict worker reused or fetched whole shard")
+	}
+}
+
+func TestStrictInstallResumesVerifiedRangesAcrossAttempts(t *testing.T) {
+	old := client.Transport
+	defer func() { client.Transport = old }()
+	p := strictFixture(3)
+	_, digest, _ := p.Bundle()
+	plan, ok := p.rangesForShard(0, p.Shards[0])
+	if !ok {
+		t.Fatal("fixture needs strict ranges")
+	}
+	for _, corrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("corrupt=%v", corrupt), func(t *testing.T) {
+			valid := map[string]string{"bytes=8192-8193": "ab", "bytes=8196-8197": "cd", "bytes=8200-8201": "ef"}
+			failing := true
+			var requests []string
+			client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+				key := req.Header.Get("Range")
+				requests = append(requests, key)
+				data, ok := valid[key]
+				if !ok {
+					t.Fatalf("unexpected request %s", key)
+				}
+				if failing && key == "bytes=8200-8201" {
+					data = "e"
+				}
+				return &http.Response{StatusCode: 206, ContentLength: 2, Header: http.Header{
+					"Content-Range": {"bytes " + strings.TrimPrefix(key, "bytes=") + "/16384"},
+				}, Body: io.NopCloser(strings.NewReader(data))}, nil
+			})
+			cache := t.TempDir()
+			const diskBudget = 1 << 20
+			if _, err := p.Install(t.Context(), cache, digest, 0, diskBudget); err == nil {
+				t.Fatal("incomplete stage became usable")
+			}
+			target := filepath.Join(cache, digest+"-"+stageDir(0))
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatalf("an interrupted stage was published: %v", err)
+			}
+			if corrupt {
+				name := filepath.Join(cache, resumePrefix+filepath.Base(target), stageDir(0), p.Shards[0].Name)
+				f, err := os.OpenFile(name, os.O_RDWR, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.WriteAt([]byte("!"), int64(len(plan.header)+2)); err != nil {
+					f.Close()
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			failing, requests = false, nil
+			want := []string{"bytes=8200-8201"}
+			if corrupt {
+				want = append([]string{"bytes=8196-8197"}, want...)
+			}
+			// The budget is just enough for the missing network bytes and
+			// smaller than the full stage's original payload.
+			root, err := p.Install(WithDownloadLimit(t.Context(), int64(2*len(want))), cache, digest, 0, diskBudget)
+			if err != nil || !slices.Equal(requests, want) {
+				t.Fatalf("reused wrong ranges: got %v want %v, err=%v", requests, want, err)
+			}
+			data, err := os.ReadFile(filepath.Join(root, stageDir(0), p.Shards[0].Name))
+			if err != nil || len(data) != len(plan.header)+6 || string(data[len(plan.header):]) != "abcdef" {
+				t.Fatalf("invalid installed stage: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, resumeMetadata)); !os.IsNotExist(err) {
+				t.Fatalf("published stage retained its resume journal: %v", err)
+			}
+			if _, err := p.Install(WithDownloadLimit(t.Context(), 0), cache, digest, 0, diskBudget); err != nil {
+				t.Fatalf("completed stage did not verify from cache: %v", err)
+			}
+		})
 	}
 }

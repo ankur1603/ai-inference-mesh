@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func TestStrictResumeChunksNeverCrossUnselectedBytes(t *testing.T) {
+	first := int64(123)
+	end := first + resumeChunkSize + 7
+	chunks := strictChunks(shardRanges{requests: []byteRange{
+		{first, end},
+		{end + 11, end + 13},
+	}})
+	want := []byteRange{{first, first + resumeChunkSize}, {first + resumeChunkSize, end}, {end + 11, end + 13}}
+	if !slices.Equal(chunks, want) {
+		t.Fatalf("strict chunking changed the selected ranges: %v", chunks)
+	}
+}
+
 func TestHubRangePlanMergesNearbyTensors(t *testing.T) {
 	shard := File{Name: "model.safetensors", Size: 8 << 20}
 	plan := HubPlan{Adaptive: true, Version: HubRangeVersion, Stages: []HubStage{{

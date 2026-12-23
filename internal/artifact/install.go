@@ -19,6 +19,7 @@ import (
 )
 
 const partialPrefix = ".mesh-stage-partial-"
+const resumePrefix = ".mesh-stage-resume-"
 
 func verifyInstall(root string, index Index, rank int) error {
 	for _, file := range index.Stages[rank] {
@@ -43,7 +44,7 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 	}
 	needed, _ := index.Sizes(rank)
 	payload := needed - int64(len(index.raw))
-	return cacheStage(ctx, cache, indexHash, rank, needed, budget, payload, policy, func(path string) error {
+	return cacheStage(ctx, cache, indexHash, rank, needed, budget, payload, false, policy, func(path string) error {
 		return verifyInstall(path, index, rank)
 	}, func(temp string, _ int64) error {
 		telemetry.ArtifactStart(ctx, payload)
@@ -74,7 +75,7 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 	})
 }
 
-func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget, payload int64, policy []CachePolicy,
+func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget, payload int64, resumable bool, policy []CachePolicy,
 	verify func(string) error, prepare func(string, int64) error) (string, error) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", err
@@ -104,10 +105,18 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		return "", errors.New("stage exceeds the artifact cache disk budget")
 	}
 	target := filepath.Join(cache, key+"-"+stageDir(rank))
+	resumeName := ""
+	if resumable {
+		resumeName = resumePrefix + filepath.Base(target)
+	}
 	_, statErr := os.Stat(target)
 	if statErr == nil {
 		telemetry.Placement(ctx, telemetry.PlacementVerifying)
 		if err := verify(target); err == nil {
+			if resumable {
+				_ = os.RemoveAll(filepath.Join(cache, resumeName))
+				_ = os.RemoveAll(filepath.Join(target, resumeMetadata))
+			}
 			telemetry.ArtifactStart(ctx, 0)
 			telemetry.Event(ctx, "placement.cache_hit", telemetry.Int("rank", rank))
 			return target, nil
@@ -116,8 +125,21 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		return "", statErr
 	}
 	// A cache hit needs no transfer. Reject over-budget misses before eviction.
-	if err := checkDownload(ctx, payload); err != nil {
-		return "", err
+	hasResume := false
+	if resumable {
+		info, err := os.Lstat(filepath.Join(cache, resumeName))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if err == nil && !info.IsDir() {
+			return "", errors.New("artifact resume path is not a directory")
+		}
+		hasResume = err == nil
+	}
+	if !hasResume {
+		if err := checkDownload(ctx, payload); err != nil {
+			return "", err
+		}
 	}
 	if statErr == nil {
 		if err := os.RemoveAll(target); err != nil {
@@ -128,17 +150,25 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if len(policy) != 0 {
 		evict = policy[0]
 	}
-	available, err := fitCache(cache, needed, budget, true, evict)
+	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName)
 	if err != nil {
 		return "", err
 	}
-	temp, err := os.MkdirTemp(cache, partialPrefix)
-	if err != nil {
-		return "", err
+	var temp string
+	if resumable {
+		temp = filepath.Join(cache, resumeName)
+		if err := ensurePrivateDirectory(temp); err != nil {
+			return "", err
+		}
+	} else {
+		temp, err = os.MkdirTemp(cache, partialPrefix)
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(temp)
 	}
-	defer os.RemoveAll(temp)
 	stage := stageDir(rank)
-	if err := os.Mkdir(filepath.Join(temp, stage), 0700); err != nil {
+	if err := ensurePrivateDirectory(filepath.Join(temp, stage)); err != nil {
 		return "", err
 	}
 	telemetry.Placement(ctx, telemetry.PlacementDownloading)
@@ -149,7 +179,22 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if err := os.Rename(temp, target); err != nil {
 		return "", err
 	}
+	if resumable {
+		_ = os.RemoveAll(filepath.Join(target, resumeMetadata))
+	}
 	return target, nil
+}
+
+func ensurePrivateDirectory(path string) error {
+	err := os.Mkdir(path, 0700)
+	if errors.Is(err, os.ErrExist) {
+		info, err := os.Lstat(path)
+		if err == nil && !info.IsDir() {
+			return fmt.Errorf("artifact path is not a directory: %s", filepath.Base(path))
+		}
+		return err
+	}
+	return err
 }
 
 func download(ctx context.Context, base, dir string, file File) error {

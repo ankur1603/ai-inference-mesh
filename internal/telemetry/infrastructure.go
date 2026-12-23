@@ -139,6 +139,7 @@ func ArtifactStart(ctx context.Context, expected int64) {
 		rt.infra.artifactProgress.WithLabelValues("whole_files").Set(0)
 		rt.infra.artifactProgress.WithLabelValues("planned").Set(0)
 		rt.infra.artifactProgress.WithLabelValues("transferred").Set(0)
+		rt.infra.artifactProgress.WithLabelValues("reused").Set(0)
 		rt.infra.artifactProgress.WithLabelValues("expected").Set(float64(expected))
 	}
 }
@@ -171,5 +172,18 @@ func ArtifactProgress(ctx context.Context, count int) {
 	if rt := runtimeFrom(ctx); rt != nil {
 		rt.infra.artifactProgress.WithLabelValues("transferred").Add(float64(count))
 		rt.infra.artifactDownloaded.Add(float64(count))
+	}
+}
+
+// ArtifactResume records the verified local payload separately from network traffic.
+func ArtifactResume(ctx context.Context, bytes int64) {
+	if t, _ := ctx.Value(transferCountKey{}).(*stageTransfer); t != nil {
+		t.reused.Store(bytes)
+		if t.progress != nil {
+			t.progress(t.bytes.Load(), t.expected.Load(), bytes)
+		}
+	}
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactProgress.WithLabelValues("reused").Set(float64(bytes))
 	}
 }

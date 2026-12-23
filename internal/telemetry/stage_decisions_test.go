@@ -33,14 +33,15 @@ func TestStageDecisionHistorySurvivesGeneralLogChurn(t *testing.T) {
 
 func TestCountStageTransfer(t *testing.T) {
 	var first int64
-	ctx, count := CountStageTransfer(t.Context(), func(bytes, expected int64) {
+	ctx, count := CountStageTransfer(t.Context(), func(bytes, expected, reused int64) {
 		first = bytes
-		if expected != 22 {
-			t.Fatal(expected)
+		if expected != 22 || reused != 9 {
+			t.Fatalf("expected=%d reused=%d", expected, reused)
 		}
 	})
 	ArtifactStart(ctx, 20)
 	ArtifactExpected(ctx, 22)
+	ArtifactResume(ctx, 9)
 	ArtifactProgress(ctx, 7)
 	ArtifactProgress(ctx, 13)
 	if got := count(); got != 20 || first != 7 {

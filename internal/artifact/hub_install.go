@@ -3,6 +3,7 @@ package artifact
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,14 @@ func (p HubPlan) Install(ctx context.Context, cache, digest string, rank int, bu
 	if err := p.ValidateSelection(rank); err != nil {
 		return "", err
 	}
-	return cacheStage(ctx, cache, digest, rank, needed, budget, estimated, policy, func(root string) error {
+	if !p.Adaptive {
+		for _, file := range files {
+			if plan, ok := p.rangesForShard(rank, file); ok {
+				needed += int64(len(strictChunks(plan))+1) * sha256.Size
+			}
+		}
+	}
+	return cacheStage(ctx, cache, digest, rank, needed, budget, estimated, !p.Adaptive, policy, func(root string) error {
 		for path, want := range metadata {
 			got, err := os.ReadFile(filepath.Join(root, path))
 			if err != nil || !bytes.Equal(got, want) {
@@ -46,7 +54,14 @@ func (p HubPlan) Install(ctx context.Context, cache, digest string, rank int, bu
 			wholeBytes += f.Size
 		}
 		telemetry.ArtifactSelection(ctx, weights, estimated, wholeBytes)
-		installed, err := p.downloadStage(ctx, filepath.Join(temp, stage), rank, files, estimated, available-needed, weights)
+		var installed []File
+		var err error
+		dir := filepath.Join(temp, stage)
+		if p.Adaptive {
+			installed, err = p.downloadStage(ctx, dir, rank, files, estimated, available-needed, weights)
+		} else {
+			installed, err = p.downloadStrictStage(ctx, temp, dir, rank, files, estimated)
+		}
 		if err != nil {
 			return err
 		}
@@ -74,20 +89,6 @@ func (p HubPlan) downloadStage(ctx context.Context, dir string, rank int, files 
 				return nil, err
 			}
 			got, transferred, err := downloadShardRanges(ctx, address, dir, file, plan)
-			if err != nil && !p.Adaptive && ctx.Err() == nil {
-				var local *os.PathError
-				if !errors.As(err, &local) {
-					telemetry.ArtifactEvent(ctx, "range_failure")
-					expected += transferred
-					if budgetErr := checkDownload(ctx, expected); budgetErr != nil {
-						return nil, budgetErr
-					}
-					telemetry.ArtifactExpected(ctx, expected)
-					telemetry.ArtifactEvent(ctx, "retry")
-					downloaded += transferred
-					got, transferred, err = downloadShardRanges(ctx, address, dir, file, plan)
-				}
-			}
 			downloaded += transferred
 			if err == nil {
 				installed = append(installed, got)
@@ -99,9 +100,6 @@ func (p HubPlan) downloadStage(ctx context.Context, dir string, rank int, files 
 				return nil, err
 			}
 			telemetry.ArtifactEvent(ctx, "range_failure")
-			if !p.Adaptive {
-				return nil, fmt.Errorf("strict range download of %s failed: %w", file.Name, err)
-			}
 			extra := file.Size - plan.size
 			if extra > spare {
 				return nil, fmt.Errorf("whole shard fallback for %s needs %d more bytes of cache capacity: %w", file.Name, extra, err)
@@ -114,9 +112,6 @@ func (p HubPlan) downloadStage(ctx context.Context, dir string, rank int, files 
 			telemetry.ArtifactEvent(ctx, "fallback")
 			telemetry.ArtifactExpected(ctx, expected)
 			log.Printf("range fetch for %s failed; downloading the whole verified shard: %v", file.Name, err)
-		}
-		if !p.Adaptive && isWeight(file.Name) {
-			return nil, fmt.Errorf("strict download refused whole shard %s", file.Name)
 		}
 		if err := download(ctx, base, dir, file); err != nil {
 			return nil, err

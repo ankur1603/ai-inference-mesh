@@ -55,3 +55,31 @@ func TestCacheEvictsOnlyEligibleArtifacts(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheCountsCheckpointsAndKeepsTheStageBeingResumed(t *testing.T) {
+	root := t.TempDir()
+	current := resumePrefix + strings.Repeat("a", 64) + "-stage-000"
+	obsolete := resumePrefix + strings.Repeat("b", 64) + "-stage-000"
+	unowned := resumePrefix + "note"
+	for _, name := range []string{current, obsolete, unowned} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "partial"), make([]byte, 8), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	available, err := fitCacheExcluding(root, 18, 26, true, nil, current)
+	if err != nil || available != 18 {
+		t.Fatalf("resume budget = %d, err = %v", available, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, obsolete)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("obsolete checkpoint was retained: %v", err)
+	}
+	for _, name := range []string{current, unowned} {
+		if _, err := os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -20,6 +20,7 @@ type StageDecision struct {
 	AvailableBytes int64  `json:"available_bytes,omitempty"`
 	ExpectedBytes  int64  `json:"expected_bytes,omitempty"`
 	TransferBytes  int64  `json:"transfer_bytes,omitempty"`
+	ReusedBytes    int64  `json:"reused_bytes,omitempty"`
 }
 
 func RecordStageDecision(ctx context.Context, item StageDecision) {
@@ -51,12 +52,13 @@ type transferCountKey struct{}
 type stageTransfer struct {
 	expected   atomic.Int64
 	bytes      atomic.Int64
+	reused     atomic.Int64
 	reportedAt atomic.Int64
-	progress   func(int64, int64)
+	progress   func(int64, int64, int64)
 }
 
 // CountStageTransfer tracks actual payload bytes for one installation attempt.
-func CountStageTransfer(ctx context.Context, progress func(int64, int64)) (context.Context, func() int64) {
+func CountStageTransfer(ctx context.Context, progress func(transferred, expected, reused int64)) (context.Context, func() int64) {
 	transfer := &stageTransfer{progress: progress}
 	return context.WithValue(ctx, transferCountKey{}, transfer), transfer.bytes.Load
 }
@@ -70,6 +72,6 @@ func recordStageTransfer(ctx context.Context, n int) {
 	last := transfer.reportedAt.Load()
 	now := time.Now().UnixNano()
 	if transfer.progress != nil && now-last >= int64(2*time.Second) && transfer.reportedAt.CompareAndSwap(last, now) {
-		transfer.progress(total, transfer.expected.Load())
+		transfer.progress(total, transfer.expected.Load(), transfer.reused.Load())
 	}
 }

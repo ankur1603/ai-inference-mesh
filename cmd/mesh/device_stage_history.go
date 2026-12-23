@@ -188,6 +188,7 @@ var stageHistoryPage = template.Must(template.New("stage history").Funcs(templat
 · {{decisionText .Stage.Action}}{{if .Stage.Reason}} · {{decisionText .Stage.Reason}}{{end}}
 {{if .Stage.RequiredBytes}} · Needs {{printf "%.1f" (toMiB .Stage.RequiredBytes)}} MiB, {{printf "%.1f" (toMiB .Stage.AvailableBytes)}} MiB available{{end}}
 {{if .Stage.TransferBytes}} · {{printf "%.1f" (toMiB .Stage.TransferBytes)}} MiB transferred{{end}}
+{{if .Stage.ReusedBytes}} · {{printf "%.1f" (toMiB .Stage.ReusedBytes)}} MiB reused after verification{{end}}
 </li>{{end}}
 </ul>{{end}}
 </section>

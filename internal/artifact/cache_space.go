@@ -19,6 +19,10 @@ var ErrCacheFull = errors.New("model cache is full")
 type CachePolicy func(digest string, remove func() error) (removed bool, err error)
 
 func fitCache(root string, needed, budget int64, stage bool, policy CachePolicy) (int64, error) {
+	return fitCacheExcluding(root, needed, budget, stage, policy, "")
+}
+
+func fitCacheExcluding(root string, needed, budget int64, stage bool, policy CachePolicy, exclude string) (int64, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return 0, err
@@ -29,7 +33,12 @@ func fitCache(root string, needed, budget int64, stage bool, policy CachePolicy)
 	}
 	var used int64
 	var artifacts []entrySize
+	var partials []entrySize
 	for _, entry := range entries {
+		if entry.Name() == exclude {
+			// This stage's partial contents are already included in needed.
+			continue
+		}
 		path := filepath.Join(root, entry.Name())
 		var size int64
 		err := filepath.WalkDir(path, func(_ string, item fs.DirEntry, err error) error {
@@ -47,9 +56,21 @@ func fitCache(root string, needed, budget int64, stage bool, policy CachePolicy)
 			return 0, err
 		}
 		used += size
+		if name, resumable := strings.CutPrefix(entry.Name(), resumePrefix); stage && entry.IsDir() && resumable && stageCacheDigest(name) != "" {
+			partials = append(partials, entrySize{path: path, bytes: size})
+		}
 		if digest := ownedArtifact(entry, stage); size > 0 && digest != "" {
 			artifacts = append(artifacts, entrySize{path, digest, size})
 		}
+	}
+	for _, entry := range partials {
+		if needed <= budget-used {
+			break
+		}
+		if err := os.RemoveAll(entry.path); err != nil {
+			return 0, err
+		}
+		used -= entry.bytes
 	}
 	if policy != nil && needed <= budget {
 		for _, entry := range artifacts {
@@ -72,21 +93,29 @@ func fitCache(root string, needed, budget int64, stage bool, policy CachePolicy)
 }
 
 func ownedArtifact(entry fs.DirEntry, stage bool) string {
-	var digest string
 	if stage {
-		hash, rawRank, ok := strings.Cut(entry.Name(), "-stage-")
-		rank, err := strconv.Atoi(rawRank)
-		if !entry.IsDir() || !ok || err != nil || rank < 0 || "stage-"+rawRank != stageDir(rank) {
+		if !entry.IsDir() {
 			return ""
 		}
-		digest = hash
-	} else {
-		hash, ok := strings.CutSuffix(entry.Name(), ".gguf")
-		if !entry.Type().IsRegular() || !ok {
-			return ""
-		}
-		digest = hash
+		return stageCacheDigest(entry.Name())
 	}
+	digest, ok := strings.CutSuffix(entry.Name(), ".gguf")
+	if !entry.Type().IsRegular() || !ok {
+		return ""
+	}
+	return cacheDigest(digest)
+}
+
+func stageCacheDigest(name string) string {
+	hash, rawRank, ok := strings.Cut(name, "-stage-")
+	rank, err := strconv.Atoi(rawRank)
+	if !ok || err != nil || rank < 0 || "stage-"+rawRank != stageDir(rank) {
+		return ""
+	}
+	return cacheDigest(hash)
+}
+
+func cacheDigest(digest string) string {
 	decoded, err := hex.DecodeString(digest)
 	if err != nil || len(decoded) != sha256.Size || digest != strings.ToLower(digest) {
 		return ""

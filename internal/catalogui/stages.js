@@ -22,17 +22,18 @@
     const stale = age > 30000;
     let text = worker + " · " + (stale ? "Last report · " : "") + labels[s.action];
     if (s.action === "failed" && s.reason) text += " · " + s.reason.replaceAll("_", " ");
-    const bytes = s.transfer_bytes || 0, total = s.expected_bytes || 0;
+    const bytes = s.transfer_bytes || 0, total = s.expected_bytes || 0, reused = s.reused_bytes || 0;
     const downloading = s.action === "downloading";
     const known = downloading && total > 0 && bytes <= total;
-    if (bytes) text += " · " + size(bytes);
-    if (known) text += " of ~" + size(total) + " · " + Math.min(99, Math.floor(100 * bytes / total)) + "%";
+    if (bytes || reused) text += " · " + size(bytes + reused);
+    if (known) text += " of ~" + size(total + reused) + " · " + Math.min(99, Math.floor(100 * (bytes + reused) / (total + reused))) + "%";
+    if (reused) text += " · " + size(reused) + " verified from previous download";
     if (stale) text += " · " + Math.floor(age / 1000) + "s ago";
     const line = element("div", text, "transfer-line");
     if (downloading && !stale) {
       const bar = element("progress");
       bar.setAttribute("aria-label", worker + " stage download");
-      if (known) { bar.max = total; bar.value = bytes; }
+      if (known) { bar.max = total + reused; bar.value = bytes + reused; }
       line.append(bar);
     }
     return line;
