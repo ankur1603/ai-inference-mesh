@@ -55,6 +55,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private struct ReleaseInfo: Decodable { let MeshReleaseVersion: String }
 
     private var pendingRecovery: Recovery?
+    private var confirmedTunnels = [String]()
     private var confirming = false
     private var revealDashboard = false
     private static let request = Notification.Name("org.ai-inference-mesh.desktop.recovery")
@@ -99,12 +100,19 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
         alert.addButton(withTitle: action.title).hasDestructiveAction = true
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 270, height: 24))
+        var tunnels = [String]()
         if action == .factory {
+            do { tunnels = try MeshTunnels.installed() }
+            catch { NSAlert(error: error).runModal(); return }
+            if !tunnels.isEmpty {
+                alert.informativeText += "\n\nRemove these Mesh WireGuard tunnels for all users of this Mac, including their keys and settings?\n" + tunnels.joined(separator: ", ") + "\nAdministrator approval is required."
+            }
             alert.informativeText += "\n\nType RESET to confirm permanent deletion."
             alert.accessoryView = field
         }
         guard alert.runModal() == .alertSecondButtonReturn, !quitting,
               action != .factory || field.stringValue == "RESET" else { return }
+        confirmedTunnels = tunnels
         pendingRecovery = action
         if child == nil { finishRecovery() } else { restartPortal() }
     }
@@ -112,12 +120,15 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func finishRecovery() {
         guard let action = pendingRecovery else { return }
         do {
-            try action.perform(device: home.appendingPathComponent("Library/Application Support/AI Inference Mesh/device"))
+            try action.perform(device: home.appendingPathComponent("Library/Application Support/AI Inference Mesh/device")) {
+                try MeshTunnels.remove(confirmedTunnels)
+            }
             if action == .factory {
                 UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier!)
             }
             revealDashboard = true
         } catch { NSAlert(error: error).runModal() }
+        confirmedTunnels = []
         pendingRecovery = nil
         restarting = false
         start()

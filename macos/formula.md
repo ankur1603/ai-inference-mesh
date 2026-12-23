@@ -46,7 +46,16 @@ Wait for the dashboard to reopen before quitting or reinstalling Mesh.
 
 Factory reset can permanently destroy the owner's cluster authority. Use it on a test
 worker to return to onboarding. Remote records, separate model libraries, backups,
-logs, login items and system VPN settings remain. Recovery uses the default macOS
+logs, login items and unrelated VPN settings remain.
+
+Factory reset lists registered Mesh WireGuard services for **all users of this Mac**.
+After you confirm, macOS requests administrator approval to stop and remove those
+services, including their system keys and configurations. Canceling authorization
+keeps your active profiles. If cleanup fails, check the remaining services before
+retrying because some tunnels may already have stopped or been removed.
+Clearing layers, leaving a profile and upgrading do not uninstall system services.
+
+Recovery uses the default macOS
 data directory. Stop standalone workers and legacy login agents first.
 
 For a clean application reinstall as well, complete factory reset, quit Mesh,

@@ -16,7 +16,7 @@ enum Recovery: String, CaseIterable {
         switch self {
         case .layers: return "Delete cached layers and model downloads for active profiles. Workers may immediately download them again. Enrollment stays intact."
         case .leave: return "Delete this Mac’s joined profile, credentials and downloads. Rejoining requires a new enrollment. Remote membership records remain."
-        case .factory: return "Delete active owner and joined profiles, credentials, local cluster authority, cached downloads and app preferences. Other Macs may lose access permanently. Backups, separate model libraries, login settings and system VPN settings stay intact."
+        case .factory: return "Delete active owner and joined profiles, credentials, local cluster authority, cached downloads and app preferences. Other Macs may lose access permanently. Backups, separate model libraries, login settings and unrelated VPN settings stay intact."
         }
     }
 
@@ -25,7 +25,7 @@ enum Recovery: String, CaseIterable {
     }
 
     // The caller stops its portal first. Hold the same advisory locks as the Go services.
-    func perform(device: URL) throws {
+    func perform(device: URL, removeTunnels: () throws -> Void = {}) throws {
         var descriptors = [Int32]()
         defer { for fd in descriptors { close(fd) } }
         func lock(_ path: URL) throws {
@@ -49,7 +49,10 @@ enum Recovery: String, CaseIterable {
             }
             return true
         }
-        guard try exists(device.deletingLastPathComponent()), try exists(device) else { return }
+        guard try exists(device.deletingLastPathComponent()), try exists(device) else {
+            if self == .factory { try removeTunnels() }
+            return
+        }
         try lock(device.appendingPathComponent(".device-portal.lock"))
         var targets = [URL]()
         for name in self == .leave ? ["joined"] : ["joined", "owner"] {
@@ -70,6 +73,103 @@ enum Recovery: String, CaseIterable {
         let token = device.appendingPathComponent("admin.token")
         if self == .factory, try exists(token, directory: false) { targets.append(token) }
         if self == .leave && targets.isEmpty { throw Self.failure("No joined profile on this Mac.") }
+        if self == .factory { try removeTunnels() }
         for target in targets { try FileManager.default.removeItem(at: target) }
+    }
+}
+
+// Only service registrations created by the Mesh companion are eligible.
+// Never enumerate generic WireGuard interfaces or remove shared tools.
+struct MeshTunnels {
+    static let prefix = "org.ai-inference-mesh.wireguard.tunnel."
+    static let base = "/Library/Application Support/AI Inference Mesh WireGuard"
+    static let registrations = URL(fileURLWithPath: "/Library/LaunchDaemons")
+    private struct Definition: Decodable {
+        let Label: String
+        let ProgramArguments: [String]
+    }
+
+    static func validate(_ file: String, data: Data) throws -> String {
+        let name = String(file.dropFirst(prefix.count).dropLast(6))
+        let label = prefix + name
+        guard file == label + ".plist",
+              name.range(of: #"\A[a-z0-9][a-z0-9-]{0,10}\z"#, options: .regularExpression) != nil,
+              let definition = try? PropertyListDecoder().decode(Definition.self, from: data),
+              definition.Label == label,
+              definition.ProgramArguments == [base + "/" + name + "/mesh-vpn", "service", "run", "-name", name] else {
+            throw Recovery.failure("Unexpected Mesh WireGuard registration at " + file + ". No reset performed.")
+        }
+        return name
+    }
+
+    static func installed() throws -> [String] {
+        let files = try FileManager.default.contentsOfDirectory(atPath: registrations.path)
+        return try files.filter { $0.hasPrefix(prefix) && $0.hasSuffix(".plist") }.sorted().map { file in
+            let url = registrations.appendingPathComponent(file)
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid == 0, info.st_mode & 0o022 == 0 else {
+                throw Recovery.failure("Unsafe Mesh WireGuard registration at " + file)
+            }
+            return try validate(file, data: Data(contentsOf: url))
+        }
+    }
+
+    static func remove(_ confirmed: [String], list: () throws -> [String] = installed,
+                       run: ([String]) throws -> Void = authorize) throws {
+        guard try list() == confirmed else {
+            throw Recovery.failure("Mesh WireGuard registrations changed. Review the list and retry.")
+        }
+        guard !confirmed.isEmpty else { return }
+        try run(confirmed)
+        guard try list().isEmpty else { throw Recovery.failure("Mesh WireGuard removal was incomplete. Check the remaining services and retry.") }
+    }
+
+    // Run only the system-installed companion under its root-owned service directory.
+    // Stop first so launchd can finish the tunnel shutdown before removing its keys.
+    static let script = #"""
+    set -eu
+    base='/Library/Application Support/AI Inference Mesh WireGuard'
+    for name do
+        dir="$base/$name"
+        for path in "$base" "$dir" "$dir/mesh-vpn"; do
+            test ! -L "$path"
+            test "$(/usr/bin/stat -f '%u:%Lp' "$path")" = 0:700
+        done
+        test -f "$dir/mesh-vpn"
+        test -x "$dir/mesh-vpn"
+    done
+    for name do
+        dir="$base/$name"
+        "$dir/mesh-vpn" service stop -name "$name"
+        i=0
+        while test -e "$dir/owns-tunnel" && test "$i" -lt 30; do
+            /bin/sleep 1
+            i=$((i+1))
+        done
+        test ! -e "$dir/owns-tunnel"
+        "$dir/mesh-vpn" service remove -name "$name"
+        test ! -e "$dir"
+    done
+    """#
+
+    private static func authorize(_ names: [String]) throws {
+        let apple = """
+        on run argv
+            set cmd to "/bin/sh -c"
+            repeat with arg in argv
+                set cmd to cmd & space & quoted form of (arg as text)
+            end repeat
+            do shell script cmd with administrator privileges
+        end run
+        """
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", apple, script, "mesh-reset"] + names
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw Recovery.failure("WireGuard cleanup was canceled or failed. Some tunnels may have stopped or been removed. Local profiles were kept. Check Mesh services before retrying.")
+        }
     }
 }
