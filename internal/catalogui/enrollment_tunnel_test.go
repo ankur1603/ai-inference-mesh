@@ -86,6 +86,8 @@ func TestInviteAutomaticallyRequestsWireGuardGrant(t *testing.T) {
 	job.Invite.Body.Directory = cluster.WireGuardDirectory{PrimaryURL: "https://seed.example.com"}
 	job.Invite.Body.Bootstrap = []byte(`{"ticket":"fixture"}`)
 	j := &joining{job: job, tunnel: companion, tunnelContext: t.Context(), dir: dir}
+	// Simulate an old LAN worker still draining after a connection refresh.
+	j.restart, j.worker = true, make(chan error)
 	j.step(t.Context())
 	select {
 	case <-j.tunnelDone:

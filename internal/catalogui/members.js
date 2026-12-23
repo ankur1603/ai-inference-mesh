@@ -22,12 +22,12 @@ async function refreshDevices() {
   }
 }
 
-refreshButton.addEventListener("click", (event) => {
+refreshButton?.addEventListener("click", (event) => {
   event.preventDefault();
   refreshDevices();
 });
 setInterval(() => {
-  if (!document.hidden) refreshDevices();
+  if (devices && refreshStatus && !document.hidden) refreshDevices();
 }, 15000);
 
 const tunnelRows = document.querySelector("#tunnel-rows");
@@ -39,10 +39,10 @@ if (tunnelRows) {
       const response = await fetch("/members/tunnels", { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000) });
       if (!response.ok) throw new Error("Refresh failed");
       const doc = new DOMParser().parseFromString(await response.text(), "text/html");
-      if (doc.body.innerHTML !== tunnelRows.innerHTML && !tunnelRows.contains(document.activeElement)) {
+      if (doc.body.innerHTML !== tunnelRows.innerHTML) {
         tunnelRows.replaceChildren(...doc.body.childNodes);
       }
-      status.textContent = "";
+      status.textContent = "Last checked " + new Date().toLocaleTimeString();
     } catch {
       status.textContent = "Could not check WireGuard requests. Retrying…";
     } finally {

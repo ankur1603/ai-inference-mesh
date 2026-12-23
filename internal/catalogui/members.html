@@ -64,6 +64,7 @@
   {{if .Tunnels.Configured}}
   <section id="wireguard-requests">
     <h2>WireGuard requests</h2>
+    <a class="button secondary" href="/members?check=wireguard#wireguard-requests">Check for request</a>
     <p>Compare the signing key with the joining device. Approve once for both the tunnel and Mesh membership.</p>
     <div id="tunnel-rows">{{template "tunnel-rows" .}}</div>
     <p role="status" id="tunnel-refresh"></p>
@@ -173,7 +174,7 @@
 <ul class="member-list">
 {{range .Tunnels.Rows}}
 <li class="member-row">
- <div><strong>{{.Label}}</strong> · {{.Address}}<p>{{.State}}</p>{{if .Key}}<code>{{.Key}}</code><p>WireGuard public key</p><code>{{.WireKey}}</code><p>Approval replaces any previous peer at this address. Other peers stay connected on a managed Mac.</p>{{end}}</div>
+ <div><strong>{{.Label}}</strong> · {{.Address}}<p>{{.State}}</p>{{if eq .State "Waiting for device"}}<p class="hint">Approval appears when the joining Mac sends its keys. Open View enrollment on that Mac and keep Mesh running with the single-device WireGuard invite.</p>{{end}}{{if .Key}}<code>{{.Key}}</code><p>WireGuard public key</p><code>{{.WireKey}}</code><p>Approval replaces any previous peer at this address. Other peers stay connected on a managed Mac.</p>{{end}}</div>
  {{if or .Cancelable .Retry}}
  <form class="actions" method="post" action="/members">
   <input type="hidden" name="token" value="{{$.Token}}">

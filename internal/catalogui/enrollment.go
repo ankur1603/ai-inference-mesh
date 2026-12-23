@@ -161,7 +161,9 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		view := membersView{Cluster: desc.Body.Name, ClusterID: desc.Body.ID, Mode: mode, ClusterPage: clusterPage,
 			Token: token, Error: message, Notice: notice,
 			JoinURL: "http://127.0.0.1:8086/enroll?" + url.Values{"cluster_id": {desc.Body.ID}}.Encode()}
-		view.Tunnels = issuer.Tunnels(r.Context(), false)
+		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		defer cancel()
+		view.Tunnels = issuer.Tunnels(ctx, r.Method == http.MethodGet && r.URL.Path == "/members" && r.URL.Query().Get("check") == "wireguard")
 		view.group(issuer.Entries(), time.Now())
 		view.checkDevices(r.Context(), devices)
 		return view
@@ -360,6 +362,12 @@ func (j *joining) step(ctx context.Context) {
 	if j.job == nil {
 		return
 	}
+	// A retiring LAN worker can take time to drain. The device grant
+	// uses the directory independently. Still wait before starting a new worker.
+	if j.job.Status.State != enrollment.Approved && len(j.job.Invite.Body.Bootstrap) != 0 && !j.bootstrapReady {
+		j.startWireGuardBootstrap()
+		return
+	}
 	if j.restart {
 		select {
 		case <-j.worker:
@@ -372,10 +380,6 @@ func (j *joining) step(ctx context.Context) {
 		j.started, j.restart = false, false
 	}
 	if j.job.Status.State != enrollment.Approved {
-		if len(j.job.Invite.Body.Bootstrap) != 0 && !j.bootstrapReady {
-			j.startWireGuardBootstrap()
-			return
-		}
 		if j.tunnelBusy {
 			return
 		}
@@ -502,6 +506,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			if retry {
 				view.Waiting = false
 			}
+		}
+		if bootstrap && !view.CanJoin && !view.CanRefresh && view.Tunnel.State == "" && tunnelError == "" {
+			view.Tunnel.State = "Preparing this Mac’s device key. If no key appears after a minute, quit and reopen Mesh to resume this invitation."
 		}
 		if bootstrapMessage != "" {
 			view.Tunnel.State = bootstrapMessage

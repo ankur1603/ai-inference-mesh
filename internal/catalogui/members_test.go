@@ -36,3 +36,19 @@ func TestMembersPageSeparatesActionableRequestsFromMembershipHistory(t *testing.
 		}
 	}
 }
+
+func TestWireGuardApprovalRequiresDeviceKeys(t *testing.T) {
+	row := enrollment.TunnelRow{State: "Waiting for device", Cancelable: true}
+	for _, pending := range []bool{false, true} {
+		if pending {
+			row.Pending, row.State, row.Key, row.WireKey = true, "Verify signing key", "signing-key", "wire-key"
+		}
+		view := membersView{Tunnels: enrollment.TunnelView{Configured: true, Rows: []enrollment.TunnelRow{row}}}
+		response := httptest.NewRecorder()
+		renderEnrollmentPage(response, 200, membersPage, view)
+		body := response.Body.String()
+		if !strings.Contains(body, "Check for request") || strings.Contains(body, "Approval appears") == pending || strings.Contains(body, `value="tunnel-approve"`) != pending {
+			t.Fatal("wrong approval controls for", row.State)
+		}
+	}
+}
