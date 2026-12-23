@@ -53,3 +53,5 @@ For a clean application reinstall as well, complete factory reset, quit Mesh,
 then run `brew reinstall --formula ankur1603/tap/mesh-local` and `mesh-local`.
 Normal Homebrew upgrades and uninstall preserve profiles. Daily updates default
 to enabled after factory reset. Quit and reopen Mesh to activate a new version.
+
+The menu shows the running version and flags pending upgrades. Run `mesh-local --version` to see the installed version.

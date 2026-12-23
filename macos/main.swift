@@ -38,6 +38,22 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var oldAgent: Bool { files.fileExists(atPath: agent.path) }
 
     #if MESH_FORMULA
+    private let release = NSMenuItem()
+    private let runningVersion = Bundle.main.object(forInfoDictionaryKey: "MeshReleaseVersion") as? String ?? "local build"
+
+    private func refreshVersion() {
+        release.title = "Mesh " + runningVersion
+        let stable = URL(fileURLWithPath: "/opt/homebrew/opt/mesh-local/libexec/Mesh.app/Contents/Info.plist")
+        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix("/opt/homebrew/Cellar/mesh-local/"),
+              let data = try? Data(contentsOf: stable),
+              let info = try? PropertyListDecoder().decode(ReleaseInfo.self, from: data),
+              info.MeshReleaseVersion != runningVersion else { return }
+        upgradeReady = true
+        check.title = info.MeshReleaseVersion + " installed · Quit and Reopen Mesh"
+    }
+
+    private struct ReleaseInfo: Decodable { let MeshReleaseVersion: String }
+
     private var pendingRecovery: Recovery?
     private var confirming = false
     private var revealDashboard = false
@@ -120,6 +136,11 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.action = action
             menu.addItem(entry)
         }
+        #if MESH_FORMULA
+        refreshVersion()
+        release.isEnabled = false
+        menu.addItem(release)
+        #endif
         status.isEnabled = false
         menu.addItem(status)
         dashboard.isEnabled = false
@@ -171,6 +192,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        #if MESH_FORMULA
+        refreshVersion()
+        #endif
         #if !MESH_FORMULA
         check.isEnabled = updates?.updater.canCheckForUpdates == true && !restarting
         automatic.state = updates?.updater.automaticallyChecksForUpdates == true ? .on : .off

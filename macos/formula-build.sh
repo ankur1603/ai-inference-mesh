@@ -11,6 +11,7 @@ mkdir -p "$app/Contents/MacOS" "$runtime/worker"
 cp macos/Info.plist "$app/Contents/"
 plutil -replace LSMinimumSystemVersion -string 14.0 "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$app/Contents/Info.plist"
+plutil -insert MeshReleaseVersion -string "$version" "$app/Contents/Info.plist"
 cp macos/formula-update.sh "$resources/brew-update.sh"
 cp -R "$deps/python" "$deps/mesh-runtime.json" "$deps/mesh-vpn" "$runtime/"
 for file in worker/*.py; do
