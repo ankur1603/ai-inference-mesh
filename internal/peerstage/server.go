@@ -180,10 +180,11 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 	if err == nil {
 		switch initial.Kind {
 		case "reserve":
-			err = s.observeSession(ctx, stream, initial)
+			released := frame{Kind: "released"}
+			err = s.observeSession(ctx, stream, initial, &released)
 			if err == nil && ctx.Err() == nil {
 				_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
-				err = writeFrame(stream, frame{Kind: "released"}, nil)
+				err = writeFrame(stream, released, nil)
 			}
 		case attachActivation:
 			err = s.attach(ctx, stream, initial.Session)
@@ -217,7 +218,7 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 	}
 }
 
-func (s *stageServer) observeSession(ctx context.Context, stream stageStream, request frame) (err error) {
+func (s *stageServer) observeSession(ctx context.Context, stream stageStream, request frame, released *frame) (err error) {
 	ctx, cancel := context.WithCancel(telemetry.Receive(ctx, request.Telemetry))
 	defer cancel()
 	ctx, finish := telemetry.Start(ctx, "worker.session", telemetry.Int("rank", s.info.Rank),
@@ -225,7 +226,7 @@ func (s *stageServer) observeSession(ctx context.Context, stream stageStream, re
 	// Record session only after validating it. The trace carries the request
 	// ID independently of the worker's reservation ID.
 	defer func() { finish(err) }()
-	return s.control(ctx, stream, request)
+	return s.control(ctx, stream, request, released)
 }
 
 func validSessionID(id string) bool {
@@ -236,7 +237,7 @@ func validSessionID(id string) bool {
 	return err == nil
 }
 
-func (s *stageServer) control(ctx context.Context, stream stageStream, request frame) (err error) {
+func (s *stageServer) control(ctx context.Context, stream stageStream, request frame, released *frame) (err error) {
 	if !validSessionID(request.Session) || request.Generation == nil ||
 		request.Generation.MaxTokens < 1 || request.Generation.MaxTokens > 4096 ||
 		request.Generation.Temperature < 0 || request.Generation.Temperature > 2 ||
@@ -247,7 +248,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	stageCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	session := &stageSession{
-		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx, s.info.Model, s.info.Rank),
+		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx, s.info.Model, s.info.Bundle, s.info.Rank),
 	}
 	if err := s.admit(session); err != nil {
 		return err
@@ -257,6 +258,9 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	}
 	defer func() {
 		session.stats.Report(err)
+		if err == nil {
+			released.PrefillTransfer = session.stats.PrefillTransfer()
+		}
 		if err == nil && stageCtx.Err() == nil && s.workerEnd && session.local != nil && session.workerIO.TryLock() {
 			// Release runtime state before making this reservation available again.
 			_ = session.local.SetDeadline(time.Now().Add(time.Second))

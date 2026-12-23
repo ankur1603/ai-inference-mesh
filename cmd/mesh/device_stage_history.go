@@ -31,6 +31,19 @@ type stageHistoryRow struct {
 	Worker  string                   `json:"worker"`
 	State   string                   `json:"state"`
 	Entries []telemetry.NodeLogEntry `json:"entries"`
+	Timing  []stagePhaseTiming       `json:"timing,omitempty"`
+}
+
+type stagePhaseTiming struct {
+	Time             time.Time `json:"time"`
+	Event            string    `json:"msg"`
+	Model            string    `json:"model"`
+	Bundle           string    `json:"bundle"`
+	Rank             int       `json:"rank"`
+	Phase            string    `json:"phase"`
+	ExecutionMS      int64     `json:"execution_ms"`
+	DownstreamWaitMS int64     `json:"downstream_wait_ms"`
+	ActivationBytes  int64     `json:"activation_bytes"`
 }
 
 func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request) {
@@ -81,6 +94,22 @@ func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request)
 				}
 			}
 			slices.Reverse(row.Entries)
+			if !progress {
+				const recentTimingRows = 8
+				for i := len(entries) - 1; i >= 0 && len(row.Timing) < recentTimingRows; i-- {
+					entry := entries[i]
+					if entry.Source != "telemetry" || !strings.Contains(entry.Message, `"worker.phase"`) {
+						continue
+					}
+					var timing stagePhaseTiming
+					if json.Unmarshal([]byte(entry.Message), &timing) == nil && timing.Event == "worker.phase" &&
+						timing.Model == stage.Model && timing.Bundle == stage.Bundle && timing.Rank == stage.Rank &&
+						(timing.Phase == "prefill" || timing.Phase == "decode") {
+						timing.Time = entry.Time
+						row.Timing = append(row.Timing, timing)
+					}
+				}
+			}
 			if progress {
 				// One authenticated diagnostics read per worker covers all ranks of this bundle.
 				seen := map[int]bool{}
@@ -125,6 +154,7 @@ func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request)
 var stageHistoryPage = template.Must(template.New("stage history").Funcs(template.FuncMap{
 	"decisionText": func(value string) string { return strings.ReplaceAll(value, "_", " ") },
 	"toMiB":        func(value int64) float64 { return float64(value) / (1 << 20) },
+	"seconds":      func(ms int64) float64 { return float64(ms) / 1000 },
 }).Parse(`<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -132,11 +162,27 @@ var stageHistoryPage = template.Must(template.New("stage history").Funcs(templat
 <body><main id="main">
 <p><a href="/catalog/status">Back to Cluster status</a></p>
 <h1>{{.Stage.Model}} · Stage {{.Stage.Rank}}</h1>
-<p>Recent placement decisions for the current bundle, newest first per device.</p>
+<p>Recent inference timing and placement decisions for the current bundle, newest first per device.</p>
 {{if .Truncated}}<p>The first 24 enrolled workers are shown.</p>{{end}}
 {{range .Workers}}
 <section class="section-gap">
-<h2>{{.Worker}}</h2><p>{{.State}}</p>
+<h2>{{.Worker}}</h2>
+<h3>Inference timing</h3>
+{{if .Timing}}
+<p class="hint">Wait for next stage includes sending activations and waiting for its acknowledgement. It can include work on downstream stages.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Stage inference timing">
+<table class="member-device-table">
+<thead><tr><th scope="col">Time</th><th scope="col">Phase</th><th scope="col">Compute</th><th scope="col">Wait for next stage</th><th scope="col">Data sent</th></tr></thead>
+<tbody>{{range .Timing}}<tr>
+<td><time datetime="{{.Time.Format "2006-01-02T15:04:05Z07:00"}}">{{.Time.UTC.Format "15:04:05 UTC"}}</time></td>
+<td>{{if eq .Phase "prefill"}}Prompt processing{{else}}Token generation{{end}}</td>
+<td>{{if .ExecutionMS}}{{printf "%.2f s" (seconds .ExecutionMS)}}{{else}}—{{end}}</td>
+<td>{{if .ActivationBytes}}{{printf "%.2f s" (seconds .DownstreamWaitMS)}}{{else}}—{{end}}</td>
+<td>{{if .ActivationBytes}}{{printf "%.2f MiB" (toMiB .ActivationBytes)}}{{else}}—{{end}}</td>
+</tr>{{end}}</tbody></table>
+</div>
+{{else}}<p class="muted">No recent inference timing for this stage.</p>{{end}}
+<h3>Placement history</h3><p>{{.State}}</p>
 {{if .Entries}}<ul>
 {{range .Entries}}<li><time>{{.Time.Format "15:04:05 UTC"}}</time>
 · {{decisionText .Stage.Action}}{{if .Stage.Reason}} · {{decisionText .Stage.Reason}}{{end}}

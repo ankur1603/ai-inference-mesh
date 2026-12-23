@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ai-inference-mesh/internal/inference"
+	"ai-inference-mesh/internal/telemetry"
 	"github.com/quic-go/quic-go"
 )
 
@@ -138,6 +139,21 @@ func TestBusyStageUsesAlternateFoundByPreviousStage(t *testing.T) {
 			path.close()
 		}
 		t.Fatalf("expected busy with no available compatible alternate, got %v", err)
+	}
+	alternateBusy.Store(false)
+	timing := &routeTimings{}
+	timing.record(stageHop{first, primary}, &telemetry.PrefillTransfer{Bytes: 1 << 20, WaitMS: 10}, time.Now())
+	timing.record(stageHop{first, alternate}, &telemetry.PrefillTransfer{Bytes: 1 << 20, WaitMS: 100}, time.Now())
+	router.credentials.routeTimings = timing
+	router.candidates = func(context.Context) ([][]string, error) { return [][]string{{first}, {alternate, primary}}, nil }
+	before := lookups.Load()
+	path, err = router.reserve(ctx, request, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer path.close()
+	if path.addresses[1] != alternate || <-nextHop != alternate || lookups.Load() != before+1 {
+		t.Fatal("busy preferred replica did not fall back to the available route")
 	}
 }
 

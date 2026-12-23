@@ -55,6 +55,8 @@ type WorkerProfile struct {
 }
 
 type frame struct {
+	PrefillTransfer *telemetry.PrefillTransfer `json:"prefill_transfer,omitempty"`
+
 	WorkerProfile  *telemetry.WorkerSample  `json:"worker_profile,omitempty"`
 	Peer           *PeerIdentity            `json:"peer,omitempty"`
 	Telemetry      *telemetry.PeerContext   `json:"telemetry,omitempty"`

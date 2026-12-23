@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,5 +74,31 @@ func TestStageProgressReturnsLatestPerWorkerAndRank(t *testing.T) {
 	b := w.Body.String()
 	if w.Code != 200 || !strings.Contains(b, `"expected_bytes":100`) || !strings.Contains(b, `"transfer_bytes":25`) || !strings.Contains(b, `"ready"`) || strings.Contains(b, "preparing") || strings.Contains(b, "failed") {
 		t.Fatal(b)
+	}
+}
+
+func TestStageHistoryShowsTimingForTheSelectedBundleAndRank(t *testing.T) {
+	ctx, logs, stop := telemetry.CaptureNodeLogs(t.Context())
+	defer stop()
+	id := discovery.Stage{Model: "qwen", Bundle: strings.Repeat("a", 64), Rank: 1}
+	out := telemetry.NodeLogOutput(ctx, io.Discard, "telemetry")
+	for _, sample := range []string{
+		`{"msg":"worker.phase","model":"qwen","bundle":"` + id.Bundle + `","rank":1,"phase":"prefill","execution_ms":2700,"downstream_wait_ms":3600,"activation_bytes":7864320}`,
+		`{"msg":"worker.phase","model":"qwen","bundle":"old","rank":1,"phase":"prefill","execution_ms":99000}`,
+	} {
+		if _, err := out.Write([]byte(sample + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &devicePortal{nodeLogs: logs, stageHistory: &stageHistorySource{lookup: func(s discovery.Stage) ([]stageHistoryWorker, bool) {
+		return []stageHistoryWorker{{Name: "Mac", Local: true}}, s == id
+	}}}
+	w := httptest.NewRecorder()
+	d.serveStageHistory(w, httptest.NewRequest(http.MethodGet, "/debug/stage-history?model=qwen&bundle="+id.Bundle+"&rank=1", nil))
+	body := w.Body.String()
+	for _, want := range []string{"Wait for next stage", "Prompt processing", "2.70 s", "3.60 s", "7.50 MiB"} {
+		if w.Code != 200 || !strings.Contains(body, want) || strings.Contains(body, "99.00 s") {
+			t.Fatalf("unexpected timing view, wanted %q: %s", want, body)
+		}
 	}
 }

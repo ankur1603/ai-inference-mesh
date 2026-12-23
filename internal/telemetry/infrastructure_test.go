@@ -30,7 +30,7 @@ func TestWorkerKVAllocationClearsAtRelease(t *testing.T) {
 	observability := newRuntime(io.Discard)
 	defer observability.Close()
 	ctx := observability.Context(context.Background())
-	stats := StageStats(ctx, "model", 0)
+	stats := StageStats(ctx, "model", "bundle", 0)
 	stats.Sample("prefill", &WorkerSample{KVBytes: 256, Execution: int64(time.Millisecond)})
 	stats.Sample("decode", &WorkerSample{KVBytes: 512, Input: 1})
 	if active, peak := testutil.ToFloat64(observability.infra.kvLive), testutil.ToFloat64(observability.infra.kvPeak); active != 512 || peak != 512 {
@@ -47,7 +47,7 @@ func TestWorkerKVAllocationSumsConcurrentSessions(t *testing.T) {
 	rt := newRuntime(io.Discard)
 	defer rt.Close()
 	ctx := rt.Context(context.Background())
-	first, second := StageStats(ctx, "model", 0), StageStats(ctx, "model", 1)
+	first, second := StageStats(ctx, "model", "bundle", 0), StageStats(ctx, "model", "bundle", 1)
 	first.Sample("prefill", &WorkerSample{KVBytes: 128})
 	second.Sample("prefill", &WorkerSample{KVBytes: 512})
 	first.Report(nil)

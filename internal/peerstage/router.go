@@ -186,11 +186,15 @@ func (r *Router) reserveCandidates(ctx context.Context, request inference.Reques
 		addresses: make([]string, len(candidates))}
 	settings := request
 	settings.Messages = nil
+	var preference routePreference
+	if r.bundle != "" && recovery == nil && expected == nil {
+		preference = preferStageRoutes(candidates, r.credentials.routeTimings.recent(time.Now()))
+	}
 	next := ""
 	// Reserve from the egress backwards so a stage always gets its actual next address.
 	for index := len(candidates) - 1; index >= 0; index-- {
 		var lastErr error
-		addresses := candidates[index]
+		addresses := preference.order(index, candidates[index], next)
 		lookedUp := expected != nil || (recovery != nil && recovery.refreshRank == index)
 		if recovery != nil {
 			addresses = recovery.candidates(index, addresses)
@@ -481,7 +485,11 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 		}
 		outputs++
 		if next.Event.FinishReason != "" {
-			releaseRoute(p.links)
+			releaseRouteWithTiming(p.links, func(rank int, transfer *telemetry.PrefillTransfer) {
+				if !recovered && rank+1 < len(p.addresses) {
+					r.credentials.routeTimings.record(stageHop{p.addresses[rank], p.addresses[rank+1]}, transfer, time.Now())
+				}
+			})
 			return nil
 		}
 		delivered = append(delivered, next.Token)
@@ -557,6 +565,10 @@ func (r *Router) restore(ctx context.Context, request inference.Request, recover
 
 // Acknowledge release quickly so a following request can reuse the stages.
 func releaseRoute(peers []*link) {
+	releaseRouteWithTiming(peers, nil)
+}
+
+func releaseRouteWithTiming(peers []*link, observe func(int, *telemetry.PrefillTransfer)) {
 	deadline := time.Now().Add(2 * time.Second)
 	for _, peer := range peers {
 		if peer == nil {
@@ -565,11 +577,14 @@ func releaseRoute(peers []*link) {
 		_ = peer.stream.SetDeadline(deadline)
 		_ = writeFrame(peer.stream, frame{Kind: "release"}, nil)
 	}
-	for _, peer := range peers {
+	for rank, peer := range peers {
 		if peer == nil {
 			continue
 		}
-		_, _, _ = expectFrame(peer.stream, "released")
+		released, _, err := expectFrame(peer.stream, "released")
+		if err == nil && observe != nil {
+			observe(rank, released.PrefillTransfer)
+		}
 	}
 }
 

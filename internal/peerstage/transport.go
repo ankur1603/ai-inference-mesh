@@ -33,6 +33,7 @@ type Credentials struct {
 	clusterID    string
 	memberLeaf   func() ([]byte, error)
 	streamSlots  chan struct{}
+	routeTimings *routeTimings
 }
 
 // LoadCredentials uses the same trust roots for requester and stage identities.
@@ -49,7 +50,7 @@ func LoadCredentials(ca, cert, key string) (Credentials, error) {
 	if err != nil {
 		return Credentials{}, fmt.Errorf("load peer certificate: %w", err)
 	}
-	return Credentials{pool: newConnectionPool(), streamSlots: make(chan struct{}, 32), config: &tls.Config{
+	return Credentials{pool: newConnectionPool(), streamSlots: make(chan struct{}, 32), routeTimings: &routeTimings{}, config: &tls.Config{
 		MinVersion: tls.VersionTLS13, NextProtos: []string{pooledProtocol, legacyProtocol},
 		Certificates: []tls.Certificate{identity}, RootCAs: roots,
 		ClientCAs: roots, ClientAuth: tls.RequireAndVerifyClientCert,

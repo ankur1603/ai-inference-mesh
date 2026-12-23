@@ -19,11 +19,19 @@ type workerPhase struct {
 	calls, bytes, rawBytes                    int
 }
 
+// PrefillTransfer summarizes the wait for downstream acknowledgements.
+// It includes downstream processing as well as sending activations.
+type PrefillTransfer struct {
+	Bytes  int   `json:"bytes"`
+	WaitMS int64 `json:"wait_ms"`
+}
+
 // WorkerStats aggregates stage activity. One summary per phase avoids trace
 // spans and log entries for every decode token.
 type WorkerStats struct {
 	ctx    context.Context
 	model  string
+	bundle string
 	rank   int
 	mu     sync.Mutex
 	phases map[string]workerPhase
@@ -32,11 +40,25 @@ type WorkerStats struct {
 	peakKV int64
 }
 
-func StageStats(ctx context.Context, model string, rank int) *WorkerStats {
+func StageStats(ctx context.Context, model, bundle string, rank int) *WorkerStats {
 	if runtimeFrom(ctx) == nil {
 		return nil
 	}
-	return &WorkerStats{ctx: ctx, model: model, rank: rank, phases: make(map[string]workerPhase)}
+	return &WorkerStats{ctx: ctx, model: model, bundle: bundle, rank: rank, phases: make(map[string]workerPhase)}
+}
+
+func (stats *WorkerStats) PrefillTransfer() *PrefillTransfer {
+	if stats == nil {
+		return nil
+	}
+	stats.mu.Lock()
+	defer stats.mu.Unlock()
+	prefill := stats.phases["prefill"]
+	wait := prefill.downstream.Milliseconds()
+	if prefill.bytes <= 0 || wait <= 0 {
+		return nil
+	}
+	return &PrefillTransfer{Bytes: prefill.bytes, WaitMS: wait}
 }
 
 func (stats *WorkerStats) IPC(phase string, elapsed time.Duration) {
@@ -131,7 +153,7 @@ func (stats *WorkerStats) Report(err error) {
 			Payload(stats.ctx, "worker.activation."+phase, totals.bytes)
 			Payload(stats.ctx, "worker.activation_raw."+phase, totals.rawBytes)
 		}
-		Event(stats.ctx, "worker.phase", String("model", stats.model), Int("rank", stats.rank), String("phase", phase), Int("calls", totals.calls),
+		Event(stats.ctx, "worker.phase", String("model", stats.model), String("bundle", stats.bundle), Int("rank", stats.rank), String("phase", phase), Int("calls", totals.calls),
 			Int("ipc_ms", int(totals.ipc.Milliseconds())),
 			Int("downstream_wait_ms", int(totals.downstream.Milliseconds())), Int("activation_bytes", totals.bytes),
 			Int("activation_f32_bytes", totals.rawBytes),
