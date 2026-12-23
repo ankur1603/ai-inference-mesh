@@ -89,6 +89,7 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 	if err != nil {
 		return err
 	}
+	p.hybridText = w.supportsHybrid(ctx)
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
 		active: make(map[discovery.Stage]*managedStage), cold: make(map[discovery.Stage]func()), retry: make(map[discovery.Stage]time.Time),
 		wanted: make(map[discovery.Stage]time.Time), wakes: make(chan discovery.Stage, 32),
@@ -101,6 +102,7 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 			}
 			offer, err := host.Offer(ctx, p.store.Descriptor.Body.ID, p.cache, remaining, p.disk)
 			offer.Memory = min(offer.Memory, remaining)
+			offer.HybridText = p.hybridText
 			return offer, err
 		})
 	}
@@ -247,6 +249,12 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 	p.exclude = func(id discovery.Stage) bool { return active[id] != nil }
 	p.demand = func(id discovery.Stage) bool { return !wanted[id].IsZero() }
 	p.accept = func(a assignment) bool {
+		if a.hub != nil && a.hub.Hybrid != nil {
+			weights, state := a.memoryInputs()
+			if placement.Memory(weights, state, 0) > p.weights {
+				return false
+			}
+		}
 		_, cached := cold[a.stage()]
 		return !cached || p.demand(a.stage()) || (!a.model.ScaleToZero && a.peers == 0)
 	}
@@ -317,7 +325,8 @@ func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage,
 
 func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *managedStage) error {
 	var allocated int64
-	lease, slots, err := reserveStage(ctx, stage.prepared, worker.backend, func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
+	prepared := stage.prepared
+	lease, slots, err := reserveStage(ctx, &prepared, worker.backend, func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
 		for {
 			used := s.used.Load()
 			if bytes > s.budget-used {
@@ -340,7 +349,7 @@ func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *
 	}
 	defer s.used.Add(-allocated)
 	defer lease.Close()
-	return worker.serveAdmitted(ctx, stage.prepared, slots, stage.retire, func(reg peerstage.Registration) {
+	return worker.serveAdmitted(ctx, prepared, slots, stage.retire, func(reg peerstage.Registration) {
 		select {
 		case s.events <- stageEvent{stage: stage, reg: reg}:
 		case <-ctx.Done():

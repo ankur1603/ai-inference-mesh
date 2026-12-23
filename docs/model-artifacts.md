@@ -2,6 +2,32 @@
 
 The catalog can point workers to a prepared Safetensors bundle. The cluster signs the artifact index digest and the bundle manifest digest. The index lists the size and SHA-256 of every file needed by each stage. A worker fetches the index, the shared manifest, and the files for the stage it selects. It installs the stage in its cache only after verification, loads it with MLX, then announces it through Kademlia.
 
+## Inspect a Hugging Face model before enrollment
+
+Run this from the repository root, even on a fresh machine without a cluster profile.
+
+```sh
+go run ./cmd/mesh cluster inspect-hub-model -repo mlx-community/Qwen3-0.6B-4bit -stages 3
+```
+
+The JSON report includes the pinned revision, format, architecture, declared quantization bits when available, and `staged_compatible`. An incompatible model returns a successful inspection with a `reason`. Invalid requests, network failures and malformed metadata return an error. The command reads repository metadata and, as needed, config, tokenizer assets, the weight index and Safetensors headers. It never installs weights, joins a cluster or edits the catalog.
+
+For a supported layout the report gives strict download, disk and selected weight bytes per stage. Layer intervals exclude the end index. The admission estimate includes one sequence of KV and recurrent state, selected weights, a 12.5% allowance and 256 MiB of overhead. The report checks the model layout independently of live device availability. Chat template sources identify metadata carried with the stage. They do not establish tool-call compatibility.
+
+### Experimental Qwen3.5 text stages
+
+Use automatic placement in the catalog. Leave **Number of stages** blank. Manual catalog entries remain disabled for hybrid models. Mesh requires two or more distinct automatic MLX hosts that advertise `hybrid_text_v1` after probing their installed worker. Older MLX workers, llama.cpp and vLLM workers cannot claim these stages. The planner uses the nested text configuration and the `language_model.` tensor namespace. It skips vision tensors and always uses strict range downloads, even on workers with adaptive downloads enabled. Whole-file GGUF provisioning is separate.
+
+Inspect a proposed three-stage layout at a larger coding context with the following command. Automatic placement may choose different boundaries.
+
+```sh
+go run ./cmd/mesh cluster inspect-hub-model \
+  -repo blackfan23/Qwen3.8-27B-TURBO-Heretic-NM-DAU-MLX-4bit \
+  -revision b37225b589745ba642a3f7d8c21455b93fe066e3 -stages 3 -context-tokens 16384
+```
+
+Set `MESH_STAGE_CONTEXT_TOKENS=16384` in each MLX worker’s environment before launch to request that context. The default is 4,096 and the allowed range is 4,096 to 32,768. Automatic placement plans at the default. During admission, each worker tries the requested context, reducing concurrency first and then halving the context down to the default if memory is tight. The model limit and the smallest admitted context on the route bound the combined prompt, template, tool history and generated tokens. Inspection alone does not change the running workers.
+
 ## Provision directly from Hugging Face
 
 In **Model catalog**, paste a public MLX Qwen3 or full-attention Llama Hugging Face URL or repository ID. Mesh uses the repository name as the model ID when you leave it blank. With **Number of stages** blank, Mesh chooses layer ranges using live offers from automatic MLX workers. The local demo can also plan two workers within its own available budget. Expand **Revision and stages** to enter a manual stage count. The catalog pins the revision to a commit and signs the selected layer boundaries. Creating the plan downloads the config, tokenizer metadata, weight index when available, and Safetensors headers.

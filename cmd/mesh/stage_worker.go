@@ -69,7 +69,7 @@ type stagePublication struct {
 }
 
 func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retire <-chan struct{}) error {
-	lease, slots, err := stageAdmission(ctx, prepared, w.backend)
+	lease, slots, err := stageAdmission(ctx, &prepared, w.backend)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,10 @@ func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retir
 func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStage, slots int, retire <-chan struct{}, ready func(peerstage.Registration)) error {
 	root, model, rank := prepared.root, prepared.stage.Model, prepared.stage.Rank
 	args := []string{w.script, "--stage-root", root, "--stage-index", strconv.Itoa(rank),
-		"--context-limit", strconv.Itoa(placement.ContextTokens)}
+		"--context-limit", strconv.Itoa(prepared.contextLimit)}
+	if prepared.hybrid != nil {
+		args = append(args, "--hybrid-text")
+	}
 	args = append(args, w.options...)
 	return serveStageProcess(ctx, w.python, args, slots, func(ctx context.Context, socket string) error {
 		stageCtx, stop := context.WithCancel(ctx)
@@ -141,7 +144,8 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 }
 
 func (w stageWorker) run(ctx context.Context, p provisioner) error {
-	if p.rank == -1 && len(w.options) == 0 {
+	p.hybridText = w.supportsHybrid(ctx)
+	if p.rank == -1 && len(w.options) == 0 && (w.backend == "" || w.backend == "mlx") {
 		host, err := placement.OpenHost()
 		if err != nil {
 			return err
@@ -152,7 +156,9 @@ func (w stageWorker) run(ctx context.Context, p provisioner) error {
 			clusterID = p.store.Descriptor.Body.ID
 		}
 		p.node.AdvertiseCapacity(ctx, func(ctx context.Context) (placement.Offer, error) {
-			return host.Offer(ctx, clusterID, p.cache, p.weights, p.disk)
+			offer, err := host.Offer(ctx, clusterID, p.cache, p.weights, p.disk)
+			offer.HybridText = p.hybridText
+			return offer, err
 		})
 	}
 	p.retry = make(map[discovery.Stage]time.Time)

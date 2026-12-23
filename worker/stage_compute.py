@@ -3,7 +3,7 @@
 import mlx.core as mx
 from mlx.utils import tree_flatten
 from mlx_lm.models.base import create_attention_mask
-from mlx_lm.models.cache import KVCache
+from mlx_lm.models.cache import ArraysCache, KVCache
 
 
 class DenseCausalStage:
@@ -41,6 +41,10 @@ class DenseCausalStage:
     def new_caches(self):
         return [self.cache_type() for _ in range(self.layer_count)]
 
+    def validate_restored_cache(self, index, cache, position):
+        if type(cache) is not KVCache or cache.offset != position:
+            raise ValueError("incompatible attention cache")
+
     def embed(self, tokens):
         return self.backbone.embed_tokens(mx.array([tokens], dtype=mx.uint32))
 
@@ -61,3 +65,49 @@ class DenseCausalStage:
 
 
 STAGE_ADAPTERS = {"dense_causal": DenseCausalStage}
+
+
+class HybridTextStage(DenseCausalStage):
+    """Qwen3.5 text stages, gated separately from dense worker placement."""
+
+    def new_caches(self):
+        # MLX-LM chooses ArraysCache for recurrent layers and KVCache for attention.
+        caches = self.model.make_cache()
+        for cache in caches:
+            if isinstance(cache, ArraysCache):
+                # MLX-LM tracks padding but no token offset on recurrent layers.
+                cache.offset = 0
+        return caches
+
+    def validate_restored_cache(self, index, cache, position):
+        layer = self.backbone.layers[index]
+        if not layer.is_linear:
+            super().validate_restored_cache(index, cache, position)
+            args = self.model.args
+            shape = (1, args.num_key_value_heads, position, args.head_dim)
+            if any(value.shape != shape for value in cache.state):
+                raise ValueError("incompatible hybrid attention state")
+            return
+        attn = layer.linear_attn
+        shapes = [(1, attn.conv_kernel_size - 1, attn.conv_dim),
+                  (1, attn.num_v_heads, attn.head_v_dim, attn.head_k_dim)]
+        if (type(cache) is not ArraysCache or len(cache.state) != 2
+                or [value.shape for value in cache.state] != shapes
+                or cache.state[1].dtype != mx.float32):
+            raise ValueError("incompatible recurrent state")
+        cache.offset = position
+
+    def forward(self, hidden, caches):
+        from mlx_lm.models.base import create_ssm_mask
+
+        # A slice can contain just one attention kind. The full model's mask
+        # indexes refer to global layers and cannot be used on a local slice.
+        masks = {}
+        for layer, cache in zip(self.backbone.layers, caches, strict=True):
+            if layer.is_linear not in masks:
+                make_mask = create_ssm_mask if layer.is_linear else create_attention_mask
+                masks[layer.is_linear] = make_mask(hidden, cache)
+            hidden = layer(hidden, mask=masks[layer.is_linear], cache=cache)
+            if layer.is_linear:
+                cache.offset += hidden.shape[1]
+        return hidden

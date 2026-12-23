@@ -13,6 +13,7 @@ from mlx_lm.sample_utils import make_sampler
 
 from stage_architectures import stage_adapter_name
 from stage_compute import STAGE_ADAPTERS
+from stage_checkpoint import load_checkpoint, save_checkpoint
 from mlx_worker import WholeModel
 
 
@@ -50,6 +51,14 @@ class StageAdapterTest(unittest.TestCase):
                         self.assertEqual(expected, stages[-1].sample(hidden, greedy))
                         position += len(tokens)
                         self.assertEqual([position] * 3, [stage_caches[0].offset for stage_caches in caches])
+                        if position == 4:
+                            with tempfile.TemporaryDirectory() as tmp:
+                                for rank, stage in enumerate(stages):
+                                    path = Path(tmp) / f"{rank}.safetensors"
+                                    save_checkpoint(path, caches[rank], family, position, expected, None)
+                                    caches[rank], token, seed = load_checkpoint(
+                                        path, family, position, stage, False)
+                                    self.assertEqual((token, seed), (expected, None))
                         tokens = [expected]
 
     def test_sliding_llama_checkpoint_is_rejected(self):

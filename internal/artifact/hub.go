@@ -40,6 +40,7 @@ type HubStage struct {
 }
 
 type HubPlan struct {
+	Hybrid *HybridLayout `json:"hybrid_text_v1,omitempty"`
 	// Adaptive is local worker policy and never part of the signed plan.
 	Adaptive        bool       `json:"-"`
 	Version         int        `json:"version"`
@@ -156,13 +157,23 @@ type hubTensor struct {
 }
 
 type hubConfig struct {
-	Architecture  string          `json:"model_type"`
-	Layers        int             `json:"num_hidden_layers"`
-	Context       int             `json:"max_position_embeddings"`
-	Tied          *bool           `json:"tie_word_embeddings"`
-	ModelFile     json.RawMessage `json:"model_file"`
-	SlidingWindow *int            `json:"sliding_window"`
-	LayerTypes    []string        `json:"layer_types"`
+	Hidden           int             `json:"hidden_size"`
+	KeyHeads         int64           `json:"linear_num_key_heads"`
+	ValueHeads       int64           `json:"linear_num_value_heads"`
+	KeyDim           int64           `json:"linear_key_head_dim"`
+	ValueDim         int64           `json:"linear_value_head_dim"`
+	Conv             int64           `json:"linear_conv_kernel_dim"`
+	Experts          int             `json:"num_experts"`
+	Interval         int             `json:"full_attention_interval"`
+	Text             *hubConfig      `json:"text_config"`
+	UseSlidingWindow bool            `json:"use_sliding_window"`
+	Architecture     string          `json:"model_type"`
+	Layers           int             `json:"num_hidden_layers"`
+	Context          int             `json:"max_position_embeddings"`
+	Tied             *bool           `json:"tie_word_embeddings"`
+	ModelFile        json.RawMessage `json:"model_file"`
+	SlidingWindow    *int            `json:"sliding_window"`
+	LayerTypes       []string        `json:"layer_types"`
 }
 
 var hubAssets = []string{"config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "tokenizer.model",
@@ -189,6 +200,28 @@ func readHubMetadata(ctx context.Context, address string) ([]byte, error) {
 		return nil, errors.New("Hub metadata exceeds its size limit")
 	}
 	return raw, nil
+}
+
+// Tokenizer vocabularies can exceed the parsed metadata limit. Hash them
+// incrementally without allocating a buffer proportional to their size.
+func tokenizerAsset(ctx context.Context, address string) (File, error) {
+	const limit = 64 << 20
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	body, err := fetch(ctx, address)
+	if err != nil {
+		return File{}, err
+	}
+	defer body.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(body, limit+1))
+	if err != nil {
+		return File{}, err
+	}
+	if n == 0 || n > limit {
+		return File{}, errors.New("tokenizer.json is empty or exceeds 64 MiB")
+	}
+	return File{Name: "tokenizer.json", Size: n, Hash: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
 func readHubRange(ctx context.Context, address string, from, to, total int64) ([]byte, error) {
@@ -255,6 +288,10 @@ func PlanHubVersion(ctx context.Context, repo, revision string, count, version i
 
 // PlanHubLayout reconstructs either the original equal-layer plan or signed cuts.
 func PlanHubLayout(ctx context.Context, repo, revision string, count, version int, cuts []int) (HubPlan, error) {
+	return planHubLayout(ctx, repo, revision, count, version, cuts, &HubInspection{allowHybrid: len(cuts) > 0 && version == HubRangeVersion})
+}
+
+func planHubLayout(ctx context.Context, repo, revision string, count, version int, cuts []int, report *HubInspection) (HubPlan, error) {
 	var p HubPlan
 	if version == 0 {
 		version = 1
@@ -283,6 +320,10 @@ func PlanHubLayout(ctx context.Context, repo, revision string, count, version in
 		return p, errors.New("Hub returned an invalid or unexpected revision")
 	}
 	p = HubPlan{Version: version, Repo: repo, Revision: info.SHA}
+	report.Revision = info.SHA
+	if err := report.format(info); err != nil {
+		return p, err
+	}
 	base := hubURL(repo, "resolve", info.SHA)
 	files := make(map[string]File, len(info.Siblings))
 	for _, f := range info.Siblings {
@@ -291,9 +332,20 @@ func PlanHubLayout(ctx context.Context, repo, revision string, count, version in
 		}
 	}
 
+	if files["config.json"].Name == "" {
+		return p, incompatible("missing config.json")
+	}
 	var config hubConfig
 	for _, name := range hubAssets {
 		if _, ok := files[name]; !ok {
+			continue
+		}
+		if name == "tokenizer.json" {
+			file, err := tokenizerAsset(ctx, base+"/"+name)
+			if err != nil {
+				return p, fmt.Errorf("read tokenizer.json: %w", err)
+			}
+			p.Assets = append(p.Assets, file)
 			continue
 		}
 		data, err := readHubMetadata(ctx, base+"/"+url.PathEscape(name))
@@ -301,20 +353,34 @@ func PlanHubLayout(ctx context.Context, repo, revision string, count, version in
 			return p, fmt.Errorf("read %s: %w", name, err)
 		}
 		p.Assets = append(p.Assets, File{Name: name, Hash: hashBytes(data), Size: int64(len(data))})
+		if name == "chat_template.jinja" && len(data) > 0 {
+			report.TemplateSources = append(report.TemplateSources, name)
+		}
+		if name == "tokenizer_config.json" {
+			var cfg struct {
+				Template json.RawMessage `json:"chat_template"`
+			}
+			if json.Unmarshal(data, &cfg) == nil && len(cfg.Template) > 0 && string(cfg.Template) != "null" && string(cfg.Template) != `""` {
+				report.TemplateSources = append(report.TemplateSources, name)
+			}
+		}
 		if name == "config.json" {
 			p.KVBytesPerLayer, _ = placement.KVPerLayer(data)
 			if err := json.Unmarshal(data, &config); err != nil {
 				return p, err
 			}
+			report.describe(config, data)
+			if report.allowHybrid && config.hybridText(count) {
+				p.Hybrid, err = HybridConfig(data, count)
+				if err != nil {
+					return p, err
+				}
+				config = *config.Text
+				p.KVBytesPerLayer = p.Hybrid.KVPerToken * int64(min(config.Context, placement.ContextTokens))
+			} else if err := config.check(count); err != nil {
+				return p, err
+			}
 		}
-	}
-	llama := config.Architecture == "llama"
-	if (config.Architecture != "qwen3" && !llama) || len(config.ModelFile) != 0 || config.Context <= 0 ||
-		config.Layers < count || config.Layers > 4096 ||
-		(llama && (config.Tied == nil || config.SlidingWindow != nil ||
-			(config.LayerTypes != nil && (len(config.LayerTypes) != config.Layers ||
-				slices.ContainsFunc(config.LayerTypes, func(layer string) bool { return layer != "full_attention" }))))) {
-		return p, errors.New("direct provisioning needs a built-in MLX Qwen3 or full-attention Llama checkpoint")
 	}
 	if files["tokenizer.json"].Name == "" && files["tokenizer.model"].Name == "" {
 		return p, errors.New("checkpoint is missing tokenizer assets")
@@ -404,7 +470,18 @@ func PlanHubLayout(ctx context.Context, repo, revision string, count, version in
 			}
 			dataStart := file.Size - dataBytes
 			tensor.Offsets = []int64{dataStart + tensor.Offsets[0], dataStart + tensor.Offsets[1]}
-			if err := p.assign(name, file.Name, tensor, covered, config.Tied != nil && *config.Tied); err != nil {
+			key := name
+			if p.Hybrid != nil {
+				if strings.HasPrefix(name, "vision_tower.") {
+					continue
+				}
+				var ok bool
+				key, ok = strings.CutPrefix(name, "language_model.")
+				if !ok {
+					return p, fmt.Errorf("unexpected hybrid tensor %q", name)
+				}
+			}
+			if err := p.assignKey(key, name, file.Name, tensor, covered, config.Tied != nil && *config.Tied); err != nil {
 				return p, err
 			}
 		}
@@ -419,10 +496,14 @@ func PlanHubLayout(ctx context.Context, repo, revision string, count, version in
 }
 
 func (p *HubPlan) assign(name, file string, tensor hubTensor, covered []bool, tied bool) error {
+	return p.assignKey(name, name, file, tensor, covered, tied)
+}
+
+func (p *HubPlan) assignKey(key, name, file string, tensor hubTensor, covered []bool, tied bool) error {
 	first, last := 0, len(p.Stages)-1
 	switch {
-	case strings.HasPrefix(name, "model.layers."):
-		layerName, _, ok := strings.Cut(strings.TrimPrefix(name, "model.layers."), ".")
+	case strings.HasPrefix(key, "model.layers."):
+		layerName, _, ok := strings.Cut(strings.TrimPrefix(key, "model.layers."), ".")
 		layer, err := strconv.Atoi(layerName)
 		if err != nil || !ok || layer < 0 || layer >= p.Layers {
 			return fmt.Errorf("invalid layer tensor %q", name)
@@ -430,14 +511,14 @@ func (p *HubPlan) assign(name, file string, tensor hubTensor, covered []bool, ti
 		covered[layer] = true
 		rank := slices.IndexFunc(p.Stages, func(s HubStage) bool { return layer < s.End })
 		p.addTensor(rank, name, file, tensor)
-	case strings.HasPrefix(name, "model.embed_tokens."):
+	case strings.HasPrefix(key, "model.embed_tokens."):
 		p.addTensor(first, name, file, tensor)
 		if tied {
 			p.addTensor(last, name, file, tensor)
 		}
-	case strings.HasPrefix(name, "model.norm."), strings.HasPrefix(name, "lm_head.") && !tied:
+	case strings.HasPrefix(key, "model.norm."), strings.HasPrefix(key, "lm_head.") && !tied:
 		p.addTensor(last, name, file, tensor)
-	case strings.HasPrefix(name, "lm_head.") && tied:
+	case strings.HasPrefix(key, "lm_head.") && tied:
 		// MLX drops this alias when embeddings are tied.
 	default:
 		return fmt.Errorf("unsupported tensor layout for %q", name)

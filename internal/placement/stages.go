@@ -15,6 +15,13 @@ type modelMemory struct {
 
 // KVPerLayer conservatively allows four bytes per key/value element.
 func KVPerLayer(raw []byte) (int64, error) {
+	return KVAtContext(raw, ContextTokens)
+}
+
+func KVAtContext(raw []byte, tokens int) (int64, error) {
+	if tokens < 1 || tokens > MaxContextTokens {
+		return 0, errors.New("invalid context for KV sizing")
+	}
 	var c modelMemory
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return 0, err
@@ -28,5 +35,5 @@ func KVPerLayer(raw []byte) (int64, error) {
 	if c.HeadDim < 1 || c.HeadDim > 16384 || c.KVHeads < 1 || c.KVHeads > 1024 || c.Context < 1 {
 		return 0, errors.New("invalid model configuration for KV sizing")
 	}
-	return c.HeadDim * c.KVHeads * 8 * min(c.Context, ContextTokens), nil
+	return c.HeadDim * c.KVHeads * 8 * min(c.Context, int64(tokens)), nil
 }

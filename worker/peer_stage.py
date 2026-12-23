@@ -13,13 +13,15 @@ from telemetry import StageSample
 
 
 class Stage:
-    def __init__(self, root, rank):
+    def __init__(self, root, rank, *, allow_hybrid=False):
         manifest_path = root / "bundle-manifest.json"
         manifest = read_json(manifest_path)
         size = manifest["stage_count"]
         if size < 2 or not 0 <= rank < size:
             raise ValueError("stage index outside the bundle")
-        self.adapter, config, directory, start, end, _ = load_stage(root, rank, size, isolated=True)
+        self.adapter, config, directory, start, end, _ = load_stage(
+            root, rank, size, isolated=True, allow_hybrid=allow_hybrid
+        )
         self.rank = rank
         self.last = rank == size - 1
         self.info = {
@@ -133,8 +135,8 @@ class Session:
         self.completion_tokens = 1
 
 
-def serve(root, rank, socket_path, context_limit=None):
-    stage = Stage(root.resolve(), rank)
+def serve(root, rank, socket_path, context_limit=None, *, allow_hybrid=False):
+    stage = Stage(root.resolve(), rank, allow_hybrid=allow_hybrid)
     if context_limit is not None:
         stage.info["context_limit"] = min(stage.info["context_limit"], context_limit)
     serve_stage(stage, Session, socket_path)

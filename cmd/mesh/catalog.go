@@ -18,10 +18,11 @@ import (
 	"ai-inference-mesh/internal/inference"
 	"ai-inference-mesh/internal/localapi"
 	"ai-inference-mesh/internal/peerstage"
+	"ai-inference-mesh/internal/placement"
 )
 
 func runCluster(args []string) error {
-	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|add-hub-model|remove-model|index-bundle|stage-budgets} [flags]"
+	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|inspect-hub-model|add-hub-model|remove-model|index-bundle|stage-budgets} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -76,6 +77,20 @@ func runCluster(args []string) error {
 			defer cancel()
 			return printStageBudgets(ctx, *dir, *alias)
 		}
+	case "inspect-hub-model":
+		tokens := flags.Int("context-tokens", placement.ContextTokens, "requested context for the memory estimate")
+		repo := flags.String("repo", "", "public Hugging Face repository as owner/name")
+		revision := flags.String("revision", "main", "Hub revision to inspect")
+		stages := flags.Int("stages", 3, "number of contiguous layer stages")
+		execute = func() error {
+			report, err := artifact.InspectHubContext(context.Background(), *repo, *revision, *stages, *tokens)
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(report)
+		}
 	case "add-hub-model":
 		alias := flags.String("model-id", "", "catalog model alias")
 		repo := flags.String("repo", "", "public Hugging Face repository as owner/name")
@@ -129,7 +144,7 @@ func runCluster(args []string) error {
 		}
 		return err
 	}
-	if *dir == "" || flags.NArg() != 0 {
+	if (*dir == "" && args[0] != "inspect-hub-model") || flags.NArg() != 0 {
 		return errors.New("provide -dir and use flags for all other arguments")
 	}
 	return execute()
@@ -147,7 +162,7 @@ func printStageBudgets(ctx context.Context, dir, alias string) error {
 	if err != nil {
 		return err
 	}
-	p := provisioner{alias: alias, rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: dir}
+	p := provisioner{hybridText: true, alias: alias, rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: dir}
 	stages, err := p.downloadable(ctx, catalog)
 	if err != nil {
 		return err

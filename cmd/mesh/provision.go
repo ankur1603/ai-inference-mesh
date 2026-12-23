@@ -22,6 +22,7 @@ import (
 )
 
 type provisioner struct {
+	hybridText  bool
 	store       *cluster.Store
 	node        *discovery.Node
 	cache       string
@@ -46,13 +47,14 @@ type provisioner struct {
 var errNoAssignment = errors.New("no eligible stage assignment")
 
 type assignment struct {
-	model    cluster.Model
-	index    artifact.Index
-	hub      *artifact.HubPlan
-	rank     int
-	peers    int
-	claimed  bool
-	sleeping bool
+	model        cluster.Model
+	index        artifact.Index
+	hub          *artifact.HubPlan
+	rank         int
+	peers        int
+	claimed      bool
+	sleeping     bool
+	cachePresent bool
 }
 
 func (a assignment) stage() discovery.Stage {
@@ -60,6 +62,8 @@ func (a assignment) stage() discovery.Stage {
 }
 
 type provisionedStage struct {
+	hybrid              *artifact.HybridLayout
+	contextLimit        int
 	root                string
 	stage               discovery.Stage
 	claim               *discovery.StageClaim
@@ -130,6 +134,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 					prepared := provisionedStage{root: root, stage: choice.stage(), claim: claim, model: choice.model}
 					if choice.hub != nil {
 						prepared.selectedWeightBytes = weights
+						prepared.hybrid = choice.hub.Hybrid
 					}
 					return prepared, nil
 				}
@@ -180,7 +185,7 @@ func (a assignment) diskBytes() int64 {
 func (a assignment) memoryInputs() (weights, kv int64) {
 	if a.hub != nil {
 		stage := a.hub.Stages[a.rank]
-		return stage.Weights, int64(stage.End-stage.Start) * a.hub.KVBytesPerLayer
+		return stage.Weights, a.hub.StateBytes(stage.Start, stage.End)
 	}
 	_, weights = a.index.Sizes(a.rank)
 	return weights, 0
@@ -252,7 +257,11 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				p.hubPlans[model.Bundle] = plan
 			}
-			plan.Adaptive = p.adaptive
+			if plan.Hybrid != nil && (!p.hybridText || p.middleOnly) {
+				indexErr = errors.New("Qwen3.5 requires an MLX worker with hybrid text support")
+				continue
+			}
+			plan.Adaptive = p.adaptive && plan.Hybrid == nil
 			for rank := range plan.Stages {
 				if err := plan.ValidateSelection(rank); err != nil {
 					indexErr = err
@@ -356,6 +365,7 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 		if p.accept != nil {
 			choices = slices.DeleteFunc(choices, func(choice assignment) bool { return choice.sleeping || !p.accept(choice) })
 		}
+		markStageCacheAffinity(p.cache, choices)
 		choices = availableAssignments(choices)
 		if p.demand != nil {
 			slices.SortStableFunc(choices, func(a, b assignment) int {
@@ -382,6 +392,12 @@ func availableAssignments(choices []assignment) []assignment {
 	slices.SortStableFunc(choices, func(a, b assignment) int {
 		if a.peers != b.peers {
 			return a.peers - b.peers
+		}
+		if a.cachePresent != b.cachePresent {
+			if a.cachePresent {
+				return -1
+			}
+			return 1
 		}
 		// Fill scarce large-stage slots before a large worker takes a stage
 		// that a smaller worker could serve.

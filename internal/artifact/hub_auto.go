@@ -23,9 +23,24 @@ func AutoHub(ctx context.Context, repo, revision string, offers []placement.Offe
 	if len(hosts) < 2 && !local.Valid() {
 		return HubPlan{}, nil, errors.New("waiting for capacity: auto needs two eligible workers or a configured local launcher")
 	}
-	source, err := PlanHub(ctx, repo, revision, 2)
+	source, err := planHubLayout(ctx, repo, revision, 2, HubRangeVersion, nil, &HubInspection{allowHybrid: true})
 	if err != nil {
 		return HubPlan{}, nil, err
+	}
+	if source.Hybrid != nil {
+		eligible := make([]placement.Offer, 0, len(offers))
+		for _, o := range offers {
+			if o.HybridText {
+				eligible = append(eligible, o)
+			}
+		}
+		hosts = distinctHosts(eligible)
+		if !local.HybridText {
+			local = placement.Offer{}
+		}
+		if len(hosts) < 2 && !local.Valid() {
+			return HubPlan{}, nil, errors.New("waiting for capacity: Qwen3.5 needs two hybrid-capable MLX hosts")
+		}
 	}
 	if source.KVBytesPerLayer == 0 {
 		return HubPlan{}, nil, errors.New("cannot estimate KV memory for this checkpoint")
@@ -75,14 +90,14 @@ func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []pl
 		for ingress := 0; ingress < count; ingress++ {
 			order := slices.Clone(hosts[:count])
 			order[0], order[ingress] = order[ingress], order[0]
-			cuts, ok := fitCuts(layers, first, last, source.KVBytesPerLayer, order)
+			cuts, ok := fitCuts(layers, first, last, source, order)
 			if !ok {
 				continue
 			}
 			plan := repartition(source, cuts)
 			for rank, host := range order {
 				disk, _, _ := plan.Sizes(rank)
-				if disk > host.Disk {
+				if disk > host.Disk || (plan.Hybrid != nil && plan.ValidateSelection(rank) != nil) {
 					ok = false
 					break
 				}
@@ -119,8 +134,8 @@ func distinctHosts(offers []placement.Offer) []placement.Offer {
 	})
 }
 
-func fitCuts(prefix []int64, first, last, kv int64, hosts []placement.Offer) ([]int, bool) {
-	cuts, ok := fittingPrefix(prefix, first, last, kv, hosts, 1024)
+func fitCuts(prefix []int64, first, last int64, plan HubPlan, hosts []placement.Offer) ([]int, bool) {
+	cuts, ok := fittingPrefix(prefix, first, last, plan, hosts, 1024)
 	if !ok {
 		return nil, false
 	}
@@ -128,7 +143,7 @@ func fitCuts(prefix []int64, first, last, kv int64, hosts []placement.Offer) ([]
 	low, high := int64(1), int64(1024)
 	for low < high {
 		mid := (low + high) / 2
-		candidate, ok := fittingPrefix(prefix, first, last, kv, hosts, mid)
+		candidate, ok := fittingPrefix(prefix, first, last, plan, hosts, mid)
 		if ok {
 			cuts = candidate
 			high = mid
@@ -139,7 +154,7 @@ func fitCuts(prefix []int64, first, last, kv int64, hosts []placement.Offer) ([]
 	return cuts, true
 }
 
-func fittingPrefix(prefix []int64, first, last, kv int64, hosts []placement.Offer, fraction int64) ([]int, bool) {
+func fittingPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []placement.Offer, fraction int64) ([]int, bool) {
 	// For a fixed host order, each stage can take the longest fitting prefix.
 	// The remaining stages retain at least one layer each.
 	lastLayer := len(prefix) - 1
@@ -155,7 +170,7 @@ func fittingPrefix(prefix []int64, first, last, kv int64, hosts []placement.Offe
 		end := lastLayer - (len(hosts) - i - 1)
 		fits := func(end int) bool {
 			weights := prefix[end] - prefix[start] + overhead
-			return weights <= min(host.Weights, host.Disk) && placement.Memory(weights, int64(end-start)*kv, 0) <= host.Memory*fraction/1024
+			return weights <= min(host.Weights, host.Disk) && placement.Memory(weights, plan.StateBytes(start, end), 0) <= host.Memory*fraction/1024
 		}
 		if i == len(hosts)-1 && !fits(end) {
 			return nil, false
@@ -175,7 +190,7 @@ func fittingPrefix(prefix []int64, first, last, kv int64, hosts []placement.Offe
 }
 
 func tensorLayer(name string) (int, bool) {
-	suffix, ok := strings.CutPrefix(name, "model.layers.")
+	suffix, ok := strings.CutPrefix(strings.TrimPrefix(name, "language_model."), "model.layers.")
 	if !ok {
 		return 0, false
 	}
