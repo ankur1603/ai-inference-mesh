@@ -47,13 +47,14 @@ type provisioner struct {
 var errNoAssignment = errors.New("no eligible stage assignment")
 
 type assignment struct {
-	model    cluster.Model
-	index    artifact.Index
-	hub      *artifact.HubPlan
-	rank     int
-	peers    int
-	claimed  bool
-	sleeping bool
+	model        cluster.Model
+	index        artifact.Index
+	hub          *artifact.HubPlan
+	rank         int
+	peers        int
+	claimed      bool
+	sleeping     bool
+	cachePresent bool
 }
 
 func (a assignment) stage() discovery.Stage {
@@ -364,6 +365,7 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 		if p.accept != nil {
 			choices = slices.DeleteFunc(choices, func(choice assignment) bool { return choice.sleeping || !p.accept(choice) })
 		}
+		markStageCacheAffinity(p.cache, choices)
 		choices = availableAssignments(choices)
 		if p.demand != nil {
 			slices.SortStableFunc(choices, func(a, b assignment) int {
@@ -390,6 +392,12 @@ func availableAssignments(choices []assignment) []assignment {
 	slices.SortStableFunc(choices, func(a, b assignment) int {
 		if a.peers != b.peers {
 			return a.peers - b.peers
+		}
+		if a.cachePresent != b.cachePresent {
+			if a.cachePresent {
+				return -1
+			}
+			return 1
 		}
 		// Fill scarce large-stage slots before a large worker takes a stage
 		// that a smaller worker could serve.
