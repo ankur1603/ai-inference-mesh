@@ -136,6 +136,10 @@ def build(args):
         verify_runtime(moved, config)
         if output(moved / executable, "version") != args.version:
             raise ValueError("Packaged binary reported the wrong version.")
+        if args.wireguard_companion:
+            companion = moved / ("mesh-vpn.exe" if windows else "mesh-vpn")
+            shutil.copy2(args.wireguard_companion.resolve(strict=True), companion)
+            run(companion, "service", "status", "-name", "packaging")
         pending = workspace / archive.name
         with ZipFile(pending, "w", ZIP_DEFLATED, compresslevel=5) as zipfile:
             for path in sorted(moved.rglob("*")):
@@ -155,6 +159,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--python", default="3.11.15", help="uv-managed CPython version to bundle")
     parser.add_argument("--python-root", type=Path, help="use an existing portable CPython installation")
+    parser.add_argument("--wireguard-companion", type=Path, help="bundle the locally built Mesh WireGuard companion for this target")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", args.version):
         parser.error("Enter a version such as 0.1.0-preview.1.")

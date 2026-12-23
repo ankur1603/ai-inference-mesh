@@ -1096,6 +1096,64 @@
           },
           "options": {},
           "description": "Share of the Float32 activation payload bytes saved on peer streams in the last five minutes. A device reports samples after the worker stage session ends. This excludes protocol headers and checkpoints."
+        },
+        {
+          "id": 101,
+          "title": "Hub bytes saved against whole files at completion",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 75,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(mesh_placement_artifact_bytes{kind=\"whole_files\"} > 0) - ignoring(kind) (mesh_placement_artifact_bytes{kind=\"transferred\"} == ignoring(kind) mesh_placement_artifact_bytes{kind=\"expected\"})",
+              "legendFormat": "{{node}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 102,
+          "title": "Hub download events since worker start",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 75,
+            "w": 12,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_artifact_events_total",
+              "legendFormat": "{{node}} {{event}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {}
         }
       ]
     }

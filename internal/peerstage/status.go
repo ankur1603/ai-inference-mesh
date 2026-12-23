@@ -24,6 +24,16 @@ func (a Availability) Ready() bool { return a.State == readyState }
 
 func (a Availability) CanStart() bool { return a.Ready() || a.State == coldRouteState }
 
+// StaticAvailability checks the addresses of an explicitly configured route.
+func (r *Router) StaticAvailability(ctx context.Context) Availability {
+	stages, err := r.candidates(ctx)
+	if err != nil {
+		return Availability{Model: r.model, State: "Check incomplete"}
+	}
+	return Inspect(ctx, StatusQuery{Model: r.model, Bundle: r.bundle, Stages: len(stages)},
+		func(_ context.Context, _, _ string, rank int) ([]string, error) { return stages[rank], nil }, r.credentials)
+}
+
 type StageAvailability struct {
 	Rank  int                `json:"rank"`
 	State string             `json:"state"`

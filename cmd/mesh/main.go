@@ -46,6 +46,9 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "portal" {
 		return runDevicePortal(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "startup" {
+		return runStartup(os.Args[2:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == "cluster" {
 		return runCluster(os.Args[2:])
 	}
@@ -55,6 +58,8 @@ func run() error {
 	stageRoot := flag.String("stage-root", "", "local model-partitioner Safetensors bundle directory")
 	artifactCache := flag.String("artifact-cache", "", "download a signed catalog stage into this cache")
 	workerDisk := flag.Int64("worker-disk-mib", 0, "maximum downloaded artifact cache size in MiB")
+	adaptive := flag.Bool("adaptive-downloads", false, "allow Hub range gaps and whole-shard fallback")
+	download := flag.Int64("download-mib", 0, "per-install artifact payload limit in MiB (default disk budget)")
 	workerWeights := flag.Int64("worker-weights-mib", 0, "maximum stage weight file size in MiB for placement")
 	checkpointTTL := flag.Duration("checkpoint-ttl", 5*time.Minute, "idle expiry for requestor KV checkpoints")
 	stageIndex := flag.Int("stage-index", -1, "layer stage to serve as an independent QUIC peer")
@@ -169,10 +174,10 @@ func run() error {
 			*stageIndex < -1 || (*stageIndex >= 0 && *modelID == "") {
 			return errors.New("-artifact-cache requires -cluster-state and -peer-listen, with -model-id if specifying -stage-index")
 		}
-		if *workerDisk < 1 || *workerWeights < 1 || *workerDisk > 1<<30 || *workerWeights > 1<<30 {
+		if *download < 0 || *download > 1<<30 || *workerDisk < 1 || *workerWeights < 1 || *workerDisk > 1<<30 || *workerWeights > 1<<30 {
 			return errors.New("set positive -worker-disk-mib and -worker-weights-mib for artifact provisioning")
 		}
-	} else if *workerDisk != 0 || *workerWeights != 0 {
+	} else if *adaptive || *download != 0 || *workerDisk != 0 || *workerWeights != 0 {
 		return errors.New("worker artifact budgets require -artifact-cache")
 	}
 	if catalogRequester && *modelID != "" {
@@ -309,7 +314,15 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		return serveHTTP(ctx, *address, *modelID, localapi.New(*modelID, router), nil)
+		api := localapi.New(*modelID, router)
+		if *peers == "" {
+			return serveHTTP(ctx, *address, *modelID, api, nil)
+		}
+		pages := http.NewServeMux()
+		pages.Handle("/v1/", api)
+		pages.Handle("/catalog/", catalogui.Pages(nil, catalogui.NewStaticStatus(*modelID, identity, router.StaticAvailability), catalogui.AccessConfig{}))
+		pages.Handle("GET /{$}", http.RedirectHandler("/catalog/status", http.StatusSeeOther))
+		return serveHTTP(ctx, *address, *modelID, pages, nil)
 	}
 	if *peerListen != "" {
 		worker := stageWorker{python: *python, script: *script, listen: *peerListen,
@@ -329,7 +342,7 @@ func run() error {
 		}
 		if provision {
 			err := worker.run(ctx, provisioner{store: store, node: node, cache: *artifactCache,
-				disk: *workerDisk << 20, weights: *workerWeights << 20, alias: *modelID, rank: *stageIndex, middleOnly: *llamaStage != ""})
+				download: *download << 20, adaptive: *adaptive, disk: *workerDisk << 20, weights: *workerWeights << 20, alias: *modelID, rank: *stageIndex, middleOnly: *llamaStage != ""})
 			if ctx.Err() != nil {
 				return nil
 			}

@@ -60,4 +60,77 @@ In a WireGuard cluster, open **Settings → WireGuard directory**. Enter the pri
 
 Saving these fields updates the next signed invite download from **Members and invites**. Existing members can import that invite using **Refresh connection settings** and keep a valid certificate and running worker. Update Mesh before importing an invite containing directory settings.
 
-The owner and enrolled devices can download `mesh-wireguard-directory.json` from **Settings** and **View enrollment**, respectively. Start the WireGuard companion with `mesh-vpn watch -directory-config /path/to/mesh-wireguard-directory.json` and the device's usual grant, key and peer options. The companion reads the file at startup. The JSON carries the URLs and public key. The tunnel, device grant and any cloud access credentials are configured separately. For an initial join across the internet, provision the WireGuard tunnel first so the joining device can reach the enrollment address in the invite.
+The owner and enrolled devices can download `mesh-wireguard-directory.json` from **Settings** and **View enrollment**, respectively. Start the managed tunnel with `mesh-vpn up -config /path/to/tunnel.conf -directory-config /path/to/mesh-wireguard-directory.json` and the device's grant, key and peer options. The companion reads the directory file at startup. For an initial join across the internet, provision the WireGuard tunnel first so the joining device can reach the enrollment address in the invite.
+
+### Install a background tunnel from the portal
+
+On an eligible desktop, use a Mesh worker package that includes `mesh-vpn` or install the Mesh WireGuard companion separately. A release builder can include the matching binary with `scripts/package_worker.py --wireguard-companion /path/to/mesh-vpn` alongside the normal packaging flags. For a separate installation at a custom location, start the local app with `mesh portal -wireguard-companion /absolute/path/to/mesh-vpn`.
+
+1. Import the signed Mesh invite. A WireGuard invite containing directory settings exposes **Prepare this device** on the enrollment page, even while the Mesh issuer is unreachable.
+2. Share the generated public signing key with the cluster owner. Import the signed WireGuard device grant the owner issues. The private key stays on the device.
+3. Choose **Install and start background tunnel** and approve the operating system prompt. Mesh continues enrollment after the network path becomes available. Use the same panel to start or stop the service and install a renewed grant.
+
+The OS service keeps WireGuard running after the terminal and portal close. The Mesh worker has its own lifecycle. The grant gateway works without a Google login on the laptop. Windows requires the native WireGuard client and permission to install a service. Linux uses systemd and a local polkit approval prompt. Devices joining a LAN-only cluster can continue to enroll without this setup.
+
+## Join with a WireGuard bootstrap invite
+
+This flow needs a bootstrap-capable seed and grant gateway, a running WireGuard
+cluster owner, and a bootstrap-capable companion beside the Mesh binary. For
+a Mac app build, set `MESH_WIREGUARD_COMPANION` to the companion's absolute
+path when running `macos/build.sh`. For a Windows worker package, pass
+`--wireguard-companion` to the packager.
+
+On the owner machine, reserve an unused private tunnel IP and create a
+single-device invite.
+
+```sh
+mesh-vpn bootstrap ticket -authority-key /path/to/authority.key \
+  -ip 10.77.40.11 -out ticket.json
+mesh cluster wireguard-invite -author /path/to/owner \
+  -invite cluster.mesh-invite -ticket ticket.json -out worker.mesh-invite
+```
+
+Send only `worker.mesh-invite` to its intended recipient. The ticket is
+short-lived and can bind to one device identity. On the new laptop, import the
+invite. Mesh generates the identity on the device and requests a grant through
+the HTTPS seed gateway before the tunnel starts.
+
+After the device requests its grant, the owner can approve it using the
+original ticket or the single-device invite.
+
+```sh
+mesh-vpn bootstrap approve -authority-key /path/to/authority.key \
+  -directory https://gateway.example.com -ticket worker.mesh-invite
+```
+
+Approval prints the assigned tunnel address and public WireGuard key for the
+owner's peer configuration. Configure the owner's tunnel to accept that peer
+and publish its own endpoint through the same seed. The laptop retrieves the
+grant automatically and prompts for the local permission needed to install
+the tunnel. Mesh then continues its normal enrollment over that tunnel.
+
+The seed stores the request and approval. The authority's private signing key
+stays with the owner. Private-cluster enrollment approval and WireGuard grant
+approval are separate. This flow automates first-grant delivery. It uses the
+existing explicit peer configuration and grant renewal procedure.
+
+## Start Mesh at login
+
+Install the Mesh executable, runtime, and model files in persistent storage. Run `mesh startup install -name portal -- portal` once to start the saved device portal at login. Use `-- portal -dir /path/to/device` to select a specific saved profile and `-workdir` before `--` if the job needs its checkout or runtime directory. An owner cluster that was stopped stays stopped. A saved WireGuard owner or worker waits for its tunnel address before resuming.
+
+Use `mesh startup status -name portal` to check the native job, and `mesh startup remove -name portal` to stop it and remove its login registration. The launcher uses a macOS LaunchAgent, a Linux systemd user service, or a Windows user task. A native WireGuard service can start before login on supported systems. Mesh’s user jobs start after the user logs in.
+
+Static stages and requesters can use the same `mesh startup install -name NAME -- …` command with their existing Mesh arguments. Give each process its own name and use persistent model and certificate paths. A requester with explicit `-peers` serves **Cluster status** and **Test chat** at its HTTP address. The status page probes the configured stages and enables chat once a compatible route is ready.
+
+## Verify inference across devices
+
+With both stages running, send one chat request and check its requester log for the expected stage reservations. Use the requester's OpenAI-compatible URL, model ID, and observed peer addresses.
+
+```sh
+python3 scripts/check-staged-inference.py \
+  --api http://127.0.0.1:18092/v1 --model qwen3-wireguard-lan \
+  --requester-log /path/to/requester.log \
+  --expect-stage 0=127.0.0.1:34460 --expect-stage 1=10.77.0.11:34461
+```
+
+The script exits nonzero if the request fails or the trace uses a different stage route. Pass `--api-key-env` with the name of the environment variable holding the key if the requester requires authentication.

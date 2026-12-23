@@ -15,7 +15,7 @@
       <h1>Cluster status</h1>
       {{if .Requester.Name}}<div class="muted">Requester <strong>{{.Requester.Name}}</strong></div>{{end}}
       <div class="meta">
-        {{if .Revision}}<span>Signed catalog revision {{.Revision}}</span>{{else}}<span>Waiting for a signed catalog</span>{{end}}
+        {{if .Static}}<span>Configured stage route</span>{{else if .Revision}}<span>Signed catalog revision {{.Revision}}</span>{{else}}<span>Waiting for a signed catalog</span>{{end}}
         <nav class="actions" aria-label="Status actions">
           <a class="button secondary" href="?page={{.Page}}">Refresh status</a>
           <a class="button secondary" href="?page={{.Page}}&amp;format=json">View JSON</a>
@@ -33,7 +33,7 @@
         <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
         {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
-      {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>
+      {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}{{if .Bundle}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>{{end}}
       {{$model := .}}
       {{range .Stages}}
       <section class="coverage-stage">

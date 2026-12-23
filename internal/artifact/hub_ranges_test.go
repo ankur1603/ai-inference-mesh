@@ -9,7 +9,7 @@ import (
 
 func TestHubRangePlanMergesNearbyTensors(t *testing.T) {
 	shard := File{Name: "model.safetensors", Size: 8 << 20}
-	plan := HubPlan{Version: HubRangeVersion, Stages: []HubStage{{
+	plan := HubPlan{Adaptive: true, Version: HubRangeVersion, Stages: []HubStage{{
 		Tensors: map[string]string{"a": shard.Name, "b": shard.Name, "c": shard.Name},
 		Ranges: map[string]hubTensor{
 			"a": {DType: "U8", Shape: []int64{4}, Offsets: []int64{16, 20}},
@@ -39,7 +39,7 @@ func TestHubRangePlanMergesNearbyTensors(t *testing.T) {
 
 func TestHubRangePlanKeepsWholeShardWhenMostWeightsAreNeeded(t *testing.T) {
 	shard := File{Name: "model.safetensors", Size: 8 << 20}
-	plan := HubPlan{Version: HubRangeVersion, Stages: []HubStage{{
+	plan := HubPlan{Adaptive: true, Version: HubRangeVersion, Stages: []HubStage{{
 		Tensors: map[string]string{"a": shard.Name},
 		Ranges:  map[string]hubTensor{"a": {DType: "U8", Shape: []int64{7 << 20}, Offsets: []int64{32, 7<<20 + 32}}},
 	}}}

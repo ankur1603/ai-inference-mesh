@@ -1,0 +1,5 @@
+// Use with xcodebuild -xcconfig NativeStage.xcconfig after building the library.
+MESH_STAGE_LIBRARY = $(SRCROOT)/../.mesh-runtime/ios/$(PLATFORM_NAME)
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) MESH_STAGE_NATIVE
+SWIFT_INCLUDE_PATHS = $(inherited) "$(MESH_STAGE_LIBRARY)/include"
+OTHER_LDFLAGS = $(inherited) "$(MESH_STAGE_LIBRARY)/libMeshStageNative.a" -lc++ -framework Accelerate

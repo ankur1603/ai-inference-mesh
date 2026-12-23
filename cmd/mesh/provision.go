@@ -26,6 +26,8 @@ type provisioner struct {
 	node        *discovery.Node
 	cache       string
 	disk        int64
+	download    int64
+	adaptive    bool
 	weights     int64
 	alias       string
 	rank        int
@@ -188,6 +190,11 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 	log.Printf("preparing catalog model %s stage %d", a.model.Alias, a.rank)
 	install, installed := telemetry.Start(ctx, "placement.install", telemetry.String("model", a.model.Alias),
 		telemetry.Int("rank", a.rank))
+	limit := p.download
+	if limit == 0 {
+		limit = p.disk
+	}
+	install = artifact.WithDownloadLimit(install, limit)
 	var err error
 	if a.hub != nil {
 		*root, err = a.hub.Install(install, p.cache, a.model.Bundle, a.rank, p.disk, p.cachePolicy)
@@ -245,7 +252,12 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				p.hubPlans[model.Bundle] = plan
 			}
+			plan.Adaptive = p.adaptive
 			for rank := range plan.Stages {
+				if err := plan.ValidateSelection(rank); err != nil {
+					indexErr = err
+					continue
+				}
 				if p.middleOnly && (rank == 0 || rank == len(plan.Stages)-1) {
 					continue
 				}

@@ -35,6 +35,8 @@ type workerRuntimeConfig struct {
 	listen, advertise, stageCache string
 	stageRuntime                  installedRuntime
 	disk, weights                 int64
+	download                      int64
+	adaptive                      bool
 	threads                       int
 	managedCache                  bool
 }
@@ -172,7 +174,7 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	stage := stageWorker{python: rt.Python, script: rt.Script, listen: stageListen, advertise: c.advertise, backend: rt.Backend,
 		node: w.node, creds: w.creds, identity: stageIdentity}
 	p := provisioner{store: w.store, node: w.node, rank: -1,
-		cache: c.stageCache, disk: c.disk, weights: c.weights, cacheHealth: func(err error) { status.set(rt.Backend, err) }}
+		cache: c.stageCache, download: c.download, adaptive: c.adaptive, disk: c.disk, weights: c.weights, cacheHealth: func(err error) { status.set(rt.Backend, err) }}
 	limit := c.threads
 	if rt.Backend == "llama.cpp" {
 		threads := c.threads

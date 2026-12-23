@@ -1,8 +1,11 @@
+#include "mesh_stage.h"
+
 #include <ggml-backend.h>
 #include <llama.h>
 
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,7 +50,7 @@ bool capture(ggml_tensor *tensor, bool ask, void *user) {
 } // namespace
 
 extern "C" {
-llama_model *mesh_stage_load(const char *path) {
+void *mesh_stage_load(const char *path) {
     llama_backend_init();
     llama_log_set([](ggml_log_level level, const char *message, void *) {
         if (level >= GGML_LOG_LEVEL_WARN) {
@@ -59,11 +62,25 @@ llama_model *mesh_stage_load(const char *path) {
     return llama_model_load_from_file(path, params);
 }
 
-void mesh_stage_unload(llama_model *model) {
-    llama_model_free(model);
+void mesh_stage_unload(void *model) {
+    llama_model_free(static_cast<llama_model *>(model));
 }
 
-Session *mesh_stage_open(llama_model *model, uint32_t context, int threads) {
+int mesh_stage_hidden(void *model) {
+    return llama_model_n_embd(static_cast<llama_model *>(model));
+}
+
+int mesh_stage_is_middle(void *model) {
+    auto *loaded = static_cast<llama_model *>(model);
+    char name[64] = {};
+    char architecture[16] = {};
+    return llama_model_meta_val_str(loaded, "general.name", name, sizeof(name)) >= 0 &&
+        llama_model_meta_val_str(loaded, "general.architecture", architecture, sizeof(architecture)) >= 0 &&
+        std::strcmp(name, "Qwen3 Mesh middle stage") == 0 && std::strcmp(architecture, "qwen3") == 0;
+}
+
+void *mesh_stage_open(void *loaded_model, uint32_t context, int threads) {
+    auto *model = static_cast<llama_model *>(loaded_model);
     try {
         auto session = std::make_unique<Session>(model);
         auto params = llama_context_default_params();
@@ -81,11 +98,12 @@ Session *mesh_stage_open(llama_model *model, uint32_t context, int threads) {
     }
 }
 
-void mesh_stage_close(Session *session) {
-    delete session;
+void mesh_stage_close(void *session) {
+    delete static_cast<Session *>(session);
 }
 
-int mesh_stage_forward(Session *session, const float *input, int count, float *output) {
+int mesh_stage_forward(void *handle, const float *input, int count, float *output) {
+    auto *session = static_cast<Session *>(handle);
     try {
         if (count < 1 || count > 2048 ||
             uint64_t(session->position) + count > llama_n_ctx(session->context.get())) {

@@ -22,6 +22,8 @@ func runStageWorker(args []string) error {
 	state := flags.String("cluster-state", "", "directory with a trusted cluster descriptor")
 	cache := flags.String("cache", "", "stage artifact cache")
 	disk := flags.Int64("disk-mib", 32<<10, "disk budget in MiB")
+	adaptive := flags.Bool("adaptive-downloads", false, "allow Hub range gaps and whole-shard fallback")
+	download := flags.Int64("download-mib", 0, "per-install artifact payload limit in MiB (default disk budget)")
 	weights := flags.Int64("weights-mib", 0, "model weight budget in MiB")
 	backend := flags.String("runtime", "auto", "stage runtime: auto, mlx, or llama.cpp")
 	threads := flags.Int("threads", max(1, runtime.NumCPU()/4), "CPU threads for native stage inference")
@@ -40,7 +42,7 @@ func runStageWorker(args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *state == "" || *cache == "" || *disk < 1 || *disk > 1<<20 ||
+	if *download < 0 || *download > 1<<30 || flags.NArg() != 0 || *state == "" || *cache == "" || *disk < 1 || *disk > 1<<20 ||
 		*weights < 0 || *weights > 1<<20 || *threads < 1 || *threads > 256 || len(*host) > 80 {
 		return errors.New("provide -cluster-state, -cache and valid worker budgets")
 	}
@@ -62,5 +64,5 @@ func runStageWorker(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return config.runAutomatic(ctx, workerRuntimeConfig{listen: *listen, advertise: *advertise,
-		stageCache: *cache, stageRuntime: stageRuntime, disk: *disk << 20, weights: *weights << 20, threads: *threads}, nil)
+		download: *download << 20, adaptive: *adaptive, stageCache: *cache, stageRuntime: stageRuntime, disk: *disk << 20, weights: *weights << 20, threads: *threads}, nil)
 }

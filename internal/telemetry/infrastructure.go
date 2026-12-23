@@ -17,6 +17,7 @@ type infrastructure struct {
 	placement                *prometheus.GaugeVec
 	artifactProgress         *prometheus.GaugeVec
 	artifactDownloaded       prometheus.Counter
+	artifactEvents           *prometheus.CounterVec
 }
 
 func newInfrastructure(registry *prometheus.Registry) infrastructure {
@@ -59,12 +60,13 @@ func newInfrastructure(registry *prometheus.Registry) infrastructure {
 		artifactProgress: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "mesh_placement_artifact_bytes", Help: "Transferred and expected artifact bytes in the current placement.",
 		}, []string{"kind"}),
+		artifactEvents: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "mesh_artifact_events_total", Help: "Hub range failures, retries and whole shard fallbacks."}, []string{"event"}),
 		artifactDownloaded: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "mesh_artifact_download_bytes_total", Help: "Bytes written by the stage downloader, including partial downloads.",
 		}),
 	}
 	registry.MustRegister(m.hostUsage, m.hostAvailable, m.kvLive, m.kvPeak, m.rtt, m.packetLoss,
-		m.connections, m.peerStreams, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded)
+		m.connections, m.peerStreams, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded, m.artifactEvents)
 	for _, path := range []string{"direct", "relay"} {
 		m.peerStreams.WithLabelValues("activation", path)
 	}
@@ -130,8 +132,24 @@ func Placement(ctx context.Context, state PlacementState) {
 
 func ArtifactStart(ctx context.Context, expected int64) {
 	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactProgress.WithLabelValues("selected_weights").Set(0)
+		rt.infra.artifactProgress.WithLabelValues("whole_files").Set(0)
+		rt.infra.artifactProgress.WithLabelValues("planned").Set(0)
 		rt.infra.artifactProgress.WithLabelValues("transferred").Set(0)
 		rt.infra.artifactProgress.WithLabelValues("expected").Set(float64(expected))
+	}
+}
+
+func ArtifactSelection(ctx context.Context, weights, planned, whole int64) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactProgress.WithLabelValues("selected_weights").Set(float64(weights))
+		rt.infra.artifactProgress.WithLabelValues("whole_files").Set(float64(whole))
+		rt.infra.artifactProgress.WithLabelValues("planned").Set(float64(planned))
+	}
+}
+func ArtifactEvent(ctx context.Context, event string) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		rt.infra.artifactEvents.WithLabelValues(event).Inc()
 	}
 }
 

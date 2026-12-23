@@ -10,3 +10,6 @@ __pycache__/
 
 .DS_Store
 /.idea/
+
+# Xcode per-user state
+xcuserdata/

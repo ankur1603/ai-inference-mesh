@@ -35,6 +35,7 @@ type statusView struct {
 	Previous      int                      `json:"-"`
 	Next          int                      `json:"-"`
 	CanEdit       bool                     `json:"-"`
+	Static        bool                     `json:"-"`
 	Chat          chatView                 `json:"-"`
 	Access        accessView               `json:"-"`
 	Navigation    navigationView           `json:"-"`
@@ -44,17 +45,7 @@ const modelsPerPage = 8
 
 // NewStatus exposes a bounded, on-demand check of signed catalog entries.
 func NewStatus(store *cluster.Store, inspect InspectModel, canEdit bool, requester peerstage.PeerIdentity, workerCache ...func() map[string]string) http.Handler {
-	active := make(chan struct{}, 1)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		select {
-		case active <- struct{}{}:
-			defer func() { <-active }()
-		default:
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "A status check is already running. Try again shortly.", http.StatusServiceUnavailable)
-			return
-		}
+	return limitStatus(func(w http.ResponseWriter, r *http.Request) {
 		catalog, _ := store.Current()
 		view := statusView{Requester: requester, Name: store.Descriptor.Body.Name, Revision: catalog.Body.Revision, CanEdit: canEdit}
 		if len(workerCache) != 0 && workerCache[0] != nil {
@@ -89,25 +80,58 @@ func NewStatus(store *cluster.Store, inspect InspectModel, canEdit bool, request
 		if r.Context().Err() != nil {
 			return
 		}
-		view.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-		if r.URL.Query().Get("format") == "json" {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(view)
-			return
-		}
-		view.Chat = chatView{Grafana: accessConfig(r.Context()).Grafana, Empty: "Refresh when a text model on this page has a ready route."}
-		for _, model := range view.Models {
-			if model.CanStart() {
-				view.Chat.Models = append(view.Chat.Models, model.Model)
-			}
-		}
-		var body bytes.Buffer
-		if err := statusPage.Execute(&body, view); err != nil {
-			http.Error(w, "Could not render cluster status", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-		_, _ = body.WriteTo(w)
+		renderStatus(w, r, view)
 	})
+}
+
+func NewStaticStatus(name string, requester peerstage.PeerIdentity, inspect func(context.Context) peerstage.Availability) http.Handler {
+	return limitStatus(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		view := statusView{Requester: requester, Name: name, Static: true, Page: 1, Pages: 1,
+			Models: []peerstage.Availability{inspect(ctx)}, Access: accessInfo(r.Context(), r.Host),
+			Navigation: navigation(r.Context(), name, "Cluster status", false)}
+		if r.Context().Err() == nil {
+			renderStatus(w, r, view)
+		}
+	})
+}
+
+func limitStatus(handler http.HandlerFunc) http.Handler {
+	active := make(chan struct{}, 1)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		select {
+		case active <- struct{}{}:
+			defer func() { <-active }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "A status check is already running. Try again shortly.", http.StatusServiceUnavailable)
+			return
+		}
+		handler(w, r)
+	})
+}
+
+func renderStatus(w http.ResponseWriter, r *http.Request, view statusView) {
+	view.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+	if r.URL.Query().Get("format") == "json" {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(view)
+		return
+	}
+	view.Chat = chatView{Grafana: accessConfig(r.Context()).Grafana, Empty: "Refresh when a text model on this page has a ready route."}
+	for _, model := range view.Models {
+		if model.CanStart() {
+			view.Chat.Models = append(view.Chat.Models, model.Model)
+		}
+	}
+	var body bytes.Buffer
+	if err := statusPage.Execute(&body, view); err != nil {
+		http.Error(w, "Could not render cluster status", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	_, _ = body.WriteTo(w)
 }

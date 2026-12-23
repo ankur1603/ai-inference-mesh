@@ -42,10 +42,11 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 		return "", errors.New("invalid artifact stage")
 	}
 	needed, _ := index.Sizes(rank)
-	return cacheStage(ctx, cache, indexHash, rank, needed, budget, policy, func(path string) error {
+	payload := needed - int64(len(index.raw))
+	return cacheStage(ctx, cache, indexHash, rank, needed, budget, payload, policy, func(path string) error {
 		return verifyInstall(path, index, rank)
 	}, func(temp string, _ int64) error {
-		telemetry.ArtifactStart(ctx, needed-int64(len(index.raw)))
+		telemetry.ArtifactStart(ctx, payload)
 		base, err := url.JoinPath(source, "..")
 		if err != nil {
 			return err
@@ -73,7 +74,7 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 	})
 }
 
-func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget int64, policy []CachePolicy,
+func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget, payload int64, policy []CachePolicy,
 	verify func(string) error, prepare func(string, int64) error) (string, error) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", err
@@ -103,18 +104,25 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		return "", errors.New("stage exceeds the artifact cache disk budget")
 	}
 	target := filepath.Join(cache, key+"-"+stageDir(rank))
-	if _, err := os.Stat(target); err == nil {
+	_, statErr := os.Stat(target)
+	if statErr == nil {
 		telemetry.Placement(ctx, telemetry.PlacementVerifying)
 		if err := verify(target); err == nil {
 			telemetry.ArtifactStart(ctx, 0)
 			telemetry.Event(ctx, "placement.cache_hit", telemetry.Int("rank", rank))
 			return target, nil
 		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", statErr
+	}
+	// A cache hit needs no transfer. Reject over-budget misses before eviction.
+	if err := checkDownload(ctx, payload); err != nil {
+		return "", err
+	}
+	if statErr == nil {
 		if err := os.RemoveAll(target); err != nil {
 			return "", err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
 	}
 	var evict CachePolicy
 	if len(policy) != 0 {

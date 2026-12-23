@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"ai-inference-mesh/internal/placement"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -9,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"ai-inference-mesh/internal/placement"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -40,6 +40,8 @@ type HubStage struct {
 }
 
 type HubPlan struct {
+	// Adaptive is local worker policy and never part of the signed plan.
+	Adaptive        bool       `json:"-"`
 	Version         int        `json:"version"`
 	Repo            string     `json:"repo"`
 	Revision        string     `json:"revision"`

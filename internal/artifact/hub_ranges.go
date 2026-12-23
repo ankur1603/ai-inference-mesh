@@ -62,7 +62,7 @@ func validPackedTensor(tensor hubTensor, size int64) bool {
 	return width == size
 }
 
-// rangesForShard only chooses slicing if the gaps and request count leave a useful saving.
+// Strict plans coalesce adjacent tensors only. Adaptive plans may bridge gaps.
 func (p HubPlan) rangesForShard(rank int, file File) (shardRanges, bool) {
 	stage := p.Stages[rank]
 	if p.Version != HubRangeVersion || !isWeight(file.Name) {
@@ -102,7 +102,7 @@ func (p HubPlan) rangesForShard(rank int, file File) (shardRanges, bool) {
 		if last >= 0 && start < plan.requests[last].end {
 			return shardRanges{}, false
 		}
-		if last >= 0 && start-plan.requests[last].end <= mergeRangeGap {
+		if last >= 0 && (start == plan.requests[last].end || p.Adaptive && start-plan.requests[last].end <= mergeRangeGap) {
 			plan.requests[last].end = end
 		} else {
 			plan.requests = append(plan.requests, byteRange{start, end})
@@ -114,7 +114,7 @@ func (p HubPlan) rangesForShard(rank int, file File) (shardRanges, bool) {
 	for _, req := range plan.requests {
 		plan.download += req.end - req.start
 	}
-	if len(plan.requests) > maxTensorRanges || file.Size-plan.download < max(minimumRangeSavings, file.Size/4) {
+	if p.Adaptive && (len(plan.requests) > maxTensorRanges || file.Size-plan.download < max(minimumRangeSavings, file.Size/4)) {
 		return shardRanges{}, false
 	}
 	encoded, err := json.Marshal(header)
