@@ -236,3 +236,12 @@
 
 .variant-results { max-height: 24rem; overflow-y: auto; margin-bottom: 1rem; }
 .variant-results .choice { overflow-wrap: anywhere; }
+
+@layer pages {
+  .stage-tracker { margin-block: .8rem; font-size: .92rem; }
+  .stage-line { display: grid; grid-template-columns: 5rem 1fr; gap: .4rem; border-top: 1px solid var(--line); padding: .5rem 0; }
+  .stage-line .ready { color: var(--accent); font-weight: 600; }
+  .transfer-line { color: var(--text); overflow-wrap: anywhere; margin-block: .25rem; }
+  .transfer-line progress { display: block; margin-top: .35rem; inline-size: min(100%, 34rem); height: .65rem; accent-color: var(--accent); }
+  .stage-warning, .stage-stale { padding: .55rem .8rem; background: var(--warning-pale); color: var(--warning); border-radius: 8px; }
+}

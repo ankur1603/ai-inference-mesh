@@ -14,7 +14,7 @@
 
   <h1>Join a cluster</h1>
   {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{.Mode}}</p>{{end}}
-  {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard.</p>{{end}}
+  {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard.</p>{{else if .Cluster}}<p class="hint">LAN enrollment · WireGuard is off. If the owner enabled WireGuard, use a fresh device invite under Updated invite for this cluster. Refreshing keeps downloaded stages.</p>{{end}}
   {{if .Tunnel.Available}}
   <section id="wireguard">
     <h2>WireGuard tunnel</h2>

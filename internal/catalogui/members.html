@@ -24,7 +24,9 @@
     <div>
       <h2 id="invite-heading">Invite a device</h2>
       {{if .Tunnels.Configured}}
-      <p>Create a single-device invite valid for one hour. Reserve an unused IP on the tunnel network. Share the file and trusted cluster ID privately.</p>
+      <p><strong>WireGuard · Single device</strong></p>
+      <p>This invite includes the directory <code>{{.Tunnels.Gateway}}</code>, its authority public key and a one-hour ticket for the reserved tunnel address. Share the file and trusted cluster ID privately.</p>
+      <p class="hint">Moving a LAN worker? Create a new invite here. On that worker, open View enrollment, select the file under Updated invite for this cluster and choose Refresh connection settings. This keeps the model cache. Approve the new request below.</p>
       <form class="wide" method="post" action="/members">
         <input type="hidden" name="token" value="{{.Token}}">
         <label for="device-label">Device label</label>
@@ -34,13 +36,17 @@
         <button name="decision" value="tunnel-invite">Download WireGuard invite</button>
       </form>
       <details><summary>Existing tunnel or manual grant</summary>
-        <a href="/members/invite">Download manual invite</a>
+        <p>This file has no setup ticket. Use it only if the worker already has tunnel access or a separate grant.</p><a href="/members/invite">Download manual invite</a>
       </details>
       {{else}}
+      {{if not .Tunnels.WireGuard}}
+      <p><strong>LAN only · WireGuard is off</strong></p>
+      <p>This invite cannot set up a tunnel. For workers on other networks, enable WireGuard first and create a new single-device invite.{{if eq .ClusterPage "/cluster"}} <a href="/create#network-settings">Network settings</a>{{end}}</p>
+      {{else}}<p><strong>Manual WireGuard invite · No setup ticket</strong></p>{{end}}
       {{if .Tunnels.Enabled}}<p class="hint">Automatic setup requires the matching owner key in <code>enrollment/wireguard-authority.key</code>. Restart the cluster after setup. This manual invite requires a separate grant or existing tunnel.</p>{{end}}
       <p>Share the invite file and send the join link to the worker through a trusted channel.</p>
       <p class="hint">{{if eq .Mode "private"}}You’ll approve each join request below.{{else}}Devices with a valid invite are approved automatically.{{end}}</p>
-      <a class="button" href="/members/invite">Download invite</a>
+      <a class="button" href="/members/invite">Download invite · {{if .Tunnels.WireGuard}}Manual WireGuard{{else}}LAN only{{end}}</a>
       {{end}}
     </div>
     <div class="cluster-id-block">

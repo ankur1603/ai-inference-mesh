@@ -22,7 +22,7 @@ import (
 //go:embed catalog.html
 var catalogPage string
 
-var page = template.Must(template.New("catalog").Funcs(template.FuncMap{"gib": gib}).Parse(catalogPage + chatHTML + accessHTML + shellHTML))
+var page = template.Must(template.New("catalog").Funcs(template.FuncMap{"gib": gib, "statusPage": func(index int) int { return 1 + index/modelsPerPage }}).Parse(catalogPage + chatHTML + accessHTML + shellHTML))
 
 type editor struct {
 	dir    string

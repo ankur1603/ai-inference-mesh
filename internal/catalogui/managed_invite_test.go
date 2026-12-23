@@ -45,7 +45,7 @@ func TestManagedInviteUI(t *testing.T) {
 	handler.ServeHTTP(page, httptest.NewRequest("GET", "/members", nil))
 	body := page.Body.String()
 	match := regexp.MustCompile(`name="token" value="([^"]+)"`).FindStringSubmatch(body)
-	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "WireGuard requests") {
+	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "WireGuard requests") || !strings.Contains(body, "Refresh connection settings") || !strings.Contains(body, directory.PrimaryURL) || strings.Contains(body, "LAN only · WireGuard is off") {
 		t.Fatal("missing controls")
 	}
 	post := func(params url.Values) *httptest.ResponseRecorder {
@@ -61,7 +61,7 @@ func TestManagedInviteUI(t *testing.T) {
 	}
 	form.Set("token", match[1])
 	download := post(form)
-	if download.Code != 200 || download.Header().Get("Cache-Control") != "no-store" {
+	if download.Code != 200 || !strings.Contains(download.Header().Get("Content-Disposition"), "device-wireguard.mesh-invite") || download.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("download failed")
 	}
 	invite, _, err := cluster.ParseInvite(download.Body.Bytes(), desc.Body.ID, time.Now())

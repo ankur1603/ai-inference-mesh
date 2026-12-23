@@ -53,3 +53,25 @@ func TestStageHistoryExplainsAdmissionAndUnavailableWorker(t *testing.T) {
 		t.Fatalf("unknown stage returned %d", w.Code)
 	}
 }
+
+func TestStageProgressReturnsLatestPerWorkerAndRank(t *testing.T) {
+	ctx, logs, stop := telemetry.CaptureNodeLogs(t.Context())
+	defer stop()
+	id := discovery.Stage{Model: "test", Bundle: strings.Repeat("c", 64)}
+	stageDecision(ctx, id, telemetry.StageDecision{Action: "preparing"})
+	stageDecision(ctx, id, telemetry.StageDecision{Action: "downloading", TransferBytes: 25, ExpectedBytes: 100})
+	other := id
+	other.Rank = 1
+	stageDecision(ctx, other, telemetry.StageDecision{Action: "ready"})
+	other.Bundle = "old"
+	stageDecision(ctx, other, telemetry.StageDecision{Action: "failed"})
+	d := devicePortal{nodeLogs: logs, stageHistory: &stageHistorySource{lookup: func(s discovery.Stage) ([]stageHistoryWorker, bool) {
+		return []stageHistoryWorker{{Name: "Mac", Local: true}}, s == id
+	}}}
+	w := httptest.NewRecorder()
+	d.serveStageHistory(w, httptest.NewRequest("GET", "/debug/stage-history?model=test&bundle="+id.Bundle+"&rank=0&format=progress", nil))
+	b := w.Body.String()
+	if w.Code != 200 || !strings.Contains(b, `"expected_bytes":100`) || !strings.Contains(b, `"transfer_bytes":25`) || !strings.Contains(b, `"ready"`) || strings.Contains(b, "preparing") || strings.Contains(b, "failed") {
+		t.Fatal(b)
+	}
+}

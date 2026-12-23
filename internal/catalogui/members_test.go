@@ -30,7 +30,7 @@ func TestMembersPageSeparatesActionableRequestsFromMembershipHistory(t *testing.
 		strings.Count(body, `name="decision" value="reject"`) != 1 || !strings.Contains(body, `name="id" value="Awaiting review"`) {
 		t.Fatalf("expected approval and decline controls for the current pending request only: %d", response.Code)
 	}
-	for _, want := range []string{"Download invite", "Approved devices", "Enrolled laptop", "Declined laptop", "Expired laptop", "1 GiB for inference"} {
+	for _, want := range []string{"Download invite · LAN only", "This invite cannot set up a tunnel", "Approved devices", "Enrolled laptop", "Declined laptop", "Expired laptop", "1 GiB for inference"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("members page does not contain %q", want)
 		}

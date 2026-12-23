@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cluster status · {{.Name}}</title>
   <link rel="stylesheet" href="/catalog/app.css">
+  {{if .CanEdit}}<script src="/catalog/stages.js" defer></script>{{end}}
 </head>
 <body>
   {{template "shell" .Navigation}}
@@ -25,24 +26,26 @@
     {{range $runtime, $problem := .CacheProblems}}
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
-    <p class="muted">Checked at <time datetime="{{.CheckedAt}}">{{.CheckedAt}}</time>.</p>
+    <p class="muted" data-checked>Checked at <time datetime="{{.CheckedAt}}">{{.CheckedAt}}</time>.</p>
     {{range .Models}}
-    <section class="section-gap">
+    <section class="section-gap" data-live-model="{{.Model}}" data-bundle="{{.Bundle}}" data-page="{{$.Page}}">
       <div class="model-heading">
         <h2>{{.Model}}</h2>
         <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
         {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
       {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}{{if .Bundle}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>{{end}}
+      {{if and $.LAN (eq .Redundancy "Ready without backup")}}<p class="stage-warning">LAN · No backup route. Moving a required worker to another network can interrupt chat. <a href="/create#network-settings">Network settings</a></p>{{end}}
       {{$model := .}}
       {{range .Stages}}
-      <section class="coverage-stage">
+      <section class="coverage-stage" data-rank="{{.Rank}}" data-state="{{.State}}">
         <header class="coverage-stage-heading">
           <h3>{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</h3>
           <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
           {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<a class="hint" href="/debug/stage-history?model={{urlquery $model.Model}}&amp;bundle={{urlquery $model.Bundle}}&amp;rank={{.Rank}}">Stage history</a>{{end}}
           {{with .Peers}}<span class="hint">{{len .}} QUIC {{if eq (len .) 1}}peer{{else}}peers{{end}}</span>{{end}}
         </header>
+        {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}
         {{with .Peers}}
         <ul class="quic-peer-grid" aria-label="QUIC peers">
           {{range .}}{{template "quic-peer-card" .}}{{end}}

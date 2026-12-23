@@ -52,6 +52,7 @@ func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
+	progress := r.URL.Query().Get("format") == "progress"
 	const maxRemoteWorkers = 24
 	truncated := len(workers) > maxRemoteWorkers+1
 	workers = workers[:min(len(workers), maxRemoteWorkers+1)]
@@ -75,11 +76,23 @@ func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request)
 				}
 			}
 			for _, entry := range entries {
-				if item := entry.Stage; item != nil && item.Model == stage.Model && item.Bundle == stage.Bundle && item.Rank == stage.Rank {
+				if item := entry.Stage; item != nil && item.Model == stage.Model && item.Bundle == stage.Bundle && (progress || item.Rank == stage.Rank) {
 					row.Entries = append(row.Entries, entry)
 				}
 			}
 			slices.Reverse(row.Entries)
+			if progress {
+				// One authenticated diagnostics read per worker covers all ranks of this bundle.
+				seen := map[int]bool{}
+				latest := row.Entries[:0]
+				for _, e := range row.Entries {
+					if !seen[e.Stage.Rank] {
+						seen[e.Stage.Rank] = true
+						latest = append(latest, telemetry.NodeLogEntry{Time: e.Time, Stage: e.Stage})
+					}
+				}
+				row.Entries = latest
+			}
 			if len(row.Entries) != 0 {
 				row.State = "Recent decisions"
 			}
@@ -94,7 +107,7 @@ func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request)
 		Truncated bool              `json:"truncated"`
 	}{stage, rows, truncated}
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Query().Get("format") == "json" {
+	if progress || r.URL.Query().Get("format") == "json" {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(view)
 		return

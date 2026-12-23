@@ -23,7 +23,14 @@ var statusPage = template.Must(template.New("status").Parse(statusHTML + chatHTM
 
 type InspectModel func(context.Context, cluster.Model) peerstage.Availability
 
+type lanOwnerKey struct{}
+
+func WithLANOwner(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lanOwnerKey{}, true)
+}
+
 type statusView struct {
+	LAN           bool                     `json:"-"`
 	Requester     peerstage.PeerIdentity   `json:"requester"`
 	Name          string                   `json:"cluster"`
 	Revision      uint64                   `json:"revision"`
@@ -51,6 +58,7 @@ func NewStatus(store *cluster.Store, inspect InspectModel, canEdit bool, request
 		if len(workerCache) != 0 && workerCache[0] != nil {
 			view.CacheProblems = workerCache[0]()
 		}
+		view.LAN, _ = r.Context().Value(lanOwnerKey{}).(bool)
 		view.Access = accessInfo(r.Context(), r.Host)
 		view.Navigation = navigation(r.Context(), view.Name, "Cluster status", canEdit)
 		modelsInCatalog := cluster.StagedModels(catalog)

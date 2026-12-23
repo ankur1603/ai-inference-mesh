@@ -219,7 +219,11 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Content-Disposition", `attachment; filename="cluster.mesh-invite"`)
+		filename := "cluster-lan.mesh-invite"
+		if issuer.Tunnels(r.Context(), false).WireGuard {
+			filename = "cluster-manual-wireguard.mesh-invite"
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(raw)
 	})
@@ -238,7 +242,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 				return
 			}
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Disposition", `attachment; filename="device.mesh-invite"`)
+			w.Header().Set("Content-Disposition", `attachment; filename="device-wireguard.mesh-invite"`)
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write(data)
 			return

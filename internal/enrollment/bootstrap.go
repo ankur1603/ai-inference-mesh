@@ -76,6 +76,8 @@ type TunnelRow struct {
 	Pending, Cancelable, Retry              bool
 }
 type TunnelView struct {
+	WireGuard           bool
+	Gateway             string
 	Enabled, Configured bool
 	Rows                []TunnelRow
 }
@@ -260,7 +262,7 @@ func (s *bootstrapStore) gateway(ctx context.Context, r reservation, g *grant) (
 
 func (i *Issuer) Tunnels(ctx context.Context, probe bool) TunnelView {
 	i.mu.Lock()
-	view := TunnelView{Enabled: i.invite.Body.WireGuard && i.invite.Body.Directory.Configured(), Configured: i.configured()}
+	view := TunnelView{WireGuard: i.invite.Body.WireGuard, Gateway: i.invite.Body.Directory.PrimaryURL, Enabled: i.invite.Body.WireGuard && i.invite.Body.Directory.Configured(), Configured: i.configured()}
 	s := i.bootstrap
 	var records []reservation
 	if view.Configured {

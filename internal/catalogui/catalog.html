@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Model catalog · {{.Name}}</title>
   <link rel="stylesheet" href="/catalog/app.css">
+  <script src="/catalog/stages.js" defer></script>
 </head>
 <body>
   {{template "shell" .Navigation}}
@@ -92,7 +93,7 @@
 
 {{define "catalog-models"}}
 <ul class="catalog-models">
-{{range $model := .Models}}
+{{range $index, $model := .Models}}
 <li class="catalog-model">
   <div class="catalog-model-summary">
     <div class="catalog-model-name">
@@ -104,6 +105,11 @@
       <li class="muted">{{if $model.ScaleToZero}}Can fully unload when idle{{else}}Keep stages available when idle{{end}}</li>
     </ul>
   </div>
+  {{if and $model.Bundle (not $model.Capability)}}
+  <div class="stage-tracker" data-summary="{{$model.Alias}}" data-bundle="{{$model.Bundle}}" data-page="{{statusPage $index}}">
+    <a href="/catalog/status?page={{statusPage $index}}">Check stage status</a>
+  </div>
+  {{end}}
   <details class="catalog-model-manage">
     <summary aria-label="Manage {{$model.Alias}}">Manage model</summary>
     <div class="catalog-model-options">

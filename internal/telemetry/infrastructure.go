@@ -131,6 +131,9 @@ func Placement(ctx context.Context, state PlacementState) {
 }
 
 func ArtifactStart(ctx context.Context, expected int64) {
+	if t, _ := ctx.Value(transferCountKey{}).(*stageTransfer); t != nil {
+		t.expected.Store(expected)
+	}
 	if rt := runtimeFrom(ctx); rt != nil {
 		rt.infra.artifactProgress.WithLabelValues("selected_weights").Set(0)
 		rt.infra.artifactProgress.WithLabelValues("whole_files").Set(0)
@@ -155,6 +158,9 @@ func ArtifactEvent(ctx context.Context, event string) {
 
 // ArtifactExpected revises the estimate without resetting downloaded bytes.
 func ArtifactExpected(ctx context.Context, bytes int64) {
+	if t, _ := ctx.Value(transferCountKey{}).(*stageTransfer); t != nil {
+		t.expected.Store(bytes)
+	}
 	if rt := runtimeFrom(ctx); rt != nil {
 		rt.infra.artifactProgress.WithLabelValues("expected").Set(float64(bytes))
 	}

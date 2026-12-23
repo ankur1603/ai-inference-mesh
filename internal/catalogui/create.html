@@ -26,7 +26,7 @@
   </form>
   <form class="wide section-gap" id="network-settings" action="/create" method="post">
     <h2>Network address</h2>
-    {{if .WireGuard}}<p>WireGuard is selected.</p>{{else}}<p>LAN is selected.{{if .Directory.PrimaryURL}} The saved directory will be used when you enable WireGuard.{{else}} No WireGuard directory URL is saved.{{end}}</p>{{end}}
+    {{if .WireGuard}}<p>WireGuard is selected.</p>{{else}}<p>LAN is selected.{{if .Directory.PrimaryURL}} The directory URL is saved. WireGuard is off. Select “WireGuard · Set up automatically” and apply network settings to start it. LAN workers will need a new WireGuard enrollment.{{else}} No WireGuard directory URL is saved.{{end}}</p>{{end}}
     <input type="hidden" name="token" value="{{.Token}}">
     {{if .WireGuardIP}}<p role="status">Tunnel address <strong>{{.WireGuardIP}}</strong> · {{if .TunnelBound}}Available locally{{else}}Unavailable locally. Start the tunnel before applying WireGuard.{{end}}</p>{{end}}
     {{if and .GrantExpiry .ManagedTunnel}}<p class="hint">Owner grant expires {{.GrantExpiry}}. Keep Mesh running for automatic renewal. macOS may ask for administrator approval.</p>{{else if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
@@ -80,7 +80,7 @@
 {{define "directory-origin"}}
   <label for="directory-primary">WireGuard directory URL</label>
   <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-help">
-  <p class="hint" id="directory-help">Automatic setup requires this cluster’s HTTPS gateway URL without a path. Mesh manages the public key. LAN can save this URL for later.</p>
+  <p class="hint" id="directory-help">Automatic setup requires this cluster’s HTTPS gateway URL without a path. Mesh manages the public key. With LAN selected, Mesh saves the URL without starting WireGuard.</p>
 {{end}}
 {{define "peer-address"}}
   <label for="network">Peer network</label>

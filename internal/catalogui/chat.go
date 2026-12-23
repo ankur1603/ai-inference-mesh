@@ -11,6 +11,9 @@ import (
 //go:embed chat.html
 var chatHTML string
 
+//go:embed stages.js
+var stagesJS string
+
 //go:embed chat.js
 var chatJS string
 
@@ -38,6 +41,11 @@ func Pages(editor, status http.Handler, config AccessConfig) http.Handler {
 	}
 	mux.Handle("GET /catalog/status", status)
 	mux.HandleFunc("GET /catalog/app.css", ServeAppCSS)
+	mux.HandleFunc("GET /catalog/stages.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		_, _ = w.Write([]byte(stagesJS))
+	})
 	config = config.Normalized()
 	mux.HandleFunc("GET /catalog/chat.js", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/localapi"
 )
@@ -13,6 +14,15 @@ import (
 func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", &d.pages)
+	mux.HandleFunc("GET /catalog/status", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		lan := d.owner != nil && !d.owner.WireGuard
+		d.mu.Unlock()
+		if lan {
+			r = r.WithContext(catalogui.WithLANOwner(r.Context()))
+		}
+		d.pages.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("GET /{$}", d.serveClusterList)
 	mux.HandleFunc("GET /cluster", d.serveClusterDetails)
 	mux.HandleFunc("GET /join-worker", d.serveJoinWorker)

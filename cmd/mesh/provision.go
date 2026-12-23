@@ -206,8 +206,8 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 		limit = p.disk
 	}
 	install = artifact.WithDownloadLimit(install, limit)
-	install, transferred := telemetry.CountStageTransfer(install, func(bytes int64) {
-		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "downloading", TransferBytes: bytes})
+	install, transferred := telemetry.CountStageTransfer(install, func(bytes, expected int64) {
+		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "downloading", TransferBytes: bytes, ExpectedBytes: expected})
 	})
 	stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "preparing"})
 	var err error
