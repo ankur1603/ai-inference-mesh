@@ -2,6 +2,12 @@
 
 A requesting daemon exposes the local OpenAI-compatible API. Each independently started stage daemon loads one verified stage bundle and serves it over authenticated QUIC. The configured route lists the stage slots in layer order. The requestor reserves the route before prefill. Stage activations move directly between neighboring peers, while the last stage returns generated token events to the requestor.
 
+## Prompt processing
+
+When every reserved peer advertises `pipeline_prefill`, adjacent stages can compute different chunks of the same prompt concurrently. Each stage reads one chunk at a time, up to 2,048 tokens. A downstream stage acknowledges receipt after validating and recording its input. Its predecessor can then compute the next chunk. A slow stage delays the next acknowledgement, bounding the work in flight.
+
+The final prompt token travels separately and waits for every stage to finish before the requester receives the first sampled token. Decode and replay remain synchronous. Routes with older peers use synchronous prefill throughout. The `route.prefill` span reports `pipeline_supported`. On pipelined chunks, downstream latency measures time until acceptance, including backpressure from the preceding chunk.
+
 ## Try it on one Mac
 
 From the repository root, use the Python environment and Qwen3 bundle from the [local API setup](../README.md#run-the-local-api). Create a CA and four distinct test identities. The following certificates cover loopback and expire after one day.

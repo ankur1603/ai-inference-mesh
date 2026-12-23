@@ -302,7 +302,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	if _, _, err := expectFrame(local, "ready"); err != nil {
 		return err
 	}
-	if err := writeFrame(stream, frame{Kind: "reserved", Stage: &s.info}, nil); err != nil {
+	if err := writeFrame(stream, frame{Kind: "reserved", Stage: &s.info, Pipelined: true}, nil); err != nil {
 		return err
 	}
 	if s.info.Rank == 0 {
@@ -518,6 +518,11 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 			(!ingress && message.Kind != "activation") || message.Count < 1 || message.Count > maxChunk {
 			return errors.New("invalid stage input")
 		}
+		pipeline := message.Pipelined
+		if pipeline && (!message.Prefill || message.Sample || message.ForcedToken != nil) {
+			return errors.New("only unsampled prefill can be pipelined")
+		}
+		message.Pipelined = false // Peer protocol only.
 		if !ingress {
 			payload, err = unpackActivation(payload, message.Packed, message.Count, s.info.Hidden)
 			if err != nil {
@@ -531,6 +536,15 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 			}
 		}
 
+		// One FIFO reader per stage bounds outstanding work to one chunk per
+		// stage. Ingress waits for its successor to accept before requesting more.
+		early := pipeline && !ingress
+		if early {
+			_ = upstream.SetWriteDeadline(time.Now().Add(operationTimeout))
+			if err := writeFrame(upstream, frame{Kind: "ack"}, nil); err != nil {
+				return err
+			}
+		}
 		message.Kind = "forward"
 		kind := "activation"
 		if session.next == "" {
@@ -559,6 +573,8 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 					return s.downstreamFailure(session.ctx, downstream, attached, err)
 				}
 			}
+			reply.Pipelined = pipeline
+			reply.Prefill = message.Prefill
 			rawBytes := len(data)
 			data, reply.Packed = packActivation(data)
 			started := time.Now()
@@ -571,6 +587,11 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 			if err != nil {
 				return s.downstreamFailure(session.ctx, downstream, ack, err)
 			}
+		}
+		if early {
+			// Intermediate results have no sampled token. The next synchronous
+			// step cannot finish until all preceding forwards have succeeded.
+			continue
 		}
 		_ = upstream.SetWriteDeadline(time.Now().Add(operationTimeout))
 		if err := writeFrame(upstream, frame{Kind: "ack"}, nil); err != nil {

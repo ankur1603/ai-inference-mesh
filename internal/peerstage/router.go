@@ -317,6 +317,7 @@ func (r *Router) reservePeer(ctx context.Context, address string, request frame)
 		}
 		return nil, stageInfo{}, err
 	}
+	peer.pipelined = ready.Pipelined
 	return peer, *ready.Stage, nil
 }
 
@@ -334,6 +335,15 @@ func prefillChunks(tokens []int) iter.Seq[[]int] {
 		}
 		yield(tokens[len(tokens)-1:])
 	}
+}
+
+func (p *route) supportsPipeline() bool {
+	for _, peer := range p.links {
+		if !peer.pipelined {
+			return false
+		}
+	}
+	return len(p.links) > 1
 }
 
 func (p *route) prefill(request inference.Request) ([]int, frame, error) {
@@ -355,10 +365,12 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 		return nil, frame{}, errors.New("prompt and requested output exceed the stage route's context limit")
 	}
 	var result frame
+	pipeline := p.supportsPipeline()
 	position := 0
 	for chunk := range prefillChunks(prompt.Tokens) {
 		position += len(chunk)
-		result, err = p.step(chunk, position == length, nil, true)
+		// The final singleton is a synchronous barrier for all earlier chunks.
+		result, err = p.sendStep(frame{Kind: "forward", Tokens: chunk, Count: len(chunk), Sample: position == length, Prefill: true, Pipelined: pipeline && position < length})
 		if err != nil {
 			return nil, frame{}, err
 		}
@@ -367,10 +379,14 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 }
 
 func (p *route) step(tokens []int, sample bool, forced *int, prefill bool) (frame, error) {
+	return p.sendStep(frame{Kind: "forward", Tokens: tokens, Count: len(tokens), Sample: sample, ForcedToken: forced, Prefill: prefill})
+}
+
+func (p *route) sendStep(message frame) (frame, error) {
 	first, last := p.links[0], p.links[len(p.links)-1]
 	first.deadline()
 	last.deadline()
-	if err := writeFrame(first.stream, frame{Kind: "forward", Tokens: tokens, Count: len(tokens), Sample: sample, ForcedToken: forced, Prefill: prefill}, nil); err != nil {
+	if err := writeFrame(first.stream, message, nil); err != nil {
 		return frame{}, stageTransportFailure(0, err)
 	}
 	if ack, _, err := expectFrame(first.stream, "ack"); err != nil {
@@ -378,6 +394,9 @@ func (p *route) step(tokens []int, sample bool, forced *int, prefill bool) (fram
 			return frame{}, &failedStage{rank: rank, cause: err}
 		}
 		return frame{}, stageTransportFailure(0, err)
+	}
+	if message.Pipelined {
+		return frame{}, nil
 	}
 	result, _, err := expectFrame(last.stream, "result")
 	return result, stageTransportFailure(len(p.links)-1, err)
@@ -416,7 +435,7 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 		}
 	}
 	position := len(tokens)
-	prefillDone(err, telemetry.Int("prompt_tokens", position))
+	prefillDone(err, telemetry.Int("prompt_tokens", position), telemetry.String("pipeline_supported", fmt.Sprint(p.supportsPipeline())))
 	if err != nil {
 		return err
 	}

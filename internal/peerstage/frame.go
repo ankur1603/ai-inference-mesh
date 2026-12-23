@@ -79,6 +79,7 @@ type frame struct {
 	Position       int                      `json:"position,omitempty"`
 	Count          int                      `json:"count,omitempty"`
 	Seed           int64                    `json:"seed,omitempty"`
+	Pipelined      bool                     `json:"pipeline_prefill,omitempty"`
 	Prefill        bool                     `json:"prefill,omitempty"`
 	Packed         bool                     `json:"packed,omitempty"`
 	Sample         bool                     `json:"sample,omitempty"`

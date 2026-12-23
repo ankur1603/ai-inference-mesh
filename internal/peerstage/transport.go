@@ -194,12 +194,13 @@ func (c Credentials) stageTransport(target string) (string, PeerStreams) {
 }
 
 type link struct {
-	conn     *quic.Conn
-	stream   peerStream
-	identity string
-	cancel   func() bool
-	done     sync.Once
-	finish   func()
+	pipelined bool
+	conn      *quic.Conn
+	stream    peerStream
+	identity  string
+	cancel    func() bool
+	done      sync.Once
+	finish    func()
 }
 
 func (c Credentials) dial(ctx context.Context, address, purpose string) (_ *quic.Conn, err error) {
