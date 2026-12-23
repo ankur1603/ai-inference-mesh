@@ -3,38 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  {{if .Waiting}}<meta http-equiv="refresh" content="3">{{end}}
+  {{if .Waiting}}<script src="/enroll?asset=status" defer></script>{{end}}
   <title>Join a cluster · AI Inference Mesh</title>
   {{template "device-styles"}}
 </head>
 <body>
 {{template "device-shell"}}
-<main id="main">
-<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Mesh home</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
+<main id="main" class="enrollment-page stack">
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
 
-  <h1>Join a cluster</h1>
-  {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{.Mode}}</p>{{end}}
-  {{if .WireGuard}}<p class="hint">This cluster enrolls and connects over WireGuard.</p>{{else if .Cluster}}<p class="hint">LAN enrollment · WireGuard is off. If the owner enabled WireGuard, use a fresh device invite under Updated invite for this cluster. Refreshing keeps downloaded stages.</p>{{end}}
+  <header class="heading"><div>
+    <h1>{{if .CanRefresh}}Enrollment{{else}}Join a cluster{{end}}</h1>
+    {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{if .WireGuard}}WireGuard{{else}}LAN{{end}}</p>{{end}}
+  </div></header>
+  {{if or .Status .Error}}
+  <section class="enrollment-status" aria-label="Enrollment status">
+    {{if .Status}}<h2 role="status">{{.Status}}</h2>{{end}}
+    {{if .NextStep}}<p>{{.NextStep}}</p>{{end}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if .Waiting}}<a data-enrollment-refresh href="/enroll">Refresh status</a>{{end}}
+    {{if and .CanRefresh (not .Waiting) (not .Error)}}<a class="button" href="/cluster">Open cluster</a>{{end}}
+  </section>
+  {{end}}
   {{if .Tunnel.Available}}
+  {{if .CanRefresh}}<details class="details enrollment-tunnel"{{if .Tunnel.Error}} open{{end}}><summary>WireGuard controls</summary>{{end}}
   <section id="wireguard">
-    <h2>WireGuard tunnel</h2>
-    {{if .Tunnel.State}}<p role="status">{{.Tunnel.State}}</p>{{end}}
+    {{if .CanRefresh}}<h2>Tunnel status</h2>{{else}}<h2>WireGuard setup</h2>{{end}}
+    {{if and .Tunnel.State (not (and .Tunnel.Bootstrap (not .Tunnel.Installed)))}}<p role="status">{{.Tunnel.State}}</p>{{end}}
     {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh requests renewal four hours before expiry while connected. Approve any system prompt to apply it.</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
-    {{if not .Tunnel.Busy}}
-      {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
+    {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
         {{if .Tunnel.PublicKey}}
-        <p>Confirm this signing key with the owner before approval.</p>
-        <code>{{.Tunnel.PublicKey}}</code>
-        <p>Approve the system prompt to install the tunnel. Mesh will finish joining automatically.</p>
+        <p class="hint">Device signing key for the cluster owner</p>
+        <p><code>{{.Tunnel.PublicKey}}</code></p>
         {{end}}
-        {{if .Tunnel.Retry}}
+        {{if and .Tunnel.Retry (not .Tunnel.Busy)}}
         <form method="post" action="/enroll" enctype="multipart/form-data">
           <input type="hidden" name="token" value="{{.Token}}">
           <button name="action" value="wireguard-bootstrap-retry">Retry tunnel setup</button>
         </form>
         {{end}}
-      {{else if not .Tunnel.PublicKey}}
+    {{else if not .Tunnel.Busy}}
+      {{if not .Tunnel.PublicKey}}
       <form method="post" action="/enroll" enctype="multipart/form-data">
         <input type="hidden" name="token" value="{{.Token}}">
         <button name="action" value="wireguard-prepare">Prepare this device</button>
@@ -65,22 +75,21 @@
       {{end}}
     {{end}}
   </section>
+  {{if .CanRefresh}}</details>{{end}}
   {{else if .Directory.Configured}}
   <p class="hint">Install the Mesh WireGuard companion on this device to set up a background tunnel here.</p>
   {{end}}
   {{if .Directory.Configured}}
   <details>
-    <summary>WireGuard directory</summary>
+    <summary>WireGuard directory details</summary>
     <p>Primary <code>{{.Directory.PrimaryURL}}</code></p>
     {{if .Directory.BackupURL}}<p>Backup <code>{{.Directory.BackupURL}}</code></p>{{end}}
     <p><a href="/enroll?download=wireguard-directory">Download directory settings</a></p>
   </details>
   {{end}}
-  {{if .Status}}<p class="notice" role="status">{{.Status}}</p>{{end}}
-  {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
   {{if and .CanReplace (not .CanJoin) (not .Tunnel.Installed)}}
   <details>
-    <summary>Replace waiting request with a single-device invite</summary>
+    <summary>Use a replacement invite</summary>
     <form method="post" action="/enroll" enctype="multipart/form-data">
       <input type="hidden" name="token" value="{{.Token}}">
       <label for="replacement">New WireGuard invite for this cluster</label>
@@ -107,11 +116,12 @@
     {{end}}
     <label for="name">Node name</label>
     <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
-    {{template "worker-resources" .Resources}}
-    <button type="submit">Join cluster</button>
+    <details class="details"{{if .Error}} open{{end}}><summary>Resource limits</summary>{{template "worker-resources" .Resources}}</details>
+    <button type="submit">Request to join</button>
   </form>
   <p class="home-settings"><a href="/join">Import a descriptor manually</a></p>
   {{else if .CanRefresh}}
+  <details class="details"{{if .Error}} open{{end}}><summary>Worker resource limits</summary>
   <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="resources">
@@ -119,7 +129,9 @@
     <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the worker using the existing membership.</p>
     <button type="submit">Save worker resources</button>
   </form>
-  <div class="section-gap"></div>
+  </details>
+  <details class="details"><summary>Use an updated invite</summary>
+  <p class="hint">Use this if the owner changed the cluster’s network settings. Downloaded stages stay on this device.</p>
   <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="refresh">
@@ -127,6 +139,7 @@
     <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
     <button type="submit">Refresh connection settings</button>
   </form>
+  </details>
   {{end}}
 </main>
 </body>

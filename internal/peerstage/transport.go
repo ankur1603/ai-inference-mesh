@@ -195,6 +195,7 @@ func (c Credentials) stageTransport(target string) (string, PeerStreams) {
 }
 
 type link struct {
+	prefix         *promptPrefix
 	pipelined      bool
 	dynamicContext bool
 	conn           *quic.Conn

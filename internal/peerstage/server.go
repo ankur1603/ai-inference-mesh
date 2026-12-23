@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/inference"
 	"ai-inference-mesh/internal/localworker"
 	"ai-inference-mesh/internal/placement"
@@ -39,16 +40,21 @@ type stageServer struct {
 	nextLookup  singleflight.Group
 	admission   ContextAdmission
 	onUse       func()
+	prefixes    *prefixCache
 }
 
 // ContextAdmission holds each reservation until the runtime releases the cache.
 // Retain keeps reservations without a cleanup acknowledgement until runtime exit.
 type ContextAdmission struct {
-	Reserve func(context.Context, int) (io.Closer, error)
-	Retain  func(io.Closer)
+	Reserve     func(context.Context, int) (io.Closer, error)
+	Retain      func(io.Closer)
+	ManagedDisk bool
+	Scratch     *artifact.StageScratch
 }
 
 type stageSession struct {
+	scratch            *artifact.StageScratch
+	requester          string
 	id                 string
 	ctx                context.Context
 	local              net.Conn
@@ -96,6 +102,18 @@ func Serve(ctx context.Context, address, socket, model string, slots int, creden
 	server := &stageServer{info: info, socket: socket, credentials: credentials, identity: identity,
 		lookup: lookup, lifetime: ctx, admission: admission, onUse: onUse,
 		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0, lastActive: time.Now()}
+	scratchDir := filepath.Dir(socket)
+	if admission.Scratch != nil {
+		scratchDir = admission.Scratch.Dir
+	}
+	server.info.PrefixCache = false
+	if info.PrefixCache && admission.Reserve != nil && (!admission.ManagedDisk || admission.Scratch != nil) {
+		if dir, err := os.MkdirTemp(scratchDir, "prompt-prefix-"); err == nil {
+			server.prefixes = &prefixCache{dir: dir, scratch: admission.Scratch}
+			defer server.prefixes.close()
+			server.info.PrefixCache = true
+		}
+	}
 	publish := func(address string) error {
 		if ready != nil {
 			if err := ready(Registration{Model: model, Bundle: info.Bundle, Rank: info.Rank, Address: address, Drain: server.drain,
@@ -271,7 +289,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	defer cancel()
 	session := &stageSession{
 		id: request.Session, ctx: stageCtx, control: stream, next: request.Next, stats: telemetry.StageStats(ctx, s.info.Model, s.info.Bundle, s.info.Rank),
-		dynamicContext: s.admission.Reserve != nil,
+		dynamicContext: s.admission.Reserve != nil, requester: authenticatedPeer(ctx), scratch: s.admission.Scratch,
 	}
 	if err := s.admit(session); err != nil {
 		return err
@@ -332,11 +350,15 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	s.mu.Unlock()
 	if s.info.Rank != 0 {
 		session.inputMu.Lock()
-		session.inputLog, err = os.CreateTemp(filepath.Dir(s.socket), "prefill-inputs-")
-		session.inputMu.Unlock()
-		if err != nil {
-			return err
+		dir := filepath.Dir(s.socket)
+		if session.scratch != nil {
+			dir = session.scratch.Dir
 		}
+		if !s.admission.ManagedDisk || session.scratch != nil {
+			session.inputLog, err = os.CreateTemp(dir, "prefill-inputs-")
+		}
+		session.checkpointTooLarge = session.inputLog == nil
+		session.inputMu.Unlock()
 	}
 	stop := context.AfterFunc(stageCtx, func() {
 		_ = local.Close()
@@ -350,7 +372,12 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	if _, _, err := expectFrame(local, "ready"); err != nil {
 		return err
 	}
-	if err := writeFrame(stream, frame{Kind: "reserved", Stage: &info, Pipelined: true, DynamicContext: dynamic}, nil); err != nil {
+	var prefix *promptPrefix
+	info.PrefixCache = info.PrefixCache && dynamic && session.requester != ""
+	if info.PrefixCache {
+		prefix = s.prefixes.offer(session.requester)
+	}
+	if err := writeFrame(stream, frame{Kind: "reserved", Stage: &info, Pipelined: true, DynamicContext: dynamic, Prefix: prefix}, nil); err != nil {
 		return err
 	}
 	if s.info.Rank == 0 {
@@ -401,8 +428,19 @@ func (session *stageSession) captureInput(count int, raw []byte) error {
 		session.removeInputLog()
 		return nil
 	}
-	if err := writeFrame(session.inputLog, frame{Kind: "input", Count: count, Packed: packed}, body); err != nil {
-		return err
+	write := func() error {
+		return writeFrame(session.inputLog, frame{Kind: "input", Count: count, Packed: packed}, body)
+	}
+	var err error
+	if session.scratch != nil {
+		err = session.scratch.Write(int64(len(body))+inputRecordOverhead, write)
+	} else {
+		err = write()
+	}
+	if err != nil {
+		session.checkpointTooLarge = true
+		session.removeInputLog()
+		return nil
 	}
 	session.inputTokens += count
 	session.inputBytes += int64(len(body)) + inputRecordOverhead
@@ -412,6 +450,10 @@ func (session *stageSession) captureInput(count int, raw []byte) error {
 func (session *stageSession) sendInputs(stream stageStream, position int) error {
 	session.inputMu.Lock()
 	defer session.inputMu.Unlock()
+	if session.checkpointTooLarge {
+		_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
+		return writeFrame(stream, frame{Kind: "checkpoint_unavailable"}, nil)
+	}
 	if session.inputLog == nil || position != session.inputTokens {
 		return errors.New("stage input log does not cover the prompt")
 	}
@@ -441,6 +483,8 @@ func (session *stageSession) sendInputs(stream stageStream, position int) error 
 
 func (s *stageServer) checkpointCommand(session *stageSession, stream stageStream, message frame, payload []byte) error {
 	switch message.Kind {
+	case "prefix_save", "prefix_load":
+		return s.prefixCommand(session, stream, message, payload)
 	case "prepare_context":
 		if len(payload) != 0 || !session.dynamicContext {
 			return errors.New("unexpected context reservation")
@@ -566,7 +610,8 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 		if ingress && message.Kind == "release" && len(payload) == 0 {
 			return nil
 		}
-		if ingress && (message.Kind == "rebuild" || message.Kind == "prepare_context") {
+		if ingress && (message.Kind == "rebuild" || message.Kind == "prepare_context" ||
+			message.Kind == "prefix_save" || message.Kind == "prefix_load") {
 			if err := s.checkpointCommand(session, upstream, message, payload); err != nil {
 				return err
 			}

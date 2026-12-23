@@ -62,6 +62,8 @@ func (a assignment) stage() discovery.Stage {
 }
 
 type provisionedStage struct {
+	cacheDir            string
+	cacheBudget         int64
 	hybrid              *artifact.HybridLayout
 	contextLimit        int
 	reserveContext      func(context.Context, int) (io.Closer, error)
@@ -139,7 +141,8 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 						p.cacheHealth(nil)
 					}
 					telemetry.Placement(ctx, telemetry.PlacementLoading)
-					prepared := provisionedStage{root: root, stage: choice.stage(), claim: claim, model: choice.model}
+					prepared := provisionedStage{root: root, stage: choice.stage(), claim: claim, model: choice.model,
+						cacheDir: p.cache, cacheBudget: p.disk}
 					if choice.hub != nil {
 						prepared.selectedWeightBytes = weights
 						prepared.hybrid = choice.hub.Hybrid

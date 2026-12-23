@@ -45,6 +45,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	if !d.joinOnly {
 		mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
 		mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
+		mux.HandleFunc("GET /create/network.js", catalogui.ServeCreateScript)
 		mux.Handle("GET /create/wireguard-directory", d.admin.protect(http.HandlerFunc(d.downloadOwnerDirectory)))
 	}
 	mux.Handle("/enroll", d.admin.protect(d.onlyWhenJoining(join)))

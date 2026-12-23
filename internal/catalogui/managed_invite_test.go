@@ -45,7 +45,7 @@ func TestManagedInviteUI(t *testing.T) {
 	handler.ServeHTTP(page, httptest.NewRequest("GET", "/members", nil))
 	body := page.Body.String()
 	match := regexp.MustCompile(`name="token" value="([^"]+)"`).FindStringSubmatch(body)
-	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "Join requests") || !strings.Contains(body, "One approval grants both") || !strings.Contains(body, "Refresh connection settings") || !strings.Contains(body, directory.PrimaryURL) || strings.Contains(body, "LAN only · WireGuard is off") {
+	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "Join requests") || !strings.Contains(body, "Refresh connection settings") || !strings.Contains(body, directory.PrimaryURL) || strings.Contains(body, "LAN only · WireGuard is off") {
 		t.Fatal("missing controls")
 	}
 	post := func(params url.Values) *httptest.ResponseRecorder {

@@ -38,7 +38,7 @@ func TestVariantPreviewIsReadOnly(t *testing.T) {
 		if w.Code != tc.status {
 			t.Fatalf("action %s got %d", tc.action, w.Code)
 		}
-		if tc.action == "preview" && (!strings.Contains(w.Body.String(), "Placement preview") || strings.Contains(w.Body.String(), "Approve this revision")) {
+		if tc.action == "preview" && (!strings.Contains(w.Body.String(), "Model fit") || strings.Contains(w.Body.String(), "Approve this revision")) {
 			t.Fatal("unexpected preview controls")
 		}
 	}
@@ -50,11 +50,11 @@ func TestVariantPreviewIsReadOnly(t *testing.T) {
 
 func TestVariantTemplatePinsApproval(t *testing.T) {
 	rev := strings.Repeat("a", 40)
-	view := catalogView{Token: "secret", Searched: true, Variants: []artifact.Variant{{Repo: "org/test", Revision: rev}}, Previews: []comparison{{RoutePreview: artifact.RoutePreview{
+	view := catalogView{Token: "secret", AddOpen: true, Searched: true, Variants: []artifact.Variant{{Repo: "org/test", Revision: rev}}, Previews: []comparison{{RoutePreview: artifact.RoutePreview{
 		Model: artifact.HubInspection{Repo: "org/test", Revision: rev}, Route: []artifact.RouteStage{{Runtime: "llama.cpp", OS: "windows", Download: 1 << 30}}, Excluded: []string{"<untrusted>"},
 	}}}}
 	var buf bytes.Buffer
-	if err := page.ExecuteTemplate(&buf, "variants", view); err != nil {
+	if err := page.Execute(&buf, view); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"windows llama.cpp", "1.00 GiB", `name="revision" value="` + rev + `"`, `name="pick" value="org/test@` + rev + `"`, "&lt;untrusted&gt;"} {

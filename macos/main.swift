@@ -15,6 +15,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var agent = home.appendingPathComponent("Library/LaunchAgents/org.ai-inference-mesh.startup.lan-portal.plist")
     private lazy var logs = home.appendingPathComponent("Library/Logs/Mesh")
     private lazy var log = logs.appendingPathComponent("portal.log")
+    private lazy var updateLog = logs.appendingPathComponent("homebrew.log")
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let status = NSMenuItem()
     #if MESH_FORMULA
@@ -26,10 +27,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         && files.fileExists(atPath: "/opt/homebrew/Caskroom/ai-inference-mesh")
     #endif
     private var brewCheck: Process?
+    private var updateProgress: Timer?
     private var upgradeReady = false
     private var dailyUpdates: Bool { !UserDefaults.standard.bool(forKey: "DisableDailyBrewUpdates") }
     private let check = NSMenuItem()
     private let automatic = NSMenuItem()
+    private let showUpdateLog = NSMenuItem()
     private let launch = NSMenuItem()
     private let restart = NSMenuItem()
     private var child: Process?
@@ -44,7 +47,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshVersion() {
         release.title = "Mesh " + runningVersion
         let stable = URL(fileURLWithPath: "/opt/homebrew/opt/mesh-local/libexec/Mesh.app/Contents/Info.plist")
-        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix("/opt/homebrew/Cellar/mesh-local/"),
+        guard brewCheck == nil, Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix("/opt/homebrew/Cellar/mesh-local/"),
               let data = try? Data(contentsOf: stable),
               let info = try? PropertyListDecoder().decode(ReleaseInfo.self, from: data),
               info.MeshReleaseVersion != runningVersion else { return }
@@ -180,6 +183,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         #endif
+        if brewManaged {
+            add("Show Update Log", #selector(openUpdateLog), showUpdateLog)
+        }
         menu.addItem(.separator())
         add("Launch at Login", #selector(toggleLogin), launch)
         add("Login Items Settings…", #selector(settings))
@@ -211,8 +217,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         automatic.state = updates?.updater.automaticallyChecksForUpdates == true ? .on : .off
         #endif
         if brewManaged {
+            refreshUpdateProgress()
             check.isEnabled = brewCheck == nil && !upgradeReady
             automatic.state = dailyUpdates ? .on : .off
+            showUpdateLog.isEnabled = files.fileExists(atPath: updateLog.path)
         }
         launch.state = login.status == .enabled ? .on : .off
         launch.title = login.status == .requiresApproval ? "Approve in Login Items…" : "Launch at Login"
@@ -344,6 +352,20 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if dailyUpdates && Date().timeIntervalSince1970 - last >= 86400 { checkNow() }
     }
 
+    private func refreshUpdateProgress() {
+        guard brewCheck != nil, check.title != "Installing Homebrew Update…",
+              let log = try? FileHandle(forReadingFrom: updateLog) else { return }
+        defer { try? log.close() }
+        if let data = try? log.read(upToCount: 32768),
+           String(decoding: data, as: UTF8.self).contains("Mesh: Installing Homebrew update") {
+            check.title = "Installing Homebrew Update…"
+        }
+    }
+
+    @objc private func openUpdateLog() {
+        NSWorkspace.shared.open(updateLog)
+    }
+
     @objc private func checkNow() {
         #if !MESH_FORMULA
         guard brewManaged else { updates?.checkForUpdates(nil); return }
@@ -358,15 +380,17 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         task.standardInput = FileHandle.nullDevice
         do {
             try files.createDirectory(at: logs, withIntermediateDirectories: true)
-            let updateLog = logs.appendingPathComponent("homebrew.log")
             files.createFile(atPath: updateLog.path, contents: nil, attributes: [.posixPermissions: 0o600])
             let output = try FileHandle(forWritingTo: updateLog)
             defer { try? output.close() }
+            try output.truncate(atOffset: 0)
             task.standardOutput = output
             task.standardError = output
             task.terminationHandler = { [weak self] finished in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.updateProgress?.invalidate()
+                    self.updateProgress = nil
                     self.brewCheck = nil
                     switch finished.terminationStatus {
                     case 0: self.check.title = "Up to Date · Check Again"
@@ -379,7 +403,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             try task.run()
             brewCheck = task
-            check.title = "Checking Homebrew…"
+            check.title = "Checking for Updates…"
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refreshUpdateProgress() }
+            updateProgress = timer
+            RunLoop.main.add(timer, forMode: .common)
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "LastBrewCheck")
         } catch {
             check.title = "Homebrew Unavailable · Retry"

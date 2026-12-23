@@ -5,28 +5,21 @@
 {{if .Starting}}<meta http-equiv="refresh" content="2">{{end}}
 <title>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}} · AI Inference Mesh</title>
 {{template "device-styles"}}
+<script src="/create/network.js" defer></script>
 </head>
 <body>
 {{template "device-shell"}}<main id="main">
 <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span>{{if .Saved}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{if .Saved}}Settings{{else}}Create cluster{{end}}</span></nav>
 
 <h1>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}}</h1>
-{{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
 {{if .Starting}}<p role="status">Starting {{.Name}}…</p>
 {{else if .Saved}}
-  <form class="wide" id="resources" action="/create" method="post">
-    <input type="hidden" name="token" value="{{.Token}}">
-    <input type="hidden" name="action" value="resources">
-    {{template "worker-resources" .Resources}}
-    <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the local worker.</p>
-    <button type="submit">Save resource limits</button>
-  </form>
   <form class="wide section-gap" id="network-settings" action="/create" method="post">
-    <h2>Network address</h2>
-    {{if .WireGuard}}<p>WireGuard is selected.</p>{{else}}<p>LAN is selected.{{if .Directory.PrimaryURL}} The directory URL is saved. WireGuard is off. Select “WireGuard · Set up automatically” and apply network settings to start it. LAN workers will need a new WireGuard enrollment.{{else}} No WireGuard directory URL is saved.{{end}}</p>{{end}}
+    <h2>Network</h2>
+    <p><strong>{{if .WireGuard}}WireGuard{{else}}Local network (LAN){{end}}</strong>{{if and (not .WireGuard) .Directory.PrimaryURL}} · Directory URL saved for WireGuard setup{{end}}</p>
     <input type="hidden" name="token" value="{{.Token}}">
     {{if .WireGuardIP}}<p role="status">Tunnel address <strong>{{.WireGuardIP}}</strong> · {{if .TunnelBound}}Available locally{{else}}Unavailable locally. Start the tunnel before applying WireGuard.{{end}}</p>{{end}}
     {{if and .GrantExpiry .ManagedTunnel}}<p class="hint">Owner grant expires {{.GrantExpiry}}. Keep Mesh running for automatic renewal. macOS may ask for administrator approval.</p>{{else if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
@@ -48,6 +41,13 @@
     {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
   </form>
 </details>{{end}}
+  <form class="wide" id="resources" action="/create" method="post">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="action" value="resources">
+    <details class="details"{{if .Error}} open{{end}}><summary>Resource limits</summary>{{template "worker-resources" .Resources}}</details>
+    <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the local worker.</p>
+    <button type="submit">Save resource limits</button>
+  </form>
 {{else if not .Joined}}
   <form class="wide" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
@@ -67,6 +67,7 @@
     {{template "worker-resources" .Resources}}
     <button type="submit">Create cluster</button>
   </form>
+  {{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
 {{end}}
 {{define "directory-fields"}}
   {{if .Saved}}{{template "directory-origin" .Directory}}{{end}}
@@ -80,23 +81,24 @@
 {{define "directory-origin"}}
   <label for="directory-primary">WireGuard directory URL</label>
   <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-help">
-  <p class="hint" id="directory-help">Automatic setup requires this cluster’s HTTPS gateway URL without a path. Mesh manages the public key. With LAN selected, Mesh saves the URL without starting WireGuard.</p>
+  <p class="hint" id="directory-help">Use this cluster’s HTTPS gateway URL without a path. Mesh manages the public key during automatic setup.</p>
 {{end}}
 {{define "peer-address"}}
-  <label for="network">Peer network</label>
+  <label for="network">How devices connect</label>
   <select id="network" name="network">
-    <option value="lan" {{if not (or .WireGuard .ManagedTunnel)}}selected{{end}}>Automatic or manual IP</option>
+    <option value="lan" {{if not (or .WireGuard .ManagedTunnel)}}selected{{end}}>Local network (LAN)</option>
     {{if .CanManageTunnel}}<option value="managed" {{if .ManagedTunnel}}selected{{end}}>WireGuard · Set up automatically</option>{{end}}
     <option value="wireguard" {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
   </select>
-  {{if not .Saved}}{{template "directory-origin" .Directory}}
-  {{else if and .CanManageTunnel (not .Directory.AuthorityKey)}}
-    <label for="managed-primary">WireGuard directory URL</label>
-    <input type="url" id="managed-primary" name="directory_primary" value="{{.Directory.PrimaryURL}}" placeholder="https://directory.example.com">
-    <p class="hint">Apply network settings to save this URL. Select automatic setup to enable WireGuard.</p>
-  {{else if .Directory.Configured}}<p><strong>WireGuard directory URL</strong><br><code>{{.Directory.PrimaryURL}}</code></p>{{end}}
-  {{if .CanManageTunnel}}<p class="hint">Automatic setup stores the authority in Keychain, verifies gateway access and installs the owner tunnel. Approve the macOS prompts. New authorities need an authorized directory registrar.</p>{{end}}
-  <details class="details" {{if and .WireGuard (not .ManagedTunnel)}}open{{end}}><summary>Existing WireGuard tunnel</summary>
+  {{if .CanManageTunnel}}<p class="hint">Choose WireGuard for devices on different networks.</p>{{end}}
+  {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey)) .Directory.Configured}}
+  <details class="details" data-directory-fields{{if or .WireGuard .ManagedTunnel .Error}} open{{end}}>
+    <summary>WireGuard directory</summary>
+    {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey))}}{{template "directory-origin" .Directory}}
+    {{else}}<p><code>{{.Directory.PrimaryURL}}</code></p>{{end}}
+  </details>
+  {{end}}
+  <details class="details" data-existing-tunnel{{if and .WireGuard (not .ManagedTunnel)}} open{{end}}><summary>Existing WireGuard tunnel</summary>
   <label for="wireguard-ip">WireGuard IPv4 address</label>
   <input id="wireguard-ip" name="wireguard_ip" value="{{.WireGuardIP}}" placeholder="10.77.0.10" aria-describedby="wireguard-ip-hint"{{if and .PeerIPError .WireGuard}} aria-invalid="true"{{end}}>
   <p class="hint" id="wireguard-ip-hint">For WireGuard, start the tunnel and enter the IPv4 address it assigns to this device.</p></details>

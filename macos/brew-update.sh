@@ -24,6 +24,7 @@ outdated=$("$brew" outdated --quiet --cask ai-inference-mesh) || {
 # Homebrew can fail during unrelated post-upgrade maintenance after it
 # has already replaced the app. Check the receipt and bundle in either case.
 result=0
+echo 'Mesh: Installing Homebrew update'
 "$brew" upgrade --cask "$cask" || result=$?
 after=$("$brew" list --cask --versions ai-inference-mesh)
 [[ -n "$after" && "$before" != "$after" && -x "$app/Contents/MacOS/Mesh" ]]

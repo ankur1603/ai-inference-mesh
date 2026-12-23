@@ -24,6 +24,7 @@ outdated=$("$brew" outdated --quiet --formula mesh-local) || {
 # Homebrew can fail during unrelated post-upgrade maintenance after it
 # has already replaced the app. Check the receipt and bundle in either case.
 result=0
+echo 'Mesh: Installing Homebrew update'
 "$brew" upgrade --formula "$formula" || result=$?
 after=$("$brew" list --formula --versions mesh-local)
 [[ -n "$after" && "$before" != "$after" && -x "$app/Contents/MacOS/Mesh" ]]

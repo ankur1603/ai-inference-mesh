@@ -4,6 +4,7 @@ import (
 	"ai-inference-mesh/internal/inference"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -61,7 +62,7 @@ func TestCallContract(t *testing.T) {
 	exchange(t, toolDefinition+`,"parallel_tool_calls":false`, testCall+testCall, "stop", 502)
 	exchange(t, toolDefinition, testCall, "length", 502)
 	exchange(t, toolDefinition, testCall+"extra", "stop", 502)
-	exchange(t, toolDefinition, strings.Replace(testCall, "read_fixture", "other", 1), "stop", 502)
+	exchange(t, toolDefinition, strings.Replace(testCall, "read_fixture", "other", 1), "stop", 422)
 	exchange(t, toolDefinition, strings.Replace(testCall, `"README.md"`, "5", 1), "stop", 502)
 	exchange(t, toolDefinition+`,"tool_choice":"required"`, "plain text", "stop", 502)
 	exchange(t, `"tool_choice":"required"`, "", "stop", 400)
@@ -71,6 +72,138 @@ func TestCallContract(t *testing.T) {
 	if s := exchange(t, toolDefinition, "ordinary answer", "stop", 200); !strings.Contains(s, "ordinary answer") {
 		t.Fatal(s)
 	}
+}
+
+func TestBenchmarkToolReplies(t *testing.T) {
+	raw, err := os.ReadFile("testdata/benchmark_tool_replies.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies map[string]string
+	if err := json.Unmarshal(raw, &replies); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		fixture, tool, path string
+		count               int
+	}{
+		{"opencode-fix", "edit", "clean.py", 1},
+		{"opencode-feature", "read", "filters.py", 2},
+		{"pydantic-fix", "replace_text", "clean.py", 1},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			definitions := `"tools":[{"type":"function","function":{"name":"` + tc.tool + `"}}]`
+			data := exchange(t, definitions, replies[tc.fixture], "stop", 200)
+			var result completion
+			if err := json.Unmarshal([]byte(data), &result); err != nil {
+				t.Fatal(err)
+			}
+			choice := result.Choices[0]
+			if *choice.FinishReason != "tool_calls" || choice.Message.Content != "" || len(choice.Message.ToolCalls) != tc.count ||
+				choice.Message.ToolCalls[0].Function.Name != tc.tool ||
+				!strings.Contains(choice.Message.ToolCalls[0].Function.Arguments, tc.path) {
+				t.Fatal(data)
+			}
+			sse := exchange(t, definitions+`,"stream":true`, replies[tc.fixture], "stop", 200)
+			if !strings.Contains(sse, `"finish_reason":"tool_calls"`) || !strings.Contains(sse, `"index":0`) ||
+				strings.Contains(sse, `"content"`) || strings.Count(sse, `"type":"function"`) != tc.count {
+				t.Fatal(sse)
+			}
+		})
+	}
+}
+
+func TestToolExamplesStayText(t *testing.T) {
+	for _, answer := range []string{
+		"An inline example is `" + testCall + "`.",
+		"An example:\n\n```xml\n" + testCall + "\n```",
+		"An example:\n\n~~~~xml\n~~~\n" + testCall + "\n~~~~",
+		"An example:\n\n> " + testCall,
+		"An example:\n\n    " + testCall,
+		"An example:\n\n" + testCall + "\n\nThis illustrates the syntax.",
+	} {
+		data := exchange(t, toolDefinition, answer, "stop", 200)
+		var result completion
+		if err := json.Unmarshal([]byte(data), &result); err != nil {
+			t.Fatal(err)
+		}
+		choice := result.Choices[0]
+		if *choice.FinishReason != "stop" || string(choice.Message.Content) != answer || len(choice.Message.ToolCalls) != 0 {
+			t.Fatal(data)
+		}
+	}
+	preamble := "I'll inspect the fixture.\n\n"
+	exchange(t, toolDefinition, preamble+strings.Replace(testCall, "read_fixture", "other", 1), "stop", 422)
+	exchange(t, toolDefinition, preamble+strings.Replace(testCall, `"read_fixture"`, "read_fixture", 1), "stop", 502)
+	exchange(t, toolDefinition, preamble+strings.Replace(testCall, `"README.md"`, "5", 1), "stop", 502)
+	exchange(t, toolDefinition, preamble+testCall, "length", 502)
+	exchange(t, toolDefinition+`,"parallel_tool_calls":false`, preamble+testCall+"\n"+testCall, "stop", 502)
+}
+
+func TestUnavailableToolRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, unknown, second, finish string
+		status                        int
+		stream                        bool
+	}{
+		{"stream valid call", strings.Replace(testCall, "read_fixture", "glob", 1), testCall, "tool_calls", 200, true},
+		{"native call then final answer", "<tool_call>\n<function=glob>\n</function>\n</tool_call>", "The file has already been updated.", "stop", 200, false},
+		{"discard invalid batch", testCall + strings.Replace(testCall, "read_fixture", "glob", 1), "The file has already been updated.", "stop", 200, true},
+		{"unknown again", strings.Replace(testCall, "read_fixture", "glob", 1), strings.Replace(testCall, "read_fixture", "other", 1), "", 422, true},
+		{"invalid arguments on retry", strings.Replace(testCall, "read_fixture", "glob", 1), strings.Replace(testCall, `"README.md"`, "5", 1), "", 422, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var prompts []string
+			handler := New("test-model", generatorFunc(func(_ context.Context, r inference.Request, emit func(inference.Event) error) error {
+				prompts = append(prompts, r.Messages[0].Content)
+				answer := "Uncommitted first attempt.\n\n" + tc.unknown
+				if len(prompts) > 1 {
+					answer = tc.second
+				}
+				return emit(inference.Event{Text: answer, FinishReason: "stop"})
+			}))
+			body := fmt.Sprintf(`{"model":"test-model","messages":[{"role":"user","content":"test"}],"stream":%t,%s}`, tc.stream, toolDefinition)
+			r := httptest.NewRequest("POST", "http://localhost/v1/chat/completions", strings.NewReader(body))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			response := w.Body.String()
+			if len(prompts) != 2 || strings.Contains(prompts[0], "previous reply") ||
+				!strings.Contains(prompts[1], `called "glob"`) || !strings.Contains(prompts[1], "are: read_fixture.") ||
+				w.Code != tc.status || strings.Contains(response, "Uncommitted") {
+				t.Fatalf("attempts=%d HTTP %d: %s", len(prompts), w.Code, response)
+			}
+			if tc.status == 422 {
+				if !strings.Contains(response, `"code":"tool_retry_exhausted"`) || w.Flushed {
+					t.Fatal(response)
+				}
+			} else if !strings.Contains(response, `"finish_reason":"`+tc.finish+`"`) ||
+				(tc.finish == "stop" && strings.Contains(response, `"tool_calls"`)) {
+				t.Fatal(response)
+			}
+		})
+	}
+}
+
+func TestQwenNativeToolCall(t *testing.T) {
+	definitions := `"tools":[{"type":"function","function":{"name":"edit","parameters":{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"},"line":{"type":"integer"},"flags":{"type":"array","items":{"type":"boolean"}}},"required":["path","text","line","flags"],"additionalProperties":false}}}]`
+	block := "I'll edit the fixture.\n\n<tool_call>\n<function=edit>\n" +
+		"<parameter=path>\n123\n</parameter>\n" +
+		"<parameter=text>\n    first\n    second\n</parameter>\n" +
+		"<parameter=line>\n3\n</parameter>\n" +
+		"<parameter=flags>\n[true, false]\n</parameter>\n</function>\n</tool_call>"
+	data := exchange(t, definitions, block, "stop", 200)
+	var result completion
+	if err := json.Unmarshal([]byte(data), &result); err != nil {
+		t.Fatal(err)
+	}
+	calls := result.Choices[0].Message.ToolCalls
+	const want = `{"flags":[true,false],"line":3,"path":"123","text":"    first\n    second"}`
+	if len(calls) != 1 || calls[0].Function.Arguments != want {
+		t.Fatal(data)
+	}
+	exchange(t, definitions, strings.Replace(block, "<parameter=line>\n3", "<parameter=line>\nno", 1), "stop", 502)
+	exchange(t, definitions, strings.Replace(block, "</function>", "<parameter=line>\n4\n</parameter>\n</function>", 1), "stop", 502)
 }
 
 func TestResultCorrelation(t *testing.T) {
@@ -106,9 +239,11 @@ func TestHarnessClients(t *testing.T) {
 	}
 	server := httptest.NewServer(New("test-model", generatorFunc(func(_ context.Context, r inference.Request, emit func(inference.Event) error) error {
 		last := r.Messages[len(r.Messages)-1].Content
-		answer := testCall
+		answer := "I'll inspect the fixture.\n\n" + testCall
 		if strings.Contains(last, "<tool_response>") && strings.Contains(last, "fixture_753") {
 			answer = "fixture_753"
+		} else if !strings.Contains(r.Messages[0].Content, `called "glob"`) {
+			answer = strings.Replace(testCall, "read_fixture", "glob", 1)
 		}
 		return emit(inference.Event{Text: answer, FinishReason: "stop", PromptTokens: 10, CompletionTokens: 3})
 	})))

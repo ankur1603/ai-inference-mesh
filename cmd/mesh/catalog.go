@@ -222,12 +222,13 @@ func freshStageLookup(node *discovery.Node) peerstage.StageLookup {
 }
 
 type catalogAPI struct {
-	store          *cluster.Store
-	lookup         peerstage.StageLookup
-	refresh        peerstage.StageLookup
-	credentials    peerstage.Credentials
-	checkpointRoot string
-	checkpointTTL  time.Duration
+	store             *cluster.Store
+	lookup            peerstage.StageLookup
+	refresh           peerstage.StageLookup
+	credentials       peerstage.Credentials
+	checkpointRoot    string
+	checkpointTTL     time.Duration
+	checkpointScratch *artifact.StageScratch
 }
 
 func wakeStageLookup(node *discovery.Node, ready peerstage.StageLookup) peerstage.StageLookup {
@@ -277,7 +278,8 @@ func (api catalogAPI) Resolve(alias string) (localapi.Generator, error) {
 	for _, model := range cat.Body.Models {
 		if model.Alias == alias && model.Capability == "" {
 			manifest := bundle.Manifest{Digest: model.Bundle, Stages: model.Stages}
-			return peerstage.NewCatalogRouter(alias, manifest, api.lookup, api.refresh, api.credentials, api.checkpointRoot, api.checkpointTTL), nil
+			router := peerstage.NewCatalogRouter(alias, manifest, api.lookup, api.refresh, api.credentials, api.checkpointRoot, api.checkpointTTL)
+			return router.WithCheckpointScratch(api.checkpointScratch), nil
 		}
 	}
 	return nil, localapi.ErrModelNotFound

@@ -18,6 +18,7 @@ type infrastructure struct {
 	artifactProgress         *prometheus.GaugeVec
 	artifactDownloaded       prometheus.Counter
 	artifactEvents           *prometheus.CounterVec
+	cacheDisk                *prometheus.GaugeVec
 }
 
 func newInfrastructure(registry *prometheus.Registry) infrastructure {
@@ -64,13 +65,24 @@ func newInfrastructure(registry *prometheus.Registry) infrastructure {
 		artifactDownloaded: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "mesh_artifact_download_bytes_total", Help: "Bytes written by the stage downloader, including partial downloads.",
 		}),
+		cacheDisk: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "mesh_worker_cache_disk_bytes", Help: "Managed model cache byte budget, actual bytes, temporary bytes, and orphaned temporary bytes.",
+		}, []string{"kind"}),
 	}
 	registry.MustRegister(m.hostUsage, m.hostAvailable, m.kvLive, m.kvPeak, m.rtt, m.packetLoss,
-		m.connections, m.peerStreams, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded, m.artifactEvents)
+		m.connections, m.peerStreams, m.poolReuse, m.packets, m.placement, m.artifactProgress, m.artifactDownloaded, m.artifactEvents, m.cacheDisk)
 	for _, path := range []string{"direct", "relay"} {
 		m.peerStreams.WithLabelValues("activation", path)
 	}
 	return m
+}
+
+func WorkerCacheDisk(ctx context.Context, allocated, used, temporary, orphaned int64) {
+	if rt := runtimeFrom(ctx); rt != nil {
+		for kind, bytes := range map[string]int64{"allocated": allocated, "used": used, "temporary": temporary, "orphaned": orphaned} {
+			rt.infra.cacheDisk.WithLabelValues(kind).Set(float64(bytes))
+		}
+	}
 }
 
 func PeerStream(ctx context.Context, purpose, path string) {

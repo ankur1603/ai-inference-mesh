@@ -857,6 +857,38 @@
       },
       "panels": [
         {
+          "id": 103,
+          "title": "Managed cache disk by node",
+          "type": "timeseries",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mesh-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 83,
+            "w": 24,
+            "h": 8
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "mesh_worker_cache_disk_bytes",
+              "instant": false,
+              "legendFormat": "{{node}} {{kind}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {},
+          "description": "Configured cache allocation and logical bytes used. Temporary bytes include prompt snapshots and recovery files. Orphaned bytes are abandoned scratch files that Mesh could not remove."
+        },
+        {
           "id": 28,
           "title": "Activation streams opened by path",
           "type": "timeseries",

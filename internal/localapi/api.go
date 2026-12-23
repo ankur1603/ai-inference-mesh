@@ -137,9 +137,14 @@ type chatRequest struct {
 }
 
 type usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens     int          `json:"prompt_tokens"`
+	CompletionTokens int          `json:"completion_tokens"`
+	TotalTokens      int          `json:"total_tokens"`
+	PromptDetails    *promptUsage `json:"prompt_tokens_details,omitempty"`
+}
+
+type promptUsage struct {
+	CachedTokens int `json:"cached_tokens"`
 }
 
 type completion struct {
@@ -339,7 +344,11 @@ func stream(w http.ResponseWriter, r *http.Request, generator *chatPlan, request
 }
 
 func tokenUsage(event inference.Event) *usage {
-	return &usage{event.PromptTokens, event.CompletionTokens, event.PromptTokens + event.CompletionTokens}
+	result := &usage{PromptTokens: event.PromptTokens, CompletionTokens: event.CompletionTokens, TotalTokens: event.PromptTokens + event.CompletionTokens}
+	if event.CachedPromptTokens > 0 {
+		result.PromptDetails = &promptUsage{CachedTokens: event.CachedPromptTokens}
+	}
+	return result
 }
 
 func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
@@ -357,6 +366,13 @@ func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
 			"requested_output_tokens": overflow.CompletionTokens,
 			"context_limit":           overflow.Limit,
 		}})
+		return
+	}
+	var retry *toolRetryError
+	if errors.As(err, &retry) {
+		// The model already received a corrective turn. A retryable server
+		// status would make clients repeat the same failed request.
+		writeError(w, http.StatusUnprocessableEntity, "server_error", "tool_retry_exhausted", retry.Error())
 		return
 	}
 	if errors.Is(err, errInvalidOutput) {

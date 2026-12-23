@@ -131,6 +131,9 @@ func (j *joining) startWireGuardBootstrap() {
 			grant, err = j.tunnel.BootstrapGrant(ctx, setup, ticket)
 			if err == nil && grant != nil {
 				attemptedInstall = true
+				j.mu.Lock()
+				j.bootstrapMessage = ""
+				j.mu.Unlock()
 				err = j.tunnel.Install(ctx, setup, grant)
 				ready = err == nil
 			}

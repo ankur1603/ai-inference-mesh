@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/checkpoint"
 	"ai-inference-mesh/internal/inference"
 	"ai-inference-mesh/internal/telemetry"
@@ -25,16 +26,23 @@ import (
 
 // Router coordinates a request across an ordered set of provider candidates.
 type Router struct {
-	model          string
-	bundle         string
-	candidates     func(context.Context) ([][]string, error)
-	refresh        StageLookup
-	credentials    Credentials
-	checkpointRoot string
-	checkpointTTL  time.Duration
+	model             string
+	bundle            string
+	candidates        func(context.Context) ([][]string, error)
+	refresh           StageLookup
+	credentials       Credentials
+	checkpointRoot    string
+	checkpointTTL     time.Duration
+	checkpointScratch *artifact.StageScratch
 }
 
 var requestorCheckpoints = semaphore.NewWeighted(maxRouteCheckpoint)
+
+// WithCheckpointScratch accounts for recovery files in the worker cache.
+func (r *Router) WithCheckpointScratch(scratch *artifact.StageScratch) *Router {
+	r.checkpointScratch = scratch
+	return r
+}
 
 func NewRouter(model string, slots []string, credentials Credentials, checkpointRoot string, checkpointTTL time.Duration) (*Router, error) {
 	if len(slots) < 2 {
@@ -60,9 +68,11 @@ func NewRouter(model string, slots []string, credentials Credentials, checkpoint
 }
 
 type route struct {
-	links     []*link
-	stages    []stageInfo
-	addresses []string
+	links        []*link
+	stages       []stageInfo
+	addresses    []string
+	prefixChunks bool
+	cachedTokens int
 }
 
 func (p *route) close() {
@@ -323,20 +333,26 @@ func (r *Router) reservePeer(ctx context.Context, address string, request frame)
 	}
 	peer.pipelined = ready.Pipelined
 	peer.dynamicContext = ready.DynamicContext
+	peer.prefix = ready.Prefix
 	return peer, *ready.Stage, nil
 }
 
-// Use the same chunk boundaries for the initial prefill and its replay.
-func prefillChunks(tokens []int) iter.Seq[[]int] {
+// Use the same chunk boundaries for saved prefixes, prefill and recovery.
+func routePrefillChunks(tokens []int, start int, prefixChunks bool) iter.Seq[[]int] {
 	return func(yield func([]int) bool) {
-		if len(tokens) == 0 {
+		if start >= len(tokens) {
 			return
 		}
-		for offset := 0; offset < len(tokens)-1; offset += maxChunk {
-			end := min(offset+maxChunk, len(tokens)-1)
+		for offset := start; offset < len(tokens)-1; {
+			size := maxChunk
+			if prefixChunks && offset < maxPrefix {
+				size = prefixStride
+			}
+			end := min(offset+size, len(tokens)-1)
 			if !yield(tokens[offset:end]) {
 				return
 			}
+			offset = end
 		}
 		yield(tokens[len(tokens)-1:])
 	}
@@ -352,6 +368,10 @@ func (p *route) supportsPipeline() bool {
 }
 
 func (p *route) prefill(request inference.Request) ([]int, frame, error) {
+	return p.prefillWithCache(request, true)
+}
+
+func (p *route) prefillWithCache(request inference.Request, useCache bool) ([]int, frame, error) {
 	first := p.links[0]
 	first.deadline()
 	if err := writeFrame(first.stream, frame{Kind: "tokenize", Messages: request.Messages}, nil); err != nil {
@@ -367,13 +387,36 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 	}
 	var result frame
 	pipeline := p.supportsPipeline()
-	position := 0
-	for chunk := range prefillChunks(prompt.Tokens) {
+	p.prefixChunks = useCache && !slices.ContainsFunc(p.stages, func(stage stageInfo) bool { return !stage.PrefixCache })
+	p.cachedTokens = 0
+	saveAt := 0
+	if p.prefixChunks {
+		saveAt = min((length-1)/prefixStride*prefixStride, maxPrefix)
+		if prefix := p.matchPrefix(prompt.Tokens); prefix != nil {
+			loaded, err := p.prefixOperation("prefix_load", *prefix)
+			if err != nil {
+				return nil, frame{}, errors.Join(errPrefixMiss, err)
+			}
+			if !loaded {
+				return nil, frame{}, errPrefixMiss
+			}
+			p.cachedTokens = prefix.Tokens
+		}
+	}
+	position := p.cachedTokens
+	for chunk := range routePrefillChunks(prompt.Tokens, position, p.prefixChunks) {
 		position += len(chunk)
-		// The final singleton is a synchronous barrier for all earlier chunks.
-		result, err = p.sendStep(frame{Kind: "forward", Tokens: chunk, Count: len(chunk), Sample: position == length, Prefill: true, Pipelined: pipeline && position < length})
+		// Snapshot only after every stage has finished the prefix. The last
+		// token is also a barrier and always goes through the sampler.
+		save := position == saveAt
+		result, err = p.sendStep(frame{Kind: "forward", Tokens: chunk, Count: len(chunk), Sample: position == length, Prefill: true, Pipelined: pipeline && position < length && !save})
 		if err != nil {
 			return nil, frame{}, err
+		}
+		if save {
+			if _, err := p.prefixOperation("prefix_save", prefixFor(prompt.Tokens[:position])); err != nil {
+				return nil, frame{}, errors.Join(errPrefixMiss, err)
+			}
 		}
 	}
 	return prompt.Tokens, result, nil
@@ -460,6 +503,19 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 	defer func() { p.close() }()
 	_, prefillDone := telemetry.Start(ctx, "route.prefill")
 	tokens, next, err := p.prefill(request)
+	if errors.Is(err, errPrefixMiss) {
+		// Cache I/O can fail or an entry can change after reservation. Some
+		// stages may have loaded it already, so start on a fresh route.
+		releaseRoute(p.links)
+		p.close()
+		replacement, reserveErr := r.reserve(ctx, request, nil, seed)
+		if reserveErr == nil {
+			p = replacement
+			tokens, next, err = p.prefillWithCache(request, false)
+		} else {
+			err = reserveErr
+		}
+	}
 	var failed *failedStage
 	excluded := make(map[string]bool)
 	for attempt := 0; attempt < 3 && err != nil && ctx.Err() == nil && errors.As(err, &failed); attempt++ {
@@ -487,11 +543,12 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 			break
 		}
 		p = replacement
-		tokens, next, err = p.prefill(request)
+		tokens, next, err = p.prefillWithCache(request, false)
 	}
 	position := len(tokens)
 	prefillDetails := []telemetry.Attr{
 		telemetry.Int("prompt_tokens", position),
+		telemetry.Int("cached_prompt_tokens", p.cachedTokens),
 		telemetry.String("pipeline_supported", fmt.Sprint(p.supportsPipeline())),
 	}
 	var overflow *inference.ContextLengthError
@@ -515,15 +572,33 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 	var dir string
 	budget := checkpointBudget(p.stages, position)
 	if next.Event != nil && next.Event.FinishReason == "" && r.checkpointRoot != "" && budget > 0 && requestorCheckpoints.TryAcquire(budget) {
-		defer requestorCheckpoints.Release(budget)
-		dir, err = os.MkdirTemp(r.checkpointRoot, "session-")
-		if err != nil {
-			return fmt.Errorf("create requestor checkpoint: %w", err)
+		save := func() error {
+			path, err := os.MkdirTemp(r.checkpointRoot, "session-")
+			if err != nil {
+				return fmt.Errorf("create requestor checkpoint: %w", err)
+			}
+			dir = path
+			lease = checkpoint.NewLease(dir, r.checkpointTTL)
+			return saveRouteCheckpoint(ctx, p, dir, tokens, lease)
 		}
-		lease = checkpoint.NewLease(dir, r.checkpointTTL)
-		defer lease.Close()
-		if err := saveRouteCheckpoint(ctx, p, dir, tokens, lease); err != nil {
-			return err
+		var saveErr error
+		if r.checkpointScratch != nil {
+			saveErr = r.checkpointScratch.Write(budget, save)
+		} else {
+			saveErr = save()
+		}
+		if saveErr == nil {
+			defer requestorCheckpoints.Release(budget)
+			defer lease.Close()
+		} else {
+			requestorCheckpoints.Release(budget)
+			if lease != nil {
+				lease.Close()
+				dir, lease = "", nil
+			}
+			if !errors.Is(saveErr, errCheckpointUnavailable) && !errors.Is(saveErr, artifact.ErrCacheFull) {
+				return saveErr
+			}
 		}
 	}
 
@@ -537,6 +612,7 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 			return errors.New("egress returned an invalid token event")
 		}
 		next.Event.PromptTokens = position
+		next.Event.CachedPromptTokens = p.cachedTokens
 		token := next.Token
 		next.Event.TokenID = &token
 		if err := emit(*next.Event); err != nil {

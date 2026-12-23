@@ -126,7 +126,16 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 	args = append(args, w.options...)
 	var pending pendingContextLeases
 	defer pending.close()
-	admission := peerstage.ContextAdmission{Reserve: prepared.reserveContext, Retain: pending.retain}
+	admission := peerstage.ContextAdmission{Reserve: prepared.reserveContext, Retain: pending.retain, ManagedDisk: prepared.cacheDir != ""}
+	if admission.ManagedDisk {
+		scratch, err := artifact.OpenStageScratch(ctx, prepared.cacheDir, prepared.cacheBudget)
+		if err == nil {
+			defer scratch.Close()
+			admission.Scratch = scratch
+		} else if ctx.Err() == nil {
+			log.Printf("stage scratch unavailable for %s stage %d: %v", model, rank, err)
+		}
+	}
 	return serveStageProcess(ctx, w.python, args, slots, func(ctx context.Context, socket string) error {
 		stageCtx, stop := context.WithCancel(ctx)
 		defer stop()

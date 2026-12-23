@@ -15,22 +15,26 @@
     const s = entry.stage;
     const labels = {claimed:"Assigned", preparing:"Checking cache", downloading:"Downloading",
       prepared:s.reason === "verified_cache" ? "Cached · loading" : "Downloaded · loading",
-      failed:"Failed", transfer_incomplete:"Download interrupted", cached:"Cached", draining:"Unloading",
+      failed:"Stage setup failed", transfer_incomplete:"Download interrupted · waiting to retry", cached:"Cached", draining:"Unloading",
       evicted:"Cache reclaimed"};
     if (!Object.hasOwn(labels, s.action)) return null;
     const age = Date.now() - Date.parse(entry.time);
     if (!Number.isFinite(age) || age > 300000 || age < -60000) return null;
     const stale = age > 30000;
-    let text = worker + " · " + (stale ? "Last report · " : "") + labels[s.action];
-    if (s.action === "failed" && s.reason) text += " · " + s.reason.replaceAll("_", " ");
+    const title = (stale ? "Last report · " : "") + labels[s.action] + " on " + worker;
     const bytes = s.transfer_bytes || 0, total = s.expected_bytes || 0, reused = s.reused_bytes || 0;
     const downloading = s.action === "downloading";
     const known = downloading && total > 0 && bytes <= total;
-    if (bytes || reused) text += " · " + size(bytes + reused);
-    if (known) text += " of ~" + size(total + reused) + " · " + Math.min(99, Math.floor(100 * (bytes + reused) / (total + reused))) + "%";
-    if (reused) text += " · " + size(reused) + " verified from previous download";
-    if (stale) text += " · " + Math.floor(age / 1000) + "s ago";
-    const line = element("div", text, "transfer-line");
+    const detail = [];
+    if (known) detail.push(size(bytes + reused) + " of ~" + size(total + reused) + " · " +
+      Math.min(99, Math.floor(100 * (bytes + reused) / (total + reused))) + "%");
+    else if (bytes || reused) detail.push(size(bytes + reused) + " downloaded");
+    if (reused) detail.push(size(reused) + " reused from verified cache");
+    if (stale) detail.push(Math.floor(age / 1000) + "s ago");
+    if (s.action === "failed" && s.reason) detail.push(s.reason.replaceAll("_", " "));
+    const line = element("div", "", "transfer-line");
+    line.append(element("strong", title));
+    if (detail.length) line.append(element("p", detail.join(" · "), "hint"));
     if (downloading && !stale) {
       const bar = element("progress");
       bar.setAttribute("aria-label", worker + " stage download");
@@ -64,12 +68,23 @@
             const entry = worker.entries.find(e => e.stage.rank === Number(node.dataset.rank));
             if (!entry) continue;
             const line = activity(worker.worker, entry);
-            if (line) node.querySelector("[data-transfer]").append(line);
+            if (line) {
+              node.querySelector("[data-transfer]").append(line);
+              if (["claimed", "preparing", "downloading", "prepared", "transfer_incomplete"].includes(entry.stage.action) &&
+                  Date.now() - Date.parse(entry.time) <= 30000 && node.dataset.state === "No providers found") {
+                node.querySelector("[data-stage-label]").hidden = true;
+                node.querySelector("[data-stage-reason]").hidden = true;
+              }
+            }
           }
         }
       } catch {
         for (const node of pending) node.querySelector("[data-transfer]").textContent = "Download diagnostics unavailable";
       }
+    }
+    const modelState = model.querySelector('[data-model-state="Missing coverage"]');
+    if (modelState && pending.some(node => node.querySelector("[data-stage-label][hidden]"))) {
+      modelState.textContent = "Preparing model";
     }
     if (summary) {
       const link = element("a", "Stage details");
@@ -80,19 +95,20 @@
         const peers = [...stage.querySelectorAll(".quic-peer-heading strong")].map(n => n.textContent);
         row.append(element("strong", "Stage " + stage.dataset.rank));
         const transfer = stage.querySelector("[data-transfer]");
-        const reason = stage.querySelector("[data-stage-reason]");
+        const reason = stage.querySelector("[data-stage-reason]:not([hidden])");
+        const label = stage.querySelector("[data-stage-label]:not([hidden])")?.textContent;
         if (reason || transfer?.textContent) {
           const detail = element("div");
-          detail.append(element("span", state, "muted"));
+          if (label) detail.append(element("span", label, "muted"));
           if (reason) detail.append(reason);
           if (transfer?.textContent) detail.append(transfer);
           row.append(detail);
         }
-        else row.append(element("span", [state, ...peers].join(" · "), state === "Ready" ? "ready" : "muted"));
+        else row.append(element("span", [label || state, ...peers].join(" · "), state === "Ready" ? "ready" : "muted"));
         return row;
       });
       const warning = model.querySelector(".stage-warning");
-      box.replaceChildren(...rows, ...(warning ? [warning] : []), link);
+      if (!box.contains(document.activeElement)) box.replaceChildren(...rows, ...(warning ? [warning] : []), link);
     } else if (!box.contains(document.activeElement)) {
       const expanded = [...box.querySelectorAll("details")].map(node => node.open);
       model.querySelectorAll("details").forEach((node, i) => { node.open = !!expanded[i]; });

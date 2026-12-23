@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"ai-inference-mesh/internal/inference"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -192,7 +194,7 @@ func (p *chatPlan) instructions(r chatRequest) (string, error) {
 		if p.required {
 			prompt += " You must call a function."
 		}
-		prompt += "\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" + definitions.String() + "</tools>\n\nFor each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{\"name\": <function-name>, \"arguments\": <args-json-object>}\n</tool_call>\nStart each function request with the literal <tool_call> tag and end it with </tool_call>. Never output bare function JSON. After receiving a tool result, answer the user directly."
+		prompt += "\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n" + definitions.String() + "</tools>\n\nWhen you need a tool, reply with only one or more function call blocks. Each block starts on a new line and contains valid JSON. Example syntax:\n<tool_call>\n{\"name\": \"tool_name\", \"arguments\": {}}\n</tool_call>\nUse the actual tool name as a quoted JSON string and include arguments that match its schema. After a tool result, call another tool if needed or give the final answer."
 	}
 	if r.Format != nil && r.Format.Type != "text" {
 		switch r.Format.Type {
@@ -250,6 +252,9 @@ func history(input []chatMessage) ([]inference.Message, error) {
 				seen[call.ID] = true
 				pending[call.ID] = f.Name
 				data, _ := json.Marshal(invocation{f.Name, json.RawMessage(f.Arguments)})
+				if content != "" {
+					content += "\n\n"
+				}
 				content += openCall + "\n" + string(data) + "\n" + closeCall
 			}
 		case "tool":
@@ -296,16 +301,29 @@ func (p *chatPlan) parseCalls(text string) ([]toolCall, error) {
 		if !ok || p.single && len(calls) > 0 || len(calls) >= 128 {
 			return nil, errInvalidOutput
 		}
-		decoder := json.NewDecoder(strings.NewReader(rest))
-		decoder.DisallowUnknownFields()
 		var in invocation
-		if decoder.Decode(&in) != nil {
+		rest = strings.TrimSpace(rest)
+		if strings.HasPrefix(rest, "<function=") {
+			var err error
+			in, rest, err = p.parseQwenCall(rest)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			decoder := json.NewDecoder(strings.NewReader(rest))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&in) != nil {
+				return nil, errInvalidOutput
+			}
+			rest = rest[decoder.InputOffset():]
+		}
+		suffix, ok := strings.CutPrefix(strings.TrimSpace(rest), closeCall)
+		schema, allowed := p.allowed[in.Name]
+		if !ok || !functionName.MatchString(in.Name) || !validJSON(string(in.Arguments), true, schema) {
 			return nil, errInvalidOutput
 		}
-		suffix, ok := strings.CutPrefix(strings.TrimSpace(rest[decoder.InputOffset():]), closeCall)
-		schema, allowed := p.allowed[in.Name]
-		if !ok || !allowed || !validJSON(string(in.Arguments), true, schema) {
-			return nil, errInvalidOutput
+		if !allowed {
+			return nil, &unavailableToolError{name: in.Name}
 		}
 		call := toolCall{ID: fmt.Sprintf("call_%s_%d", strings.TrimPrefix(p.id, "chatcmpl-"), len(calls)), Type: "function"}
 		call.Function.Name = in.Name
@@ -316,49 +334,80 @@ func (p *chatPlan) parseCalls(text string) ([]toolCall, error) {
 	return calls, nil
 }
 
-// Hold only ambiguous prefixes, calls and constrained answers. Ordinary text
-// streams immediately once the prefix can no longer be a call.
 func (p *chatPlan) Generate(ctx context.Context, r inference.Request, emit func(inference.Event) error) error {
-	structured := p.schema != nil || p.object
-	if len(p.allowed) == 0 && !structured {
+	if len(p.allowed) == 0 && p.schema == nil && !p.object {
 		return p.backend.Generate(ctx, r, emit)
 	}
+	err := p.generateTurn(ctx, r, emit)
+	var unavailable *unavailableToolError
+	if !errors.As(err, &unavailable) || ctx.Err() != nil {
+		return err
+	}
+	names := make([]string, 0, len(p.allowed))
+	for name := range p.allowed {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	feedback := fmt.Sprintf("Your previous reply called %q, which this client did not make available. The available tools for this reply are: %s. Never call any other tool.", unavailable.name, strings.Join(names, ", "))
+	if p.required {
+		feedback += " Respond with a valid call to an available tool."
+	} else {
+		feedback += " If the existing tool results are enough, give the final answer now. Otherwise use an available tool. If you cannot continue with the available tools, explain why."
+	}
+	// prepare always puts the tool instructions in the first system message.
+	r.Messages = slices.Clone(r.Messages)
+	r.Messages[0].Content += "\n\n" + feedback
+	p.calls = nil
+	err = p.generateTurn(ctx, r, emit)
+	if errors.As(err, &unavailable) || errors.Is(err, errInvalidOutput) {
+		return &toolRetryError{cause: err}
+	}
+	return err
+}
+
+// Tool-enabled turns can end in a call even when they start with prose. Hold
+// the turn until we can distinguish a complete call suffix from ordinary text.
+func (p *chatPlan) generateTurn(ctx context.Context, r inference.Request, emit func(inference.Event) error) error {
+	structured := p.schema != nil || p.object
 	var buf strings.Builder
-	plain, done := false, false
+	done := false
 	err := p.backend.Generate(ctx, r, func(e inference.Event) error {
 		if done {
 			return errInvalidOutput
 		}
 		done = e.FinishReason != ""
-		if plain {
-			return emit(e)
-		}
 		buf.WriteString(e.Text)
 		if buf.Len() > 2<<20 {
 			return errInvalidOutput
 		}
-		text := strings.TrimSpace(buf.String())
-		isCall := len(p.allowed) > 0 && strings.HasPrefix(text, openCall)
-		if !isCall && !structured && !p.required && !strings.HasPrefix(openCall, text) {
-			plain = true
-			e.Text = buf.String()
-			return emit(e)
-		}
 		if !done {
 			return nil
 		}
-		if isCall {
+		answer := buf.String()
+		start := callSuffixStart(answer)
+		if len(p.allowed) > 0 && start >= 0 {
+			prefix := strings.TrimRightFunc(answer[:start], unicode.IsSpace)
+			suffix := strings.TrimSpace(answer[start:])
+			// A call after prose must be a complete trailing block. Inline
+			// examples and text following a block remain ordinary output.
+			if prefix != "" && !strings.HasSuffix(suffix, closeCall) {
+				start = -1
+			}
+		}
+		if len(p.allowed) > 0 && start >= 0 {
 			if e.FinishReason != "stop" {
 				return errInvalidOutput
 			}
-			calls, err := p.parseCalls(text)
+			calls, err := p.parseCalls(strings.TrimSpace(answer[start:]))
 			if err != nil {
 				return err
 			}
 			p.calls = calls
+			// Some clients treat streamed assistant text as a completed
+			// answer even if the same turn also contains tool calls.
 			e.Text, e.FinishReason = "", "tool_calls"
 		} else {
-			if p.required || structured && (e.FinishReason != "stop" || !validJSON(text, p.object, p.schema)) {
+			if p.required || structured && (e.FinishReason != "stop" || !validJSON(strings.TrimSpace(answer), p.object, p.schema)) {
 				return errInvalidOutput
 			}
 			e.Text = buf.String()

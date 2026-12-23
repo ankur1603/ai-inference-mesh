@@ -47,7 +47,7 @@ func TestWireGuardApprovalRequiresDeviceKeys(t *testing.T) {
 		response := httptest.NewRecorder()
 		renderEnrollmentPage(response, 200, membersPage, view)
 		body := response.Body.String()
-		if !strings.Contains(body, "Check for request") || strings.Contains(body, "Approval appears") == pending || strings.Contains(body, `value="tunnel-approve"`) != pending {
+		if !strings.Contains(body, "Refresh requests") || strings.Contains(body, "Approval appears") == pending || strings.Contains(body, `value="tunnel-approve"`) != pending {
 			t.Fatal("wrong approval controls for", row.State)
 		}
 	}

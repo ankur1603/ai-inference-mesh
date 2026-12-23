@@ -16,6 +16,9 @@ import (
 //go:embed create.html
 var createHTML string
 
+//go:embed create.js
+var createJS string
+
 var createPage = template.Must(ParseDevicePage(template.New("create").Funcs(template.FuncMap{"memorySize": memorySize}), createHTML+workerResourcesHTML))
 
 type CreateView struct {
@@ -44,13 +47,19 @@ func (v *CreateView) ReadResources(form url.Values) (enrollment.WorkerResources,
 	return resources, err
 }
 
+func ServeCreateScript(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write([]byte(createJS))
+}
+
 func RenderCreate(w http.ResponseWriter, status int, view CreateView) {
 	view.CanManageTunnel = ownerkey.Available
 	view.Resources.Memory = modelMemoryOptions(hostinfo.PhysicalMemory())
 	view.Resources.CPU = cpuOptions(runtime.NumCPU())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'")
 	w.WriteHeader(status)
 	_ = createPage.Execute(w, view)
 }

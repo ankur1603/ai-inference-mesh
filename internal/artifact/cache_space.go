@@ -74,18 +74,7 @@ func fitCacheExcluding(root string, needed, budget int64, stage bool, policy Cac
 			continue
 		}
 		path := filepath.Join(root, entry.Name())
-		var size int64
-		err := filepath.WalkDir(path, func(_ string, item fs.DirEntry, err error) error {
-			if err != nil || item.IsDir() {
-				return err
-			}
-			info, err := item.Info()
-			if err != nil {
-				return err
-			}
-			size += info.Size()
-			return nil
-		})
+		size, err := cachePathBytes(path)
 		if err != nil {
 			return 0, err
 		}

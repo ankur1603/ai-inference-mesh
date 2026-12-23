@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/peerstage"
@@ -41,17 +42,33 @@ type workerRuntimeConfig struct {
 	managedCache                  bool
 }
 type workerNode struct {
-	store    *cluster.Store
-	node     *discovery.Node
-	creds    peerstage.Credentials
-	identity peerstage.PeerIdentity
-	metrics  string
-	control  *stageControl
+	stageCache string
+	store      *cluster.Store
+	node       *discovery.Node
+	creds      peerstage.Credentials
+	identity   peerstage.PeerIdentity
+	metrics    string
+	control    *stageControl
 }
 
 type workerCacheStatus struct {
 	mu       sync.Mutex
 	problems map[string]string
+}
+
+func monitorStageCacheDisk(ctx context.Context, root string, budget int64) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		if used, temporary, orphaned, err := artifact.StageCacheDisk(root); err == nil {
+			telemetry.WorkerCacheDisk(ctx, budget, used, temporary, orphaned)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 func (s *workerCacheStatus) set(runtime string, err error) {
@@ -126,6 +143,10 @@ func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntime
 }
 
 func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, connected workerConnection) error {
+	if c.managedCache {
+		w.stageCache = c.stageCache
+		go monitorStageCacheDisk(ctx, c.stageCache, c.disk)
+	}
 	if c.managedCache && c.weights > 0 && strings.HasPrefix(c.listen, "p2p:") {
 		control, err := openStageControl(filepath.Dir(c.stageCache))
 		if err != nil {

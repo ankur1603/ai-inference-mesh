@@ -1,6 +1,7 @@
 """Serve one independently addressable MLX stage over private local IPC."""
 
 import hashlib
+from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
@@ -8,6 +9,7 @@ from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 
 from stage_bundle import load_stage, read_json
+from stage_checkpoint import load_checkpoint, save_checkpoint
 from stage_ipc import serve_stage
 from telemetry import StageSample
 
@@ -19,7 +21,7 @@ class Stage:
         size = manifest["stage_count"]
         if size < 2 or not 0 <= rank < size:
             raise ValueError("stage index outside the bundle")
-        self.adapter, config, directory, start, end, _ = load_stage(
+        self.adapter, config, directory, start, end, self.identity = load_stage(
             root, rank, size, isolated=True, allow_hybrid=allow_hybrid
         )
         self.rank = rank
@@ -34,6 +36,7 @@ class Stage:
             "layers": manifest["layer_count"],
             "hidden": config["hidden_size"],
             "context_limit": config["max_position_embeddings"],
+            "prefix_cache": True,
         }
         self.tokenizer = load_tokenizer(directory) if rank == 0 or self.last else None
 
@@ -133,6 +136,27 @@ class Session:
         self.detokenizer.add_token(first_token)
         _ = self.detokenizer.last_segment
         self.completion_tokens = 1
+
+    def prompt_prefix(self, message):
+        position = message["position"]
+        path = Path(message["text"])
+        try:
+            if self.completion_tokens or not 0 < position < self.stage.info["context_limit"]:
+                return False
+            if message["kind"] == "prefix_save":
+                if sum(cache.nbytes for cache in self.caches) > 128 << 20:
+                    return False
+                save_checkpoint(path, self.caches, self.stage.identity, position, 0, None)
+            else:
+                if any(cache.offset for cache in self.caches):
+                    return False
+                restored, _, _ = load_checkpoint(path, self.stage.identity, position, self.stage.adapter, False)
+                mx.eval([cache.state for cache in restored])
+                self.caches = restored
+            return True
+        except (OSError, ValueError, RuntimeError, KeyError):
+            # This state is opportunistic. The router can always prefill again.
+            return False
 
 
 def serve(root, rank, socket_path, context_limit=None, *, allow_hybrid=False):

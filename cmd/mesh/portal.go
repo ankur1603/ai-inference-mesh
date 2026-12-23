@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
@@ -22,9 +23,9 @@ import (
 )
 
 func requesterPages(store *cluster.Store, node *discovery.Node, credentials peerstage.Credentials, identity peerstage.PeerIdentity,
-	editor http.Handler, checkpoints string, ttl time.Duration, metricsURL string, workerCache ...func() map[string]string) http.Handler {
+	editor http.Handler, checkpoints string, ttl time.Duration, metricsURL string, scratch *artifact.StageScratch, workerCache ...func() map[string]string) http.Handler {
 	lookup := stageLookup(node)
-	api := catalogAPI{store, wakeStageLookup(node, lookup), freshStageLookup(node), credentials, checkpoints, ttl}
+	api := catalogAPI{store, wakeStageLookup(node, lookup), freshStageLookup(node), credentials, checkpoints, ttl, scratch}
 	status := catalogui.NewStatus(store, func(ctx context.Context, model cluster.Model) peerstage.Availability {
 		return peerstage.Inspect(ctx, peerstage.StatusQuery{
 			Model: model.Alias, Bundle: model.Bundle, Stages: model.Stages, Capability: model.Capability,
@@ -93,12 +94,22 @@ func (c *joinedCatalog) attach(service context.Context, worker workerNode, worke
 }
 
 func (c *joinedCatalog) attachEditor(service context.Context, worker workerNode, editor http.Handler, workerCache func() map[string]string) (func(), error) {
-	checkpoints, err := os.MkdirTemp("", "mlx-quic-checkpoints-")
-	if err != nil {
-		return nil, err
+	var checkpoints string
+	var scratch *artifact.StageScratch
+	if worker.stageCache != "" {
+		scratch, _ = artifact.OpenStageScratch(service, worker.stageCache, worker.identity.Worker.DiskBudget)
+		if scratch != nil {
+			checkpoints = scratch.Dir
+		}
+	} else {
+		var err error
+		checkpoints, err = os.MkdirTemp("", "mlx-quic-checkpoints-")
+		if err != nil {
+			return nil, err
+		}
 	}
 	session, stop := context.WithCancel(service)
-	pages := requesterPages(worker.store, worker.node, worker.creds, worker.identity, editor, checkpoints, 5*time.Minute, worker.metrics, workerCache)
+	pages := requesterPages(worker.store, worker.node, worker.creds, worker.identity, editor, checkpoints, 5*time.Minute, worker.metrics, scratch, workerCache)
 	c.mu.Lock()
 	c.cluster = worker.store.Descriptor.Body.Name
 	c.metrics = worker.metrics
@@ -119,7 +130,11 @@ func (c *joinedCatalog) attachEditor(service context.Context, worker workerNode,
 		c.cluster = ""
 		c.metrics = ""
 		c.control = nil
-		os.RemoveAll(checkpoints)
+		if scratch != nil {
+			scratch.Close()
+		} else if checkpoints != "" {
+			_ = os.RemoveAll(checkpoints)
+		}
 	}, nil
 }
 

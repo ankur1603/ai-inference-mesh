@@ -31,12 +31,16 @@ async def main():
         result = await agent.run(prompt)
         assert result.output.strip() == "fixture_753" and len(calls) == 1, result.output
         print("Pydantic AI passed", flush=True)
+        async with agent.run_stream(prompt) as result:
+            assert (await result.get_output()).strip() == "fixture_753"
+        assert len(calls) == 2, calls
+        print("Pydantic AI streaming passed", flush=True)
         model = OpenAIChatCompletionsModel(model="test-model", openai_client=client)
         agent = Agent(name="local", model=model, tools=[function_tool(read_fixture)])
         stream = Runner.run_streamed(agent, input=prompt, max_turns=3)
         async for _ in stream.stream_events():
             pass
-        assert stream.final_output.strip() == "fixture_753" and len(calls) == 2, stream.final_output
+        assert stream.final_output.strip() == "fixture_753" and len(calls) == 3, stream.final_output
         print("OpenAI Agents SDK streaming passed")
 
 

@@ -180,7 +180,30 @@ class HybridStageTest(unittest.TestCase):
             result, _ = request(streams[0], dict(kind="tokenize", messages=[dict(role="user", content="5")]))
             self.assertEqual(result["tokens"], [5])
             reference_cache = self.whole.make_cache()
-            for tokens in ([1, 4, 8], [5], [7]):
+            prefix = [1, 4, 8]
+            self.whole(mx.array([prefix]), cache=reference_cache)
+            frame = dict(tokens=prefix, count=len(prefix), sample=False)
+            payload = b""
+            for stream in streams:
+                frame["kind"] = "forward"
+                frame, payload = request(stream, frame, payload)
+            for rank, stream in enumerate(streams):
+                path = str(self.root / f"prefix-{rank}.safetensors")
+                self.assertEqual(request(stream, dict(kind="prefix_save", text=path, position=len(prefix)))[0]["kind"],
+                                 "prefix_ready")
+                self.assertEqual(request(stream, {"kind": "end"})[0]["kind"], "ended")
+                sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+                sock.settimeout(10)
+                sock.connect(str(self.root / f"{rank}.sock"))
+                resumed = stack.enter_context(sock.makefile("rwb"))
+                self.assertEqual(request(resumed, dict(kind="begin", generation=dict(
+                    max_tokens=4, temperature=0, top_p=1)))[0]["kind"], "ready")
+                self.assertEqual(request(resumed, dict(kind="prefix_load", text=path, position=2))[0]["kind"],
+                                 "prefix_miss")
+                self.assertEqual(request(resumed, dict(kind="prefix_load", text=path, position=len(prefix)))[0]["kind"],
+                                 "prefix_ready")
+                streams[rank] = resumed
+            for tokens in ([5], [7]):
                 logits = self.whole(mx.array([tokens]), cache=reference_cache)
                 expected = int(mx.argmax(logits[:, -1, :], axis=-1).item())
                 frame = dict(tokens=tokens, count=len(tokens), sample=True)

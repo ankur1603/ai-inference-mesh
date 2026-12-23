@@ -29,6 +29,7 @@ type stageInfo struct {
 	Layers       int    `json:"layers"`
 	Hidden       int    `json:"hidden"`
 	ContextLimit int    `json:"context_limit"`
+	PrefixCache  bool   `json:"prefix_cache,omitempty"`
 }
 
 // PeerIdentity is diagnostic metadata returned over authenticated QUIC. The
@@ -55,6 +56,7 @@ type WorkerProfile struct {
 }
 
 type frame struct {
+	Prefix          *promptPrefix              `json:"prompt_prefix,omitempty"`
 	PrefillTransfer *telemetry.PrefillTransfer `json:"prefill_transfer,omitempty"`
 	DynamicContext  bool                       `json:"dynamic_context,omitempty"`
 

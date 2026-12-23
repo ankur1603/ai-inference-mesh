@@ -29,6 +29,9 @@ import (
 //go:embed enrollment.html
 var enrollmentHTML string
 
+//go:embed enrollment.js
+var enrollmentJS string
+
 //go:embed worker-resources.html
 var workerResourcesHTML string
 
@@ -46,6 +49,7 @@ type enrollmentView struct {
 	TunnelExpiry                              string
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
+	NextStep                                  string
 	ClusterID                                 string
 	Resources                                 resourceView
 	Directory                                 cluster.WireGuardDirectory
@@ -134,6 +138,7 @@ func (c cpuThreadOptions) threads(preset, custom string) (int, error) {
 }
 
 func renderEnrollment(w http.ResponseWriter, code int, view enrollmentView) {
+	w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'")
 	renderEnrollmentPage(w, code, enrollmentPage, view)
 }
 
@@ -321,6 +326,12 @@ func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnr
 	}()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /enroll", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("asset") == "status" {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			_, _ = io.WriteString(w, enrollmentJS)
+			return
+		}
 		if r.URL.Query().Get("download") == "wireguard-directory" {
 			join.mu.Lock()
 			settings := join.directorySettings()
@@ -482,9 +493,10 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 				}
 			}
 		case enrollment.Pending:
-			view.Status, view.Waiting = "Waiting for administrator approval", true
+			view.Status, view.Waiting = "Waiting for owner approval", true
+			view.NextStep = "Ask the cluster owner to approve this device in Members and invites."
 		default:
-			view.Status, view.Waiting = "Contacting the enrollment peer", !view.CanJoin
+			view.Status, view.Waiting = "Connecting to the cluster", !view.CanJoin
 		}
 		if expired {
 			view.Status, view.Waiting = "Invitation expired · Import a new invite", false
@@ -502,16 +514,24 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		view.Tunnel = tunnelView(r.Context(), companion, setup, busy, tunnelError)
 		view.Tunnel.Bootstrap, view.Tunnel.Retry = bootstrap, retry
 		if bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Installed {
-			view.Status = "Setting up WireGuard before Mesh enrollment"
-			if retry {
+			switch {
+			case retry:
+				view.Status = "WireGuard setup needs attention"
 				view.Waiting = false
+			case view.Tunnel.PublicKey == "":
+				view.Status = "Preparing this device"
+				view.NextStep = "Keep Mesh open while it creates this device’s signing key."
+			case bootstrapMessage != "":
+				view.Status = "Waiting for owner approval"
+				view.NextStep = "Ask the cluster owner to approve this device in Members and invites. Compare the signing key below."
+			default:
+				view.Status = "Setting up WireGuard"
+				view.NextStep = "Approve the macOS administrator prompt if it appears. Mesh continues enrollment automatically."
 			}
 		}
-		if bootstrap && !view.CanJoin && !view.CanRefresh && view.Tunnel.State == "" && tunnelError == "" {
-			view.Tunnel.State = "Preparing this Mac’s device key. If no key appears after a minute, quit and reopen Mesh to resume this invitation."
-		}
-		if bootstrapMessage != "" {
-			view.Tunnel.State = bootstrapMessage
+		if view.WireGuard && !bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Running && view.Status == "Connecting to the cluster" {
+			view.Status = "Waiting for WireGuard"
+			view.NextStep = "Start the tunnel using the controls below so Mesh can submit the join request."
 		}
 	}
 	view.Waiting = view.Waiting || view.Tunnel.Busy

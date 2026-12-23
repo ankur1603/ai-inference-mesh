@@ -27,8 +27,9 @@
     <section id="add-model" class="catalog-add section-gap" aria-labelledby="catalog-add-title">
       <h2 id="catalog-add-title">Add a model from Hugging Face</h2>
       {{if and .Error .AddOpen}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-      {{template "variants" .}}
       {{template "catalog-add-form" .}}
+      {{template "placement-preview" .}}
+      {{template "variants" .}}
     </section>
     {{end}}
 
@@ -62,15 +63,15 @@
   <div class="field">
     <label for="manifest">Hugging Face repository or URL</label>
     <input id="manifest" name="manifest" value="{{.Path}}" placeholder="mlx-community/Qwen3-0.6B-4bit" aria-describedby="catalog-source-help" required>
-    <p id="catalog-source-help" class="hint">Use a published MLX checkpoint. Qwen3.5 text stages require automatic placement.</p>
+    <p id="catalog-source-help" class="hint">Use a published MLX checkpoint. Check whether it fits the workers currently online.</p>
   </div>
-  <div class="field">
-    <label for="alias">Model ID <span class="hint">(optional)</span></label>
-    <input id="alias" name="alias" value="{{.Alias}}" placeholder="Defaults to the repository name" aria-describedby="catalog-alias-help">
-    <p id="catalog-alias-help" class="hint">Use this ID in API requests. Reusing an ID updates that model.</p>
-  </div>
-  <details{{if or .Error .StageCount}} open{{end}}>
-    <summary>Revision and stage count</summary>
+  <details class="details"{{if or .Error .StageCount .Alias (and .RevisionName (ne .RevisionName "main"))}} open{{end}}>
+    <summary>Model ID, revision, and stage count</summary>
+    <div class="field">
+      <label for="alias">Model ID <span class="hint">(optional)</span></label>
+      <input id="alias" name="alias" value="{{.Alias}}" placeholder="Defaults to the repository name" aria-describedby="catalog-alias-help">
+      <p id="catalog-alias-help" class="hint">Use this ID in API requests. Reusing an ID updates that model.</p>
+    </div>
     <div class="catalog-advanced">
       <div class="field">
         <label for="revision">Revision</label>
@@ -81,11 +82,11 @@
         <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto" aria-describedby="catalog-stages-help">
       </div>
     </div>
-    <p id="catalog-stages-help" class="hint">Auto uses the fewest stages that fit the resources workers offer.</p>
+    <p id="catalog-stages-help" class="hint">Auto uses the fewest stages that fit. Qwen3.5 text stages require Auto.</p>
   </details>
   <div class="actions">
-    <button type="submit">Approve model</button>
-    <button class="secondary" name="action" value="preview">Preview automatic placement</button>
+    <button name="action" value="preview">Check model fit</button>
+    <button class="secondary" type="submit">Approve model</button>
     {{if .Models}}<a class="button secondary" href="/catalog">Cancel</a>{{end}}
   </div>
 </form>
@@ -149,13 +150,13 @@
 {{end}}
 
 {{define "variants"}}
-<details class="panel section-gap" {{if or .Query .Previews}}open{{end}}>
-  <summary>Find published variants</summary>
+<details class="details section-gap" {{if .Query}}open{{end}}>
+  <summary>Search Hugging Face variants</summary>
   <form class="form-fields catalog-add-form" method="post" action="/catalog">
     <input type="hidden" name="token" value="{{.Token}}">
     <label for="variant-query">Model name or base repository</label>
     <input id="variant-query" name="query" value="{{.Query}}" placeholder="Qwen/Qwen3-8B" required maxlength="192">
-    <p class="hint">Enter owner/repository for publisher-declared quantizations, or a name for a broader search. Results cover up to 100 public entries. Publisher claims and names alone cannot verify lineage.</p>
+    <p class="hint">Search by model name or enter the base repository to find variants declared by their publishers.</p>
     <div class="actions"><button name="action" value="discover">Find variants</button></div>
   </form>
   {{if .Searched}}
@@ -172,18 +173,22 @@
       </li>
     {{end}}
     </ul>
-    <button name="action" value="compare">Check against this mesh</button>
+    <button name="action" value="compare">Compare selected variants</button>
   </form>
   {{else}}<p class="muted">No matches found. Try a shorter model name or preview a repository directly.</p>{{end}}
   {{end}}
+</details>
+{{end}}
+
+{{define "placement-preview"}}
   {{if .Previews}}
-  <h3>Placement preview</h3>
-  <p class="hint">Based on current offers. Workers claim stages after approval. Chat templates do not verify tool calling or coding quality.</p>
+  <div class="section-gap" aria-labelledby="placement-heading">
+  <h3 id="placement-heading">Model fit</h3>
+  <p class="hint">This estimate uses current worker resources. Workers claim stages after approval.</p>
   <ul class="catalog-models">
   {{range .Previews}}
     <li class="catalog-model">
       <h3>{{.Model.Repo}}</h3>
-      {{if .Model.Revision}}<code>{{.Model.Revision}}</code>{{end}}
       <p>{{.Model.Format}} {{.Model.Architecture}} {{if .Model.Bits}}· {{.Model.Bits}}-bit{{end}} {{if .Model.Layers}}· {{.Model.Layers}} layers · {{.Model.WorkerContext}} planned tokens{{end}}</p>
       {{if .Failure}}<p class="error">{{.Failure}}</p>
       {{else if .Model.Reason}}<p class="muted">{{.Model.Reason}}</p>
@@ -194,7 +199,6 @@
           <p><strong>Layers {{.Start}}–{{.Last}}</strong> · {{.Host}} {{.OS}} {{.Runtime}}</p>
           <p class="hint">{{gib .Download}} download · {{gib .Memory}} estimated memory · {{gib .Disk}} disk including scratch</p>
         {{end}}
-        {{if .Model.TemplateSources}}<p class="hint">Chat template {{range .Model.TemplateSources}}{{.}} {{end}}</p>{{end}}
         <form class="form-fields catalog-add-form" method="post" action="/catalog">
           <input type="hidden" name="token" value="{{$.Token}}">
           <input type="hidden" name="source" value="hub">
@@ -204,10 +208,16 @@
           <div class="actions"><button>Approve this revision</button></div>
         </form>
       {{end}}
-      {{range .Excluded}}<p class="hint">{{.}}</p>{{end}}
+      {{if or .Model.Revision .Model.TemplateSources .Excluded}}
+      <details class="details"><summary>Checkpoint and worker details</summary>
+        {{if .Model.Revision}}<p>Revision <code>{{.Model.Revision}}</code></p>{{end}}
+        {{if .Model.TemplateSources}}<p class="hint">Chat template {{range .Model.TemplateSources}}{{.}} {{end}} · Tool calling unverified</p>{{end}}
+        {{range .Excluded}}<p class="hint">{{.}}</p>{{end}}
+      </details>
+      {{end}}
     </li>
   {{end}}
   </ul>
+  </div>
   {{end}}
-</details>
 {{end}}

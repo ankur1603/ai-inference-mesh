@@ -26,12 +26,13 @@ type Request struct {
 }
 
 type Event struct {
-	TokenID          *int   `json:"token_id,omitempty"`
-	Text             string `json:"text"`
-	FinishReason     string `json:"finish_reason"`
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	Error            string `json:"error"`
+	TokenID            *int   `json:"token_id,omitempty"`
+	Text               string `json:"text"`
+	FinishReason       string `json:"finish_reason"`
+	PromptTokens       int    `json:"prompt_tokens"`
+	CachedPromptTokens int    `json:"cached_prompt_tokens,omitempty"`
+	CompletionTokens   int    `json:"completion_tokens"`
+	Error              string `json:"error"`
 }
 
 // ContextLengthError reports the token budget of the route that handled the

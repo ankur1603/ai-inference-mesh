@@ -16,22 +16,24 @@
       <h1>Cluster status</h1>
       {{if .Requester.Name}}<div class="muted">Requester <strong>{{.Requester.Name}}</strong></div>{{end}}
       <div class="meta">
-        {{if .Static}}<span>Configured stage route</span>{{else if .Revision}}<span>Signed catalog revision {{.Revision}}</span>{{else}}<span>Waiting for a signed catalog</span>{{end}}
         <nav class="actions" aria-label="Status actions">
           <a class="button secondary" href="?page={{.Page}}">Refresh status</a>
-          <a class="button secondary" href="?page={{.Page}}&amp;format=json">View JSON</a>
         </nav>
       </div>
     </div></header>
     {{range $runtime, $problem := .CacheProblems}}
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
-    <p class="muted" data-checked>Checked at <time datetime="{{.CheckedAt}}">{{.CheckedAt}}</time>.</p>
+    <details class="details status-details">
+      <summary>Status diagnostics</summary>
+      <p>{{if .Static}}Configured stage route{{else if .Revision}}Signed catalog revision {{.Revision}}{{else}}Waiting for a signed catalog{{end}} · <a href="?page={{.Page}}&amp;format=json">View JSON</a></p>
+      <p class="muted" data-checked>Checked at <time datetime="{{.CheckedAt}}">{{.CheckedAt}}</time>.</p>
+    </details>
     {{range .Models}}
     <section class="section-gap" data-live-model="{{.Model}}" data-bundle="{{.Bundle}}" data-page="{{$.Page}}">
       <div class="model-heading">
         <h2>{{.Model}}</h2>
-        <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
+        <span class="state{{if eq .State "Ready"}} ready{{end}}" data-model-state="{{.State}}">{{if eq .State "Missing coverage"}}Not ready{{else}}{{.State}}{{end}}</span>
         {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
       {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}{{if .Bundle}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>{{end}}
@@ -41,12 +43,11 @@
       <section class="coverage-stage" data-rank="{{.Rank}}" data-state="{{.State}}">
         <header class="coverage-stage-heading">
           <h3>{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</h3>
-          <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
-          {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<a class="hint" href="/debug/stage-history?model={{urlquery $model.Model}}&amp;bundle={{urlquery $model.Bundle}}&amp;rank={{.Rank}}">Stage timing and history</a>{{end}}
-          {{with .Peers}}<span class="hint">{{len .}} QUIC {{if eq (len .) 1}}peer{{else}}peers{{end}}</span>{{end}}
+          <span class="state{{if eq .State "Ready"}} ready{{end}}" data-stage-label>{{if eq .State "No providers found"}}Waiting for a worker{{else if eq .State "No compatible peer reachable"}}No reachable worker{{else}}{{.State}}{{end}}</span>
         </header>
+        {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}
         {{if eq .State "No providers found"}}
-        <p class="hint" data-stage-reason>No Mesh worker is advertising this stage to this device. After a network change, Mesh discovery can take longer to reconnect than the tunnel.</p>
+        <p class="hint" data-stage-reason>Check that the worker is online. After a network change, Mesh may still be reconnecting even if the tunnel is active.</p>
         {{else if eq .State "No compatible peer reachable"}}
         <p class="hint" data-stage-reason>Mesh found providers, but none passed the stage check. See the peer states below for reachability and compatibility.</p>
         {{else if eq .State "Discovery error"}}
@@ -56,7 +57,7 @@
         {{else if eq .State "Download required"}}
         <p class="hint" data-stage-reason>Mesh reclaimed this stage’s cache. Requesting the model can download it again.</p>
         {{end}}
-        {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}
+        {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<a class="hint stage-history" href="/debug/stage-history?model={{urlquery $model.Model}}&amp;bundle={{urlquery $model.Bundle}}&amp;rank={{.Rank}}">Stage history</a>{{end}}
         {{with .Peers}}
         <ul class="quic-peer-grid" aria-label="QUIC peers">
           {{range .}}{{template "quic-peer-card" .}}{{end}}

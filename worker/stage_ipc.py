@@ -80,6 +80,8 @@ class StageHandler(socketserver.StreamRequestHandler):
         if message["kind"] == "resume" and not payload:
             session.resume(message["position"], message.get("token", 0))
             return {"kind": "restored"}, b""
+        if message["kind"] in ("prefix_save", "prefix_load") and not payload:
+            return {"kind": "prefix_ready" if session.prompt_prefix(message) else "prefix_miss"}, b""
         raise ValueError("unknown stage operation")
 
 

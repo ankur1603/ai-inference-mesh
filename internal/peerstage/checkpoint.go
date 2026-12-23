@@ -17,6 +17,8 @@ const checkpointChunk = 1 << 20
 const maxCheckpoint = int64(256 << 20)
 const maxRouteCheckpoint = int64(512 << 20)
 
+var errCheckpointUnavailable = errors.New("stage checkpoint scratch unavailable")
+
 // maxSnapshot bounds transfer and disk usage even for Float32 activations.
 func (s stageInfo) maxSnapshot(position int) int64 {
 	if s.Hidden <= 0 || position <= 0 || position > s.ContextLimit {
@@ -59,6 +61,8 @@ func readSnapshot(src io.Reader, limit int64, advance func(), consume func(frame
 				return errors.New("empty or malformed checkpoint")
 			}
 			return consume(message, nil)
+		case "checkpoint_unavailable":
+			return errCheckpointUnavailable
 		case "error":
 			return fmt.Errorf("stage: %s", message.Error)
 		default:
@@ -74,12 +78,12 @@ func snapshotPath(dir string, rank int) string {
 	return filepath.Join(dir, fmt.Sprintf("stage-%03d.inputs", rank))
 }
 
-func writeTokenInputs(path string, tokens []int) error {
+func writeTokenInputs(path string, tokens []int, prefixChunks bool) error {
 	file, err := os.OpenFile(path, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	for chunk := range prefillChunks(tokens) {
+	for chunk := range routePrefillChunks(tokens, 0, prefixChunks) {
 		data := make([]byte, len(chunk)*4)
 		for i, token := range chunk {
 			binary.LittleEndian.PutUint32(data[i*4:], uint32(token))
@@ -177,7 +181,7 @@ func saveRouteCheckpoint(ctx context.Context, p *route, dir string, tokens []int
 	for rank, peer := range p.links {
 		path := snapshotPath(dir, rank)
 		if rank == 0 {
-			err = writeTokenInputs(path, tokens)
+			err = writeTokenInputs(path, tokens, p.prefixChunks)
 		} else {
 			err = downloadSnapshot(peer, path, p.stages[rank], len(tokens), lease.Touch)
 			lease.Touch()
