@@ -365,8 +365,13 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 	for _, stage := range p.stages[1:] {
 		limit = min(limit, stage.ContextLimit)
 	}
-	if length == 0 || length+request.MaxTokens > limit {
-		return nil, frame{}, errors.New("prompt and requested output exceed the stage route's context limit")
+	if length == 0 {
+		return nil, frame{}, errors.New("stage tokenizer returned an empty prompt")
+	}
+	if length+request.MaxTokens > limit {
+		return nil, frame{}, &inference.ContextLengthError{
+			PromptTokens: length, CompletionTokens: request.MaxTokens, Limit: limit,
+		}
 	}
 	var result frame
 	pipeline := p.supportsPipeline()
@@ -439,8 +444,24 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 		}
 	}
 	position := len(tokens)
-	prefillDone(err, telemetry.Int("prompt_tokens", position), telemetry.String("pipeline_supported", fmt.Sprint(p.supportsPipeline())))
+	prefillDetails := []telemetry.Attr{
+		telemetry.Int("prompt_tokens", position),
+		telemetry.String("pipeline_supported", fmt.Sprint(p.supportsPipeline())),
+	}
+	var overflow *inference.ContextLengthError
+	if errors.As(err, &overflow) {
+		prefillDetails[0] = telemetry.Int("prompt_tokens", overflow.PromptTokens)
+		prefillDetails = append(prefillDetails,
+			telemetry.Int("requested_output_tokens", overflow.CompletionTokens),
+			telemetry.Int("context_limit", overflow.Limit))
+	}
+	prefillDone(err, prefillDetails...)
 	if err != nil {
+		if overflow != nil {
+			// No generation started. Return reservation slots to both workers
+			// before responding, as for a completed request.
+			releaseRoute(p.links)
+		}
 		return err
 	}
 

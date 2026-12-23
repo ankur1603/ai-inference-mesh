@@ -20,6 +20,12 @@ The current request limit is 256 KiB. The default output allowance is 256 tokens
 and the maximum is 4,096. Input, tool definitions, history and generated tokens
 must fit the selected route's context budget.
 
+- If the rendered prompt plus the requested output exceeds the route's context
+  window, Mesh returns HTTP 400 with code `context_length_exceeded`.
+  The response includes `prompt_tokens`, `requested_output_tokens`, and
+  `context_limit`. Narrow tool results or compact the conversation before
+  resubmitting. Lowering the requested output helps when the prompt fits by
+  itself. Mesh keeps the submitted conversation intact.
 - Use function `tools` and `tool_choice` set to `auto`, `none`, `required` or a
   named function. Set `parallel_tool_calls` to false to allow only one call.
 - On `finish_reason: "tool_calls"`, append the assistant message, then send

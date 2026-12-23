@@ -347,6 +347,18 @@ func writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
 		return
 	}
+	var overflow *inference.ContextLengthError
+	if errors.As(err, &overflow) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+			"type":                    "invalid_request_error",
+			"code":                    "context_length_exceeded",
+			"message":                 overflow.Error(),
+			"prompt_tokens":           overflow.PromptTokens,
+			"requested_output_tokens": overflow.CompletionTokens,
+			"context_limit":           overflow.Limit,
+		}})
+		return
+	}
 	if errors.Is(err, errInvalidOutput) {
 		writeError(w, http.StatusBadGateway, "server_error", "invalid_model_output", err.Error())
 		return

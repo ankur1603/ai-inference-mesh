@@ -218,3 +218,30 @@ func TestRouteRejectsMismatchedBundleOrMissingLayer(t *testing.T) {
 		}
 	}
 }
+
+func TestPrefillRejectsPromptAndOutputOverSmallestStageLimit(t *testing.T) {
+	requester, worker := net.Pipe()
+	defer requester.Close()
+	defer worker.Close()
+	_ = worker.SetDeadline(time.Now().Add(time.Second))
+	done := make(chan error, 1)
+	go func() {
+		if _, _, err := expectFrame(worker, "tokenize"); err != nil {
+			done <- err
+			return
+		}
+		done <- writeFrame(worker, frame{Kind: "tokens", Tokens: make([]int, 4090)}, nil)
+	}()
+	selected := route{
+		links:  []*link{{stream: requester}},
+		stages: []stageInfo{{ContextLimit: 8192}, {ContextLimit: 4096}},
+	}
+	_, _, err := selected.prefill(inference.Request{MaxTokens: 64})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var overflow *inference.ContextLengthError
+	if !errors.As(err, &overflow) || overflow.PromptTokens != 4090 || overflow.CompletionTokens != 64 || overflow.Limit != 4096 {
+		t.Fatalf("wrong overflow details: %v", err)
+	}
+}

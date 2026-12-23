@@ -73,6 +73,7 @@ func validID(id string) bool {
 }
 
 func outcome(err error) string {
+	var overflow *inference.ContextLengthError
 	switch {
 	case err == nil:
 		return "ok"
@@ -88,6 +89,8 @@ func outcome(err error) string {
 		return "unavailable"
 	case errors.Is(err, inference.ErrInvalidAudio):
 		return "invalid_audio"
+	case errors.As(err, &overflow):
+		return "context_length_exceeded"
 	default:
 		return "error"
 	}
