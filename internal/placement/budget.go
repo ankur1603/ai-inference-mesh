@@ -27,6 +27,7 @@ var ErrCapacity = errors.New("insufficient host memory for stage admission")
 
 // Offer is a worker's usable capacity. Processes on one host share a Host ID.
 type Offer struct {
+	RuntimeProfile
 	HybridText bool   `json:"hybrid_text_v1,omitempty"`
 	Host       string `json:"host"`
 	Memory     int64  `json:"memory"`
@@ -53,7 +54,7 @@ func (o WorkerOffer) Valid() bool {
 
 func (o Offer) Valid() bool {
 	id, err := hex.DecodeString(o.Host)
-	return err == nil && len(id) == 16 && o.Memory > 0 && o.Memory <= 1<<50 &&
+	return o.validProfile() && err == nil && len(id) == 16 && o.Memory > 0 && o.Memory <= 1<<50 &&
 		o.Weights > 0 && o.Weights <= 1<<50 && o.Disk > 0 && o.Disk <= 1<<50
 }
 

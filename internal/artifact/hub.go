@@ -40,6 +40,8 @@ type HubStage struct {
 }
 
 type HubPlan struct {
+	native bool
+	hosts  []placement.Offer
 	Hybrid *HybridLayout `json:"hybrid_text_v1,omitempty"`
 	// Adaptive is local worker policy and never part of the signed plan.
 	Adaptive        bool       `json:"-"`
@@ -336,6 +338,7 @@ func planHubLayout(ctx context.Context, repo, revision string, count, version in
 		return p, incompatible("missing config.json")
 	}
 	var config hubConfig
+	var configRaw []byte
 	for _, name := range hubAssets {
 		if _, ok := files[name]; !ok {
 			continue
@@ -365,11 +368,17 @@ func planHubLayout(ctx context.Context, repo, revision string, count, version in
 			}
 		}
 		if name == "config.json" {
+			configRaw = data
 			p.KVBytesPerLayer, _ = placement.KVPerLayer(data)
 			if err := json.Unmarshal(data, &config); err != nil {
 				return p, err
 			}
 			report.describe(config, data)
+			if report.allowHybrid {
+				if err := publishedQuantization(data); err != nil {
+					return p, err
+				}
+			}
 			if report.allowHybrid && config.hybridText(count) {
 				p.Hybrid, err = HybridConfig(data, count)
 				if err != nil {
@@ -489,6 +498,7 @@ func planHubLayout(ctx context.Context, repo, revision string, count, version in
 	if (indexed && totalTensors != len(mapping)) || slices.Contains(covered, false) {
 		return p, errors.New("checkpoint is missing indexed tensors or model layers")
 	}
+	p.checkNative(configRaw)
 	if raw, _ := json.Marshal(p); len(raw) > maxHubMetadata {
 		return p, errors.New("model placement plan exceeds its size limit")
 	}
@@ -559,7 +569,23 @@ func CachedHubPlan(cache, repo, revision, digest string, stages int) (HubPlan, e
 		}
 		raw, err := io.ReadAll(io.LimitReader(file, maxHubMetadata+1))
 		file.Close()
+		p = HubPlan{}
 		if err == nil && len(raw) <= maxHubMetadata && json.Unmarshal(raw, &p) == nil && p.verifyIdentity(repo, revision, digest, stages) == nil {
+			for _, asset := range p.Assets {
+				if asset.Name != "config.json" || asset.Size > maxHubMetadata {
+					continue
+				}
+				f, err := os.Open(filepath.Join(filepath.Dir(path), stageDir(rank), asset.Name))
+				if err != nil {
+					continue
+				}
+				config, err := io.ReadAll(io.LimitReader(f, maxHubMetadata+1))
+				f.Close()
+				if err == nil && hashBytes(config) == asset.Hash {
+					p.checkNative(config)
+					p.KVBytesPerLayer, _ = placement.KVPerLayer(config)
+				}
+			}
 			return p, nil
 		}
 	}

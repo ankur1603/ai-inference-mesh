@@ -5,19 +5,29 @@ import (
 	"encoding/json"
 	"time"
 
+	"ai-inference-mesh/internal/placement"
 	"github.com/ipfs/go-cid"
 	"github.com/multiformats/go-multihash"
-	"ai-inference-mesh/internal/placement"
 )
 
-func (n *Node) capacityKey() cid.Cid {
-	digest, _ := multihash.Sum([]byte(string(n.protocol)+"/capacity/1"), multihash.SHA2_256, -1)
+func (n *Node) capacityKey(kind string) cid.Cid {
+	digest, _ := multihash.Sum([]byte(string(n.protocol)+"/capacity/"+kind), multihash.SHA2_256, -1)
 	return cid.NewCidV1(cid.Raw, digest)
 }
 
 // AdvertiseCapacity publishes a live offer through the existing peer resolver.
 func (n *Node) AdvertiseCapacity(ctx context.Context, offer func(context.Context) (placement.Offer, error)) {
-	key := n.capacityKey()
+	n.advertiseCapacity(ctx, "1", offer)
+}
+
+// Separate keys keep old catalog authors from treating a middle-only
+// worker as an MLX endpoint.
+func (n *Node) AdvertiseMiddleCapacity(ctx context.Context, offer func(context.Context) (placement.Offer, error)) {
+	n.advertiseCapacity(ctx, "middle-1", offer)
+}
+
+func (n *Node) advertiseCapacity(ctx context.Context, kind string, offer func(context.Context) (placement.Offer, error)) {
+	key := n.capacityKey(kind)
 	n.capacity.Store(key.String(), offer)
 	go func() {
 		defer n.capacity.Delete(key.String())
@@ -41,17 +51,20 @@ func (n *Node) AdvertiseCapacity(ctx context.Context, offer func(context.Context
 }
 
 func (n *Node) CapacityOffers(ctx context.Context) []placement.Offer {
-	key := n.capacityKey()
 	var offers []placement.Offer
-	if value, ok := n.capacity.Load(key.String()); ok {
-		if offer, err := value.(func(context.Context) (placement.Offer, error))(ctx); err == nil && offer.Valid() {
-			offers = append(offers, offer)
+	for _, kind := range []string{"1", "middle-1"} {
+		key := n.capacityKey(kind)
+		valid := func(o placement.Offer) bool { return o.Valid() && o.MiddleOnly() == (kind == "middle-1") }
+		if value, ok := n.capacity.Load(key.String()); ok {
+			if offer, err := value.(func(context.Context) (placement.Offer, error))(ctx); err == nil && valid(offer) {
+				offers = append(offers, offer)
+			}
 		}
-	}
-	for _, response := range n.providerResponses(ctx, key, 64) {
-		var offer placement.Offer
-		if json.Unmarshal([]byte(response.value), &offer) == nil && offer.Valid() {
-			offers = append(offers, offer)
+		for _, response := range n.providerResponses(ctx, key, 64) {
+			var offer placement.Offer
+			if json.Unmarshal([]byte(response.value), &offer) == nil && valid(offer) {
+				offers = append(offers, offer)
+			}
 		}
 	}
 	return offers

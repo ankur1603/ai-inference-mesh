@@ -23,7 +23,7 @@ func TestInspectHubMetadataOnly(t *testing.T) {
 		calls        int
 	}{
 		{"gguf", "", 1},
-		{"hybrid", `{"model_type":"qwen3_5","quantization":{"bits":4},"text_config":{"num_hidden_layers":64,"max_position_embeddings":262144}}`, 2},
+		{"hybrid", `{"model_type":"qwen3_5","quantization":{"bits":4,"group_size":64},"text_config":{"num_hidden_layers":64,"max_position_embeddings":262144}}`, 2},
 		{"preview", `{"model_type":"qwen3_5","text_config":{"model_type":"qwen3_5_text","num_hidden_layers":2,"hidden_size":128,"max_position_embeddings":262144,"tie_word_embeddings":false,"layer_types":["linear_attention","full_attention"],"full_attention_interval":2,"num_key_value_heads":1,"head_dim":64,"linear_num_key_heads":1,"linear_num_value_heads":2,"linear_key_head_dim":32,"linear_value_head_dim":32,"linear_conv_kernel_dim":4}}`, 5},
 		{"custom", `{"model_type":"qwen3","model_file":"code.py"}`, 2},
 		{"dense", `{"model_type":"qwen3","num_hidden_layers":2,"max_position_embeddings":128,"num_attention_heads":2,"head_dim":64}`, 5},

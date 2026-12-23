@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,34 +14,54 @@ import (
 
 // AutoHub plans from signed-revision metadata and live capacity offers.
 func AutoHub(ctx context.Context, repo, revision string, offers []placement.Offer) (HubPlan, []int, error) {
-	hosts := distinctHosts(offers)
-	var local placement.Offer
-	for _, offer := range hosts {
-		if offer.Local {
-			local = offer
-		}
-	}
-	if len(hosts) < 2 && !local.Valid() {
+	if len(offers) == 0 {
 		return HubPlan{}, nil, errors.New("waiting for capacity: auto needs two eligible workers or a configured local launcher")
 	}
 	source, err := planHubLayout(ctx, repo, revision, 2, HubRangeVersion, nil, &HubInspection{allowHybrid: true})
 	if err != nil {
 		return HubPlan{}, nil, err
 	}
-	if source.Hybrid != nil {
-		eligible := make([]placement.Offer, 0, len(offers))
-		for _, o := range offers {
-			if o.HybridText {
-				eligible = append(eligible, o)
-			}
+	return placeHub(source, offers)
+}
+
+func (p HubPlan) exclusion(o placement.Offer) string {
+	switch {
+	case !o.Valid():
+		return "Invalid capacity or unknown runtime profile"
+	case p.Hybrid != nil && !o.HybridText:
+		return "Requires hybrid MLX attention"
+	case o.MiddleOnly() && !p.native:
+		return "Requires standard Qwen3 with supported full-precision or affine tensors"
+	}
+	return ""
+}
+
+func placeHub(source HubPlan, offers []placement.Offer) (HubPlan, []int, error) {
+	var eligible []placement.Offer
+	for _, o := range offers {
+		if source.exclusion(o) == "" {
+			eligible = append(eligible, o)
 		}
-		hosts = distinctHosts(eligible)
-		if !local.HybridText {
-			local = placement.Offer{}
+	}
+	hosts := distinctHosts(eligible)
+	var local placement.Offer
+	endpoints := 0
+	for _, o := range hosts {
+		if !o.MiddleOnly() {
+			endpoints++
 		}
-		if len(hosts) < 2 && !local.Valid() {
-			return HubPlan{}, nil, errors.New("waiting for capacity: Qwen3.5 needs two hybrid-capable MLX hosts")
+		if o.Local && !o.MiddleOnly() {
+			local = o
 		}
+	}
+	if source.Hybrid != nil && endpoints < 2 && !local.Valid() {
+		return HubPlan{}, nil, errors.New("waiting for capacity: Qwen3.5 needs two hybrid-capable MLX hosts")
+	}
+	if endpoints == 1 && !local.Valid() && !slices.ContainsFunc(hosts, func(o placement.Offer) bool { return !o.MiddleOnly() && o.DualEndpoint }) {
+		return HubPlan{}, nil, errors.New("waiting for capacity: add a second MLX endpoint or offer two managed MLX slots with a compatible middle worker")
+	}
+	if endpoints == 0 {
+		return HubPlan{}, nil, errors.New("waiting for capacity: ingress and egress require MLX")
 	}
 	if source.KVBytesPerLayer == 0 {
 		return HubPlan{}, nil, errors.New("cannot estimate KV memory for this checkpoint")
@@ -85,29 +106,77 @@ func AutoHub(ctx context.Context, repo, revision string, offers []placement.Offe
 }
 
 func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []placement.Offer) (HubPlan, []int, bool) {
-	for count := 2; count <= min(len(hosts), source.Layers); count++ {
-		// Try each host as ingress, retaining the capacity order for the rest.
-		for ingress := 0; ingress < count; ingress++ {
-			order := slices.Clone(hosts[:count])
-			order[0], order[ingress] = order[ingress], order[0]
-			cuts, ok := fitCuts(layers, first, last, source, order)
-			if !ok {
-				continue
-			}
-			plan := repartition(source, cuts)
-			for rank, host := range order {
-				disk, _, _ := plan.Sizes(rank)
-				if disk > host.Disk || (plan.Hybrid != nil && plan.ValidateSelection(rank) != nil) {
-					ok = false
-					break
+	var endpoints, middle []placement.Offer
+	for _, o := range hosts {
+		if o.MiddleOnly() {
+			middle = append(middle, o)
+		} else {
+			endpoints = append(endpoints, o)
+		}
+	}
+	// Search by stage count. Keep native workers between two MLX endpoints,
+	// trying MLX-only routes before mixed routes of the same length.
+	for count := 2; count <= min(len(hosts)+1, source.Layers); count++ {
+		for n := max(0, count-len(endpoints)); n <= min(len(middle), count-2); n++ {
+			parts := endpoints[:count-n]
+			for i := range parts {
+				order := slices.Clone(parts)
+				order[0], order[i] = order[i], order[0]
+				order = slices.Insert(order, len(order)-1, middle[:n]...)
+				if plan, cuts, ok := tryRoute(source, layers, first, last, order); ok {
+					return plan, cuts, true
 				}
 			}
-			if ok {
-				return plan, cuts, true
+		}
+		// Managed workers can hold two endpoint processes on one device. Split
+		// that host's offer so the two stages cannot spend the same capacity.
+		if count >= 3 && count-2 <= len(middle) {
+			for _, o := range endpoints {
+				if !o.DualEndpoint {
+					continue
+				}
+				o.Memory /= 2
+				o.Disk /= 2
+				o.Weights /= 2
+				order := append([]placement.Offer{o}, middle[:count-2]...)
+				order = append(order, o)
+				if plan, cuts, ok := tryRoute(source, layers, first, last, order); ok {
+					return plan, cuts, true
+				}
 			}
 		}
 	}
 	return HubPlan{}, nil, false
+}
+
+func tryRoute(source HubPlan, layers []int64, first, last int64, order []placement.Offer) (HubPlan, []int, bool) {
+	cuts, ok := fitCuts(layers, first, last, source, order)
+	if !ok {
+		return HubPlan{}, nil, false
+	}
+	plan := repartition(source, cuts)
+	for rank, host := range order {
+		disk, weights, download := plan.Sizes(rank)
+		_, scratch := placement.StageCost(host.MiddleOnly(), weights, 0)
+		if disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
+			return HubPlan{}, nil, false
+		}
+	}
+	plan.hosts = order
+	return plan, cuts, true
+}
+
+// Sort by a conservative bound on transferable weights. A large raw memory
+// offer can still have little room for a native stage or a bounded download.
+func usableWeights(o placement.Offer) int64 {
+	bound := min(o.Weights, o.Memory, o.Disk)
+	if o.MiddleOnly() {
+		bound = min(bound, o.Memory/25, o.Disk/17)
+	}
+	if o.Download > 0 {
+		bound = min(bound, o.Download)
+	}
+	return bound
 }
 
 func distinctHosts(offers []placement.Offer) []placement.Offer {
@@ -118,13 +187,36 @@ func distinctHosts(offers []placement.Offer) []placement.Offer {
 		}
 	}
 	slices.SortFunc(hosts, func(a, b placement.Offer) int {
-		if diff := min(b.Memory, b.Weights) - min(a.Memory, a.Weights); diff != 0 {
+		if diff := usableWeights(b) - usableWeights(a); diff != 0 {
 			if diff > 0 {
 				return 1
 			}
 			return -1
 		}
-		return strings.Compare(a.Host, b.Host)
+		if a.Host != b.Host {
+			return strings.Compare(a.Host, b.Host)
+		}
+		if a.HybridText != b.HybridText {
+			if a.HybridText {
+				return -1
+			}
+			return 1
+		}
+		if a.DualEndpoint != b.DualEndpoint {
+			if a.DualEndpoint {
+				return -1
+			}
+			return 1
+		}
+		if a.Local != b.Local {
+			if a.Local {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(strings.Compare(a.Runtime, b.Runtime), cmp.Compare(b.Memory, a.Memory),
+			cmp.Compare(b.Disk, a.Disk), cmp.Compare(b.Weights, a.Weights),
+			cmp.Compare(b.Download, a.Download), strings.Compare(a.OS, b.OS), strings.Compare(a.Name, b.Name))
 	})
 	seen := make(map[string]bool)
 	return slices.DeleteFunc(hosts, func(host placement.Offer) bool {
@@ -170,7 +262,8 @@ func fittingPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []plac
 		end := lastLayer - (len(hosts) - i - 1)
 		fits := func(end int) bool {
 			weights := prefix[end] - prefix[start] + overhead
-			return weights <= min(host.Weights, host.Disk) && placement.Memory(weights, plan.StateBytes(start, end), 0) <= host.Memory*fraction/1024
+			memory, scratch := placement.StageCost(host.MiddleOnly(), weights, plan.StateBytes(start, end))
+			return weights <= host.Weights && weights+scratch <= host.Disk && memory <= host.Memory*fraction/1024
 		}
 		if i == len(hosts)-1 && !fits(end) {
 			return nil, false

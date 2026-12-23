@@ -2,6 +2,27 @@
 
 The catalog can point workers to a prepared Safetensors bundle. The cluster signs the artifact index digest and the bundle manifest digest. The index lists the size and SHA-256 of every file needed by each stage. A worker fetches the index, the shared manifest, and the files for the stage it selects. It installs the stage in its cache only after verification, loads it with MLX, then announces it through Kademlia.
 
+## Find a published variant for the current mesh
+
+In **Model catalog → Add model → Find published variants**, enter a base repository such as `Qwen/Qwen3-0.6B` to search for publisher-declared quantizations. Enter a name without the owner to search more broadly. Name matches can include unrelated fine-tunes. The search checks up to 100 public results per query and prioritizes MLX-tagged Safetensors. Missing or inaccurate publisher metadata can hide a variant or misstate its ancestry.
+
+Select up to four revisions and choose **Check against this mesh**. Each comparison uses one snapshot of capacity offers. You can also paste an exact repository into the original form and choose **Preview automatic placement**. Inspection reads metadata without installing weights or changing the signed catalog. Review the publisher and pinned revision before choosing **Approve this revision**. Approval checks capacity again. The catalog signs layer boundaries and workers claim their own stages, so the displayed device assignment is a proposed route. Check serving status for the actual assignment.
+
+To list candidate revisions without a cluster, run either command.
+
+```sh
+mesh cluster find-variants -query Qwen/Qwen3-0.6B
+mesh cluster find-variants -query Qwen3-0.6B-4bit
+```
+
+### Mixed Mac and Windows routes
+
+MLX workers serve the first and last stages. A probed llama.cpp worker on Windows or Linux can serve standard Qwen3 middle layers from the same published Safetensors revision. It accepts supported floating-point tensors or MLX affine 2-, 4- or 8-bit matrices. The existing native adapter expands selected matrices locally for its temporary stage. The preview includes conservative expansion and scratch space. A published GGUF file cannot be substituted for one stage. No new conversion pipeline is required.
+
+When two MLX hosts cannot cover the model, the planner also considers compatible native middle workers. A managed MLX worker with two free slots can offer both endpoints around a native middle stage. Each endpoint can use at most half that host’s offered resources during planning. Windows-only offers cannot cover a complete staged route. For Qwen3.5 hybrid models the planner excludes all native middle workers.
+
+Automatic placement uses stable capacity ordering and favors fewer stages, then MLX-only layouts at the same stage count. This bounded search can miss a feasible split. A preview neither reserves capacity nor checks actual generation or tool calling.
+
 ## Inspect a Hugging Face model before enrollment
 
 Run this from the repository root, even on a fresh machine without a cluster profile.
@@ -30,7 +51,7 @@ Set `MESH_STAGE_CONTEXT_TOKENS=16384` in each MLX worker’s environment before 
 
 ## Provision directly from Hugging Face
 
-In **Model catalog**, paste a public MLX Qwen3 or full-attention Llama Hugging Face URL or repository ID. Mesh uses the repository name as the model ID when you leave it blank. With **Number of stages** blank, Mesh chooses layer ranges using live offers from automatic MLX workers. The local demo can also plan two workers within its own available budget. Expand **Revision and stages** to enter a manual stage count. The catalog pins the revision to a commit and signs the selected layer boundaries. Creating the plan downloads the config, tokenizer metadata, weight index when available, and Safetensors headers.
+In **Model catalog**, paste a public MLX Qwen3 or full-attention Llama Hugging Face URL or repository ID. Mesh uses the repository name as the model ID when you leave it blank. With **Number of stages** blank, Mesh chooses layer ranges using live offers from eligible automatic workers. The local demo can also plan two workers within its own available budget. Expand **Revision and stages** to enter a manual stage count. The catalog pins the revision to a commit and signs the selected layer boundaries. Creating the plan downloads the config, tokenizer metadata, weight index when available, and Safetensors headers.
 
 Start compatible workers before submitting an automatic plan. If their available capacity cannot support a complete route, the catalog keeps the form data and reports **Waiting for capacity**. Submit again after more capacity is available. Workers and requesters need a Mesh build that understands signed layer boundaries to use the new catalog. Existing manual entries keep their existing layout and digest.
 
@@ -43,7 +64,7 @@ Start each MLX worker with the same artifact-cache command in **Start a worker w
 
 **Strict downloads are the default.** Workers request only the assigned tensor bytes, combining adjacent offsets and processing fragmented ranges sequentially. They build a local Safetensors file even when the stage uses most of a shard. A failed slice can be retried once from its beginning within budget. If that fails, installation stops without fetching the whole shard. Reapprove older Hub entries that lack signed offsets. A strict worker replaces cached whole shards with verified stage slices on the next install.
 
-Use `-adaptive-downloads` on `mesh worker auto` or the dedicated `-artifact-cache` command to permit extra bytes. Adaptive mode merges nearby ranges and slices when it saves at least 25% and 1 MiB in at most 64 requests. Otherwise it downloads whole files. It can fall back to a whole shard after a range failure if both budgets permit. Whole shards are checked against the source SHA-256.
+Native middle workers use strict downloads for Hub stages. On dense MLX workers use `-adaptive-downloads` on `mesh worker auto` or the dedicated `-artifact-cache` command to permit extra bytes. Adaptive mode merges nearby ranges and slices when it saves at least 25% and 1 MiB in at most 64 requests. Otherwise it downloads whole files. It can fall back to a whole shard after a range failure if both budgets permit. Whole shards are checked against the source SHA-256.
 
 Both commands accept `-download-mib` for a per-install payload budget. Zero or omitted uses the configured disk budget. This covers stage assets, weights, prepared bundle files and retries. It excludes catalog planning, index discovery, HTTP overhead and bytes sent unsolicited by a server. A new placement attempt starts a new budget. Cache hits require no payload allowance. Portal-managed workers use strict mode and the disk budget. Prepared bundles continue to use the published stage file list.
 

@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -112,7 +111,8 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			if budgetErr == nil {
 				var lease *os.File
 				disk := choice.diskBytes()
-				lease, budgetErr = host.ReserveInstall(ctx, placement.Memory(weights, kv, 0), disk, p.cache)
+				memory, scratch := placement.StageCost(p.middleOnly, weights, kv)
+				lease, budgetErr = host.ReserveInstall(ctx, memory, disk+scratch, p.cache)
 				if budgetErr == nil {
 					budgetErr = p.install(ctx, choice, &root)
 					_ = lease.Close()
@@ -261,16 +261,13 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				indexErr = errors.New("Qwen3.5 requires an MLX worker with hybrid text support")
 				continue
 			}
-			plan.Adaptive = p.adaptive && plan.Hybrid == nil
+			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !p.middleOnly
 			for rank := range plan.Stages {
 				if err := plan.ValidateSelection(rank); err != nil {
 					indexErr = err
 					continue
 				}
-				if p.middleOnly && (rank == 0 || rank == len(plan.Stages)-1) {
-					continue
-				}
-				if p.middleOnly && !qwenAttention(plan.Stages[rank].Tensors) {
+				if p.middleOnly && !plan.NativeMiddle(rank) {
 					continue
 				}
 				disk, weights, _ := plan.Sizes(rank)
@@ -316,15 +313,6 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 		return nil, errors.New("no downloadable catalog stage fits the selection and budgets")
 	}
 	return choices, nil
-}
-
-func qwenAttention(tensors map[string]string) bool {
-	for name := range tensors {
-		if strings.HasSuffix(name, ".self_attn.q_norm.weight") {
-			return true
-		}
-	}
-	return false
 }
 
 func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {

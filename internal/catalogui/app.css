@@ -233,3 +233,6 @@
     .access-list dd { margin-block-end: .6rem; }
   }
 }
+
+.variant-results { max-height: 24rem; overflow-y: auto; margin-bottom: 1rem; }
+.variant-results .choice { overflow-wrap: anywhere; }

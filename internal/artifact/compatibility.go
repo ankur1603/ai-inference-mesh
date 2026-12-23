@@ -54,6 +54,45 @@ type HubInspection struct {
 	Stages          []StageEstimate `json:"stages,omitempty"`
 }
 
+// Quantizations that need third-party conversion are outside the published
+// MLX path. Avoid guessing a packing scheme from a repository name.
+func publishedQuantization(data []byte) error {
+	var config struct {
+		Quant json.RawMessage `json:"quantization"`
+		Other json.RawMessage `json:"quantization_config"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return err
+	}
+	if len(config.Quant) == 0 || string(config.Quant) == "null" {
+		if len(config.Other) > 0 && string(config.Other) != "null" {
+			return incompatible("select a published MLX quantization with native packing metadata")
+		}
+		return nil
+	}
+	var q struct {
+		Bits  int    `json:"bits"`
+		Mode  string `json:"mode"`
+		Group int    `json:"group_size"`
+	}
+	if json.Unmarshal(config.Quant, &q) != nil {
+		return incompatible("invalid MLX quantization metadata")
+	}
+	switch q.Mode {
+	case "", "affine":
+		if !slices.Contains([]int{2, 3, 4, 5, 6, 8}, q.Bits) || !slices.Contains([]int{32, 64, 128}, q.Group) {
+			return incompatible("unsupported MLX affine bit width or group size")
+		}
+	case "mxfp4", "mxfp8", "nvfp4":
+		if !(q.Mode == "mxfp4" && q.Bits == 4 && q.Group == 32 || q.Mode == "mxfp8" && q.Bits == 8 && q.Group == 32 || q.Mode == "nvfp4" && q.Bits == 4 && q.Group == 16) {
+			return incompatible("unsupported MLX floating-point packing")
+		}
+	default:
+		return incompatible("unsupported quantization mode")
+	}
+	return nil
+}
+
 type incompatible string
 
 func (e incompatible) Error() string { return string(e) }

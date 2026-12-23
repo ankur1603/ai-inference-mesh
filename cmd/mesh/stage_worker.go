@@ -143,9 +143,31 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 	})
 }
 
+func (w stageWorker) advertiseRuntime(ctx context.Context, p provisioner, capacity func(context.Context) (placement.Offer, error)) {
+	publish := p.node.AdvertiseCapacity
+	backend := w.backend
+	if backend == "" {
+		backend = "mlx"
+	}
+	if backend == "llama.cpp" {
+		if !p.middleOnly || !w.nativeAvailable(ctx) {
+			return
+		}
+		publish = p.node.AdvertiseMiddleCapacity
+	} else if backend != "mlx" {
+		return
+	}
+	publish(ctx, func(ctx context.Context) (placement.Offer, error) {
+		o, err := capacity(ctx)
+		o.RuntimeProfile = placement.RuntimeProfile{Name: w.identity.Name, DualEndpoint: o.DualEndpoint, Version: 1, Runtime: backend, OS: runtime.GOOS, Download: p.download}
+		o.HybridText = p.hybridText
+		return o, err
+	})
+}
+
 func (w stageWorker) run(ctx context.Context, p provisioner) error {
 	p.hybridText = w.supportsHybrid(ctx)
-	if p.rank == -1 && len(w.options) == 0 && (w.backend == "" || w.backend == "mlx") {
+	if p.rank == -1 && (len(w.options) == 0 || p.middleOnly) {
 		host, err := placement.OpenHost()
 		if err != nil {
 			return err
@@ -155,10 +177,8 @@ func (w stageWorker) run(ctx context.Context, p provisioner) error {
 		if clusterID == "" {
 			clusterID = p.store.Descriptor.Body.ID
 		}
-		p.node.AdvertiseCapacity(ctx, func(ctx context.Context) (placement.Offer, error) {
-			offer, err := host.Offer(ctx, clusterID, p.cache, p.weights, p.disk)
-			offer.HybridText = p.hybridText
-			return offer, err
+		w.advertiseRuntime(ctx, p, func(ctx context.Context) (placement.Offer, error) {
+			return host.Offer(ctx, clusterID, p.cache, p.weights, p.disk)
 		})
 	}
 	p.retry = make(map[discovery.Stage]time.Time)

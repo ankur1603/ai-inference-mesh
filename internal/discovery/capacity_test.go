@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/libp2p/go-libp2p/core/peer"
 	"ai-inference-mesh/internal/placement"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 func TestCapacityOffersReflectLiveWorkers(t *testing.T) {
@@ -65,4 +65,22 @@ func TestCapacityOffersReflectLiveWorkers(t *testing.T) {
 	await(1)
 	withdraw()
 	await(0)
+}
+
+func TestNativeOfferUsesSeparateDiscoveryKey(t *testing.T) {
+	n, err := Open(t.Context(), Config{Cluster: t.Name(), Listen: "/ip4/127.0.0.1/tcp/0", Identity: filepath.Join(t.TempDir(), "worker.key")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	o := placement.Offer{Host: strings.Repeat("12", 16), Memory: 8 << 30, Weights: 4 << 30, Disk: 16 << 30,
+		RuntimeProfile: placement.RuntimeProfile{Version: 1, Runtime: "llama.cpp", OS: "windows"}}
+	n.AdvertiseMiddleCapacity(t.Context(), func(context.Context) (placement.Offer, error) { return o, nil })
+	if _, exists := n.capacity.Load(n.capacityKey("1").String()); exists {
+		t.Fatal("native worker advertised on legacy channel")
+	}
+	offers := n.CapacityOffers(t.Context())
+	if len(offers) != 1 || offers[0] != o {
+		t.Fatalf("native offer missing: %v", offers)
+	}
 }

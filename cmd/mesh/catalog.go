@@ -22,7 +22,7 @@ import (
 )
 
 func runCluster(args []string) error {
-	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|inspect-hub-model|add-hub-model|remove-model|index-bundle|stage-budgets} [flags]"
+	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|find-variants|inspect-hub-model|add-hub-model|remove-model|index-bundle|stage-budgets} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -76,6 +76,17 @@ func runCluster(args []string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			return printStageBudgets(ctx, *dir, *alias)
+		}
+	case "find-variants":
+		query := flags.String("query", "", "model name or owner/repo for declared quantizations")
+		execute = func() error {
+			variants, err := artifact.PublishedVariants(context.Background(), *query)
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(variants)
 		}
 	case "inspect-hub-model":
 		tokens := flags.Int("context-tokens", placement.ContextTokens, "requested context for the memory estimate")
@@ -144,7 +155,7 @@ func runCluster(args []string) error {
 		}
 		return err
 	}
-	if (*dir == "" && args[0] != "inspect-hub-model") || flags.NArg() != 0 {
+	if (*dir == "" && args[0] != "inspect-hub-model" && args[0] != "find-variants") || flags.NArg() != 0 {
 		return errors.New("provide -dir and use flags for all other arguments")
 	}
 	return execute()

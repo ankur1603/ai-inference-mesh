@@ -26,6 +26,7 @@
     <section id="add-model" class="catalog-add section-gap" aria-labelledby="catalog-add-title">
       <h2 id="catalog-add-title">Add a model from Hugging Face</h2>
       {{if and .Error .AddOpen}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+      {{template "variants" .}}
       {{template "catalog-add-form" .}}
     </section>
     {{end}}
@@ -60,7 +61,7 @@
   <div class="field">
     <label for="manifest">Hugging Face repository or URL</label>
     <input id="manifest" name="manifest" value="{{.Path}}" placeholder="mlx-community/Qwen3-0.6B-4bit" aria-describedby="catalog-source-help" required>
-    <p id="catalog-source-help" class="hint">Choose a public MLX Qwen3 or full-attention Llama checkpoint.</p>
+    <p id="catalog-source-help" class="hint">Use a published MLX checkpoint. Qwen3.5 text stages require automatic placement.</p>
   </div>
   <div class="field">
     <label for="alias">Model ID <span class="hint">(optional)</span></label>
@@ -83,6 +84,7 @@
   </details>
   <div class="actions">
     <button type="submit">Approve model</button>
+    <button class="secondary" name="action" value="preview">Preview automatic placement</button>
     {{if .Models}}<a class="button secondary" href="/catalog">Cancel</a>{{end}}
   </div>
 </form>
@@ -138,4 +140,68 @@
 </li>
 {{end}}
 </ul>
+{{end}}
+
+{{define "variants"}}
+<details class="panel section-gap" {{if or .Query .Previews}}open{{end}}>
+  <summary>Find published variants</summary>
+  <form class="form-fields catalog-add-form" method="post" action="/catalog">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <label for="variant-query">Model name or base repository</label>
+    <input id="variant-query" name="query" value="{{.Query}}" placeholder="Qwen/Qwen3-8B" required maxlength="192">
+    <p class="hint">Enter owner/repository for publisher-declared quantizations, or a name for a broader search. Results cover up to 100 public entries. Publisher claims and names alone cannot verify lineage.</p>
+    <div class="actions"><button name="action" value="discover">Find variants</button></div>
+  </form>
+  {{if .Searched}}
+  {{if .Variants}}
+  <form method="post" action="/catalog">
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="query" value="{{.Query}}">
+    <h3>Compare up to four revisions</h3>
+    <ul class="catalog-models variant-results">
+    {{range .Variants}}
+      <li class="catalog-model">
+        <label class="choice"><input type="checkbox" name="pick" value="{{.Repo}}@{{.Revision}}"> {{.Repo}}</label>
+        <p class="hint">{{.Format}} · {{.Relation}} · <code>{{printf "%.10s" .Revision}}</code></p>
+      </li>
+    {{end}}
+    </ul>
+    <button name="action" value="compare">Check against this mesh</button>
+  </form>
+  {{else}}<p class="muted">No matches found. Try a shorter model name or preview a repository directly.</p>{{end}}
+  {{end}}
+  {{if .Previews}}
+  <h3>Placement preview</h3>
+  <p class="hint">Based on current offers. Workers claim stages after approval. Chat templates do not verify tool calling or coding quality.</p>
+  <ul class="catalog-models">
+  {{range .Previews}}
+    <li class="catalog-model">
+      <h3>{{.Model.Repo}}</h3>
+      {{if .Model.Revision}}<code>{{.Model.Revision}}</code>{{end}}
+      <p>{{.Model.Format}} {{.Model.Architecture}} {{if .Model.Bits}}· {{.Model.Bits}}-bit{{end}} {{if .Model.Layers}}· {{.Model.Layers}} layers · {{.Model.WorkerContext}} planned tokens{{end}}</p>
+      {{if .Failure}}<p class="error">{{.Failure}}</p>
+      {{else if .Model.Reason}}<p class="muted">{{.Model.Reason}}</p>
+      {{else if .Waiting}}<p class="muted">{{.Waiting}}</p>
+      {{else if .Route}}
+        <span class="pill online">Route fits</span>
+        {{range .Route}}
+          <p><strong>Layers {{.Start}}–{{.Last}}</strong> · {{.Host}} {{.OS}} {{.Runtime}}</p>
+          <p class="hint">{{gib .Download}} download · {{gib .Memory}} estimated memory · {{gib .Disk}} disk including scratch</p>
+        {{end}}
+        {{if .Model.TemplateSources}}<p class="hint">Chat template {{range .Model.TemplateSources}}{{.}} {{end}}</p>{{end}}
+        <form class="form-fields catalog-add-form" method="post" action="/catalog">
+          <input type="hidden" name="token" value="{{$.Token}}">
+          <input type="hidden" name="source" value="hub">
+          <input type="hidden" name="manifest" value="{{.Model.Repo}}">
+          <input type="hidden" name="revision" value="{{.Model.Revision}}">
+          <label>Model ID <input name="alias" value="{{$.Alias}}" placeholder="Defaults to repository name"></label>
+          <div class="actions"><button>Approve this revision</button></div>
+        </form>
+      {{end}}
+      {{range .Excluded}}<p class="hint">{{.}}</p>{{end}}
+    </li>
+  {{end}}
+  </ul>
+  {{end}}
+</details>
 {{end}}

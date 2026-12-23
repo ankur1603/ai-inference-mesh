@@ -94,15 +94,20 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 		active: make(map[discovery.Stage]*managedStage), cold: make(map[discovery.Stage]func()), retry: make(map[discovery.Stage]time.Time),
 		wanted: make(map[discovery.Stage]time.Time), wakes: make(chan discovery.Stage, 32),
 		selection: make(chan stageSelection), events: make(chan stageEvent), idleCheck: make(chan idleResult), offer: offer}
-	if w.backend == "mlx" {
-		p.node.AdvertiseCapacity(ctx, func(ctx context.Context) (placement.Offer, error) {
+	if w.backend == "mlx" || p.middleOnly {
+		w.advertiseRuntime(ctx, p, func(ctx context.Context) (placement.Offer, error) {
 			remaining := max(0, s.budget-s.used.Load())
 			if control.snapshot().Paused {
 				remaining = 0
 			}
 			offer, err := host.Offer(ctx, p.store.Descriptor.Body.ID, p.cache, remaining, p.disk)
 			offer.Memory = min(offer.Memory, remaining)
-			offer.HybridText = p.hybridText
+			slots := control.cpuLimit()
+			if slots == 0 {
+				slots = limit
+			}
+			offer.DualEndpoint = w.backend == "mlx" && slots >= 2 && s.used.Load() == 0
+
 			return offer, err
 		})
 	}
@@ -249,9 +254,9 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 	p.exclude = func(id discovery.Stage) bool { return active[id] != nil }
 	p.demand = func(id discovery.Stage) bool { return !wanted[id].IsZero() }
 	p.accept = func(a assignment) bool {
-		if a.hub != nil && a.hub.Hybrid != nil {
+		if a.hub != nil && (a.hub.Hybrid != nil || p.middleOnly) {
 			weights, state := a.memoryInputs()
-			if placement.Memory(weights, state, 0) > p.weights {
+			if memory, _ := placement.StageCost(p.middleOnly, weights, state); memory > p.weights {
 				return false
 			}
 		}

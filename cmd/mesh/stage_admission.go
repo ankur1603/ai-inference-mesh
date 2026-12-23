@@ -85,16 +85,8 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 	if err != nil {
 		return nil, 0, err
 	}
-	runtimeWeights, conversion := weights, int64(0)
-	if backend == "llama.cpp" || backend == "vllm" {
-		// The affine source can contain 2-bit tensors. Loading FP16 can expand
-		// those matrices eightfold. Conversion also materializes FP32 buffers.
-		runtimeWeights, conversion = weights*8, weights*16
-	}
-	var disk int64
-	if backend == "llama.cpp" {
-		disk = runtimeWeights * 2
-	}
+	native := backend == "llama.cpp" || backend == "vllm"
+
 	// Prefer the requested coding context. Reduce concurrent slots before
 	// reducing context, always reserving at least the catalog planning baseline.
 	for {
@@ -109,7 +101,10 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 			}
 			sessionKV = (partition.End - partition.Start) * perLayer
 		}
-		memory := placement.Memory(runtimeWeights, sessionKV, conversion)
+		memory, disk := placement.StageCost(native, weights, sessionKV)
+		if backend != "llama.cpp" {
+			disk = 0
+		}
 		extra := placement.Memory(0, sessionKV*2, 0)
 		for slots := maximum; slots >= 1; slots-- {
 			lease, err := reserve(ctx, memory+int64(slots-1)*extra, disk)

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/placement"
 )
@@ -21,7 +22,7 @@ import (
 //go:embed catalog.html
 var catalogPage string
 
-var page = template.Must(template.New("catalog").Parse(catalogPage + chatHTML + accessHTML + shellHTML))
+var page = template.Must(template.New("catalog").Funcs(template.FuncMap{"gib": gib}).Parse(catalogPage + chatHTML + accessHTML + shellHTML))
 
 type editor struct {
 	dir    string
@@ -45,6 +46,10 @@ func New(dir string, store *cluster.Store, offers ...func(context.Context) []pla
 }
 
 type catalogView struct {
+	Query                                  string
+	Searched                               bool
+	Variants                               []artifact.Variant
+	Previews                               []comparison
 	Name, ID, Token, Alias, Path, Error    string
 	Kind, Source, RevisionName, StageCount string
 	Revision                               uint64
@@ -97,6 +102,20 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 		Path:    strings.TrimSpace(r.PostForm.Get("manifest")),
 		Kind:    r.PostForm.Get("type"),
 		Source:  r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
+	}
+	switch r.PostForm.Get("action") {
+	case "discover", "compare", "preview":
+		status := http.StatusOK
+		if err := e.variants(r, &view); err != nil {
+			view.Error = err.Error()
+			status = http.StatusUnprocessableEntity
+		}
+		e.render(w, r, status, view)
+		return
+	case "":
+	default:
+		http.Error(w, "Unknown catalog action", http.StatusBadRequest)
+		return
 	}
 	if view.Kind == "" {
 		view.Kind = "staged"

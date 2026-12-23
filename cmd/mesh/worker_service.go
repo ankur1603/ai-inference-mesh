@@ -223,6 +223,32 @@ func (w stageWorker) supportsHybrid(ctx context.Context) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "hybrid_text_v1"
 }
 
+// Check the same Python dependencies and native ABI needed for middle blocks
+// before advertising capacity. No weights are opened by this probe.
+func (w stageWorker) nativeAvailable(ctx context.Context) bool {
+	if len(w.options) < 2 || w.options[0] != "--library" || w.options[1] == "" {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, w.python, "-c", `
+import ctypes, pathlib, sys
+script, library = map(pathlib.Path, sys.argv[1:])
+if not script.is_file():
+    raise RuntimeError("missing stage script")
+sys.path.insert(0, str(script.resolve().parent))
+import llama_stage_weights, stage_ipc
+lib = ctypes.CDLL(str(library.resolve()))
+for name in ("load", "unload", "open", "close", "forward"):
+    getattr(lib, "mesh_stage_" + name)
+`, w.script, w.options[1])
+	if err := cmd.Run(); err != nil {
+		log.Printf("llama.cpp capacity probe failed: %v", err)
+		return false
+	}
+	return true
+}
+
 func mlxAvailable(ctx context.Context, python, script string) bool {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || python == "" || script == "" {
 		return false
