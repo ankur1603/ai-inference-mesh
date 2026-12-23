@@ -57,7 +57,7 @@ An existing member can import an invite under **Refresh connection settings** if
 ## Set up the owner tunnel automatically on macOS
 
 On **Create cluster**, or in **Settings → Network address** for a LAN
-cluster, select **WireGuard · Set up automatically**. Approve the Keychain
+cluster, select **WireGuard · Set up automatically**. Enter the HTTPS gateway origin for this cluster in **WireGuard directory URL**. Mesh reuses an existing saved directory. Approve the Keychain
 and local administrator prompts. The first available local address starting
 at `10.77.0.10` is used. The owner can start with no enrolled peers.
 Choose **Members and invites** after the tunnel is up. Reserve a different

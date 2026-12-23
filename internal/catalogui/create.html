@@ -34,7 +34,7 @@
     <button type="submit">Apply network settings</button>
   </form>
   {{if .ManagedTunnel}}
-  <p class="hint">Managed directory · {{.Directory.PrimaryURL}}</p>
+  <p class="hint">The managed service keeps its verified directory for renewals.</p>
   {{else}}
   <details class="details" {{if or .Error .DirectorySaved}}open{{end}}><summary>Advanced settings · WireGuard directory</summary>
   <form class="wide section-gap" id="directory" action="/create" method="post">
@@ -42,7 +42,7 @@
     <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="directory">
-    {{template "directory-fields" .Directory}}
+    {{template "directory-fields" .}}
     <button type="submit">Save directory settings</button>
     {{if .Directory.Configured}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
   </form>
@@ -58,25 +58,29 @@
       <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Automatically approve holders of the invite</option>
     </select>
     {{template "peer-address" .}}
-    <details class="details"{{if or .WireGuard .Directory.Configured}} open{{end}}>
+    <details class="details"{{if .WireGuard}} open{{end}}>
       <summary>Advanced settings · WireGuard directory (optional)</summary>
-      <p class="hint">These settings apply when you select WireGuard as the peer network.</p>
-      {{template "directory-fields" .Directory}}
+      <p class="hint">A backup URL is optional. Only existing tunnels need a manually entered authority key.</p>
+      {{template "directory-fields" .}}
     </details>
     {{template "worker-resources" .Resources}}
     <button type="submit">Create cluster</button>
   </form>
 {{end}}
 {{define "directory-fields"}}
-  <label for="directory-primary">Primary directory URL (Cloud Run gateway or other HTTPS origin)</label>
-  <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com">
+  {{if .Saved}}{{template "directory-origin" .Directory}}{{end}}
   <label for="directory-backup">Backup directory URL (optional)</label>
-  <input id="directory-backup" name="directory_backup" type="url" value="{{.BackupURL}}">
+  <input id="directory-backup" name="directory_backup" type="url" value="{{.Directory.BackupURL}}">
   <label for="directory-authority">WireGuard authority public key</label>
-  <input id="directory-authority" name="directory_authority" value="{{.AuthorityKey}}" spellcheck="false" autocomplete="off">
-  <p class="hint">Leave all fields blank to use WireGuard without a directory. Use the gateway origin without a path. The seed address stays on the tunnel. Only enter the public key.</p>
+  <input id="directory-authority" name="directory_authority" value="{{.Directory.AuthorityKey}}" spellcheck="false" autocomplete="off">
+  <p class="hint">Leave all fields blank to use WireGuard without a directory. Use the gateway origin without a path. The seed address stays on the tunnel. Only enter the public key for an existing tunnel.</p>
 {{end}}
 </main></body></html>
+{{define "directory-origin"}}
+  <label for="directory-primary">WireGuard directory URL</label>
+  <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-help">
+  <p class="hint" id="directory-help">Automatic setup requires this cluster’s HTTPS gateway URL without a path. Mesh manages the public key. Leave blank for LAN.</p>
+{{end}}
 {{define "peer-address"}}
   <label for="network">Peer network</label>
   <select id="network" name="network">
@@ -84,6 +88,11 @@
     {{if .CanManageTunnel}}<option value="managed" {{if .ManagedTunnel}}selected{{end}}>WireGuard · Set up automatically</option>{{end}}
     <option value="wireguard" {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
   </select>
+  {{if not .Saved}}{{template "directory-origin" .Directory}}
+  {{else if and .CanManageTunnel (not .Directory.AuthorityKey)}}
+    <label for="managed-primary">WireGuard directory URL for automatic setup</label>
+    <input type="url" id="managed-primary" name="directory_primary" value="{{.Directory.PrimaryURL}}" placeholder="https://directory.example.com">
+  {{else if .Directory.Configured}}<p class="hint">Automatic setup uses {{.Directory.PrimaryURL}}</p>{{end}}
   {{if .CanManageTunnel}}<p class="hint">Automatic setup stores the authority in Keychain, verifies gateway access and installs the owner tunnel. Approve the macOS prompts. New authorities need an authorized directory registrar.</p>{{end}}
   <details class="details" {{if and .WireGuard (not .ManagedTunnel)}}open{{end}}><summary>Existing WireGuard tunnel</summary>
   <label for="wireguard-ip">WireGuard IPv4 address</label>

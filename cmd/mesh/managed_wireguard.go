@@ -20,8 +20,6 @@ import (
 	"ai-inference-mesh/internal/wgservice"
 )
 
-const ownerGateway = "https://mesh-wireguard-grants-fte6mxrmiq-el.a.run.app"
-
 type ownerTunnel interface {
 	Prepare(context.Context, wgservice.Setup) error
 	Status(context.Context, wgservice.Setup) string
@@ -37,8 +35,9 @@ type ownerProvisioner struct {
 	bound    func(net.IP) bool
 }
 type ownerLease struct {
-	IP, Authority string
-	Expires       int64
+	IP, Authority         string
+	PrimaryURL, BackupURL string
+	Expires               int64
 }
 
 func readOwnerLease(dir string) (ownerLease, error) {
@@ -88,8 +87,9 @@ func (p ownerProvisioner) apply(ctx context.Context, dir string, d cluster.WireG
 	fail := func(e error) (ownerLease, cluster.WireGuardDirectory, error) {
 		return ownerLease{}, cluster.WireGuardDirectory{}, e
 	}
-	if d.PrimaryURL == "" {
-		d.PrimaryURL = ownerGateway
+	d, err := d.NormalizeOrigins()
+	if err != nil {
+		return fail(err)
 	}
 	k, err := p.key(dir, d.AuthorityKey, source)
 	if err != nil {
@@ -121,6 +121,9 @@ func (p ownerProvisioner) apply(ctx context.Context, dir string, d cluster.WireG
 	} else if l.Authority != d.AuthorityKey {
 		return fail(errors.New("saved owner grant belongs to another authority"))
 	}
+	if l.PrimaryURL != "" && (l.PrimaryURL != d.PrimaryURL || l.BackupURL != d.BackupURL) {
+		return fail(errors.New("use the original directory for this managed tunnel"))
+	}
 	s := enrollment.OwnerSetup(dir, d)
 	if err = p.tunnel.Prepare(ctx, s); err != nil {
 		return fail(err)
@@ -138,6 +141,13 @@ func (p ownerProvisioner) apply(ctx context.Context, dir string, d cluster.WireG
 	}
 	if err != nil {
 		return fail(err)
+	}
+	// Bind a verified directory before an administrator prompt can interrupt setup.
+	if l.PrimaryURL == "" {
+		l.PrimaryURL, l.BackupURL = d.PrimaryURL, d.BackupURL
+		if err = saveOwnerLease(dir, l); err != nil {
+			return fail(err)
+		}
 	}
 	state := p.tunnel.Status(ctx, s)
 	switch state {

@@ -348,9 +348,13 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			previous := *d.owner
 			settings := *d.owner
 			if automatic {
+				if !settings.Directory.Configured() {
+					settings.Directory.PrimaryURL = strings.TrimSpace(r.PostForm.Get("directory_primary"))
+				}
 				if err := d.provision(r.Context(), &settings); err != nil {
 					view := d.ownerSettingsView(previous)
 					view.Error = err.Error()
+					view.Directory.PrimaryURL = settings.Directory.PrimaryURL
 					view.ManagedTunnel = true
 					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
 					return
@@ -408,7 +412,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
 				err = errors.New("Enter a cluster name and choose who can join.")
 			} else {
-				settings = ownerSettings{Name: view.Name, Mode: view.Mode, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}
+				settings = ownerSettings{Directory: cluster.WireGuardDirectory{PrimaryURL: view.Directory.PrimaryURL, BackupURL: view.Directory.BackupURL}, Name: view.Name, Mode: view.Mode, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}
 				err = d.provision(r.Context(), &settings)
 			}
 		} else {

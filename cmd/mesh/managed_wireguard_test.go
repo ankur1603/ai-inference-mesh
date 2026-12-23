@@ -51,6 +51,8 @@ func (o *testOwner) Control(context.Context, wgservice.Setup, bool) error {
 	return errors.New("unexpected control")
 }
 func TestManagedOwner(t *testing.T) {
+	const ownerGateway = "https://alpha.example"
+	input := cluster.WireGuardDirectory{PrimaryURL: "https://ALPHA.example:443/"}
 	dir := t.TempDir()
 	pub, k, _ := ed25519.GenerateKey(nil)
 	o := &testOwner{status: "not installed", deny: true}
@@ -77,11 +79,14 @@ func TestManagedOwner(t *testing.T) {
 			}
 			return nil
 		}}
-	if _, _, err := p.apply(t.Context(), dir, cluster.WireGuardDirectory{}, nil); err == nil || o.installs != 1 {
+	if _, _, err := p.apply(t.Context(), dir, input, nil); err == nil || o.installs != 1 {
 		t.Fatal("canceled setup succeeded")
 	}
+	if _, _, e := p.apply(t.Context(), dir, cluster.WireGuardDirectory{PrimaryURL: "https://beta.example"}, nil); e == nil || o.installs != 1 {
+		t.Fatal("changed verified directory on retry")
+	}
 	o.deny = false
-	l, d, e := p.apply(t.Context(), dir, cluster.WireGuardDirectory{}, nil)
+	l, d, e := p.apply(t.Context(), dir, input, nil)
 	if e != nil || l.IP != "10.77.0.11" || registrations != 1 || o.installs != 2 || d.PrimaryURL != ownerGateway {
 		t.Fatal(l, e)
 	}
@@ -113,8 +118,46 @@ func TestOwnerSetupUI(t *testing.T) {
 		w := httptest.NewRecorder()
 		d.createPage(w, httptest.NewRequest("GET", "/create", nil))
 		page := w.Body.String()
+		if !strings.Contains(page, `name="directory_primary" type="url" value=""`) {
+			t.Fatal("expected a blank directory URL")
+		}
+		if !saved && strings.Index(page, `name="directory_primary"`) > strings.Index(page, "Advanced settings") {
+			t.Fatal("cluster URL hidden in advanced settings")
+		}
 		if strings.Contains(page, "WireGuard · Set up automatically") != ownerkey.Available || !strings.Contains(page, "Advanced settings") || !strings.Contains(page, "directory_authority") {
 			t.Fatal("missing setup option or manual fallback")
+		}
+	}
+}
+
+func TestManagedDirectoryRequiredBeforeKeyCreation(t *testing.T) {
+	for _, url := range []string{"", "http://insecure.example", "https://gateway.example/path"} {
+		if _, _, err := (ownerProvisioner{}).apply(t.Context(), t.TempDir(), cluster.WireGuardDirectory{PrimaryURL: url}, nil); err == nil {
+			t.Fatal(url)
+		}
+	}
+}
+
+func TestIndependentManagedDirectories(t *testing.T) {
+	for _, origin := range []string{"https://alpha.example", "https://beta.example:8443"} {
+		o := &testOwner{status: "not installed"}
+		_, k, _ := ed25519.GenerateKey(nil)
+		p := ownerProvisioner{tunnel: o, key: func(string, string, ed25519.PrivateKey) (ed25519.PrivateKey, error) { return k, nil },
+			bound: func(net.IP) bool { return o.status == "running" },
+			verify: func(_ context.Context, s wgservice.Setup, _ json.RawMessage) error {
+				if s.Directory.PrimaryURL != origin {
+					t.Fatalf("wrong gateway %s", s.Directory.PrimaryURL)
+				}
+				return nil
+			}}
+		dir := t.TempDir()
+		_, d, e := p.apply(t.Context(), dir, cluster.WireGuardDirectory{PrimaryURL: origin}, nil)
+		if e != nil || d.PrimaryURL != origin {
+			t.Fatal(d, e)
+		}
+		l, e := readOwnerLease(dir)
+		if e != nil || l.PrimaryURL != origin {
+			t.Fatal(l, e)
 		}
 	}
 }

@@ -28,6 +28,22 @@ func (d WireGuardDirectory) Normalize() (WireGuardDirectory, error) {
 	if !d.Configured() {
 		return d, nil
 	}
+	d, err := d.NormalizeOrigins()
+	if err != nil {
+		return WireGuardDirectory{}, err
+	}
+	key, err := base64.StdEncoding.Strict().DecodeString(d.AuthorityKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return WireGuardDirectory{}, errors.New("enter the WireGuard directory authority's base64 Ed25519 public key")
+	}
+	d.AuthorityKey = base64.StdEncoding.EncodeToString(key)
+	return d, nil
+}
+
+// NormalizeOrigins validates the operator-selected endpoints before generating a key.
+func (d WireGuardDirectory) NormalizeOrigins() (WireGuardDirectory, error) {
+	d.PrimaryURL = strings.TrimSpace(d.PrimaryURL)
+	d.BackupURL = strings.TrimSpace(d.BackupURL)
 	var err error
 	d.PrimaryURL, err = directoryOrigin(d.PrimaryURL)
 	if err != nil {
@@ -42,11 +58,6 @@ func (d WireGuardDirectory) Normalize() (WireGuardDirectory, error) {
 			return WireGuardDirectory{}, errors.New("choose a different backup WireGuard directory")
 		}
 	}
-	key, err := base64.StdEncoding.Strict().DecodeString(d.AuthorityKey)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return WireGuardDirectory{}, errors.New("enter the WireGuard directory authority's base64 Ed25519 public key")
-	}
-	d.AuthorityKey = base64.StdEncoding.EncodeToString(key)
 	return d, nil
 }
 
