@@ -155,3 +155,47 @@ func (j *joining) startWireGuardBootstrap() {
 		}
 	}()
 }
+
+// Only automatically enrolled devices have a server-issued renewal deadline.
+// Never wake a tunnel that a user explicitly stopped.
+func (j *joining) renewTunnelIfDue() {
+	now := time.Now()
+	expiry := j.job.Status.GrantExpires
+	if expiry == 0 || j.tunnelBusy || now.Before(j.renewalNext) || now.Add(4*time.Hour).Unix() < expiry {
+		return
+	}
+	setup, ok := j.tunnelSetup()
+	if !ok {
+		return
+	}
+	job := *j.job
+	j.renewalNext = now.Add(15 * time.Minute)
+	j.tunnelBusy = true
+	done := make(chan struct{})
+	j.tunnelDone = done
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(j.tunnelContext, 2*time.Minute)
+		defer cancel()
+		state := j.tunnel.Status(ctx, setup)
+		var next int64
+		var err error
+		if state == "active" || state == "running" {
+			next, err = job.RenewTunnel(ctx, setup, j.tunnel)
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.tunnelBusy = false
+		if j.job.Claim != job.Claim {
+			return
+		}
+		if err == nil && next != 0 {
+			err = j.job.SaveGrantExpiry(j.dir, next)
+		}
+		if err != nil {
+			j.tunnelError = err.Error()
+		} else if next != 0 {
+			j.tunnelError = ""
+		}
+	}()
+}

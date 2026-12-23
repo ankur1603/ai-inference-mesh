@@ -23,9 +23,25 @@
   <section class="members-invite" aria-labelledby="invite-heading">
     <div>
       <h2 id="invite-heading">Invite a device</h2>
+      {{if .Tunnels.Configured}}
+      <p>Create a single-device invite valid for one hour. Reserve an unused IP on the tunnel network. Share the file and trusted cluster ID privately.</p>
+      <form class="wide" method="post" action="/members">
+        <input type="hidden" name="token" value="{{.Token}}">
+        <label for="device-label">Device label</label>
+        <input id="device-label" name="label" maxlength="80" placeholder="Worker laptop" required>
+        <label for="device-address">Reserved tunnel IPv4 address</label>
+        <input id="device-address" name="address" placeholder="10.77.0.12" required>
+        <button name="decision" value="tunnel-invite">Download WireGuard invite</button>
+      </form>
+      <details><summary>Existing tunnel or manual grant</summary>
+        <a href="/members/invite">Download manual invite</a>
+      </details>
+      {{else}}
+      {{if .Tunnels.Enabled}}<p class="hint">Automatic setup requires the matching owner key in <code>enrollment/wireguard-authority.key</code>. Restart the cluster after setup. This manual invite requires a separate grant or existing tunnel.</p>{{end}}
       <p>Share the invite file and send the join link to the worker through a trusted channel.</p>
       <p class="hint">{{if eq .Mode "private"}}You’ll approve each join request below.{{else}}Devices with a valid invite are approved automatically.{{end}}</p>
       <a class="button" href="/members/invite">Download invite</a>
+      {{end}}
     </div>
     <div class="cluster-id-block">
       {{if .JoinURL}}
@@ -39,6 +55,14 @@
     </div>
   </section>
 
+  {{if .Tunnels.Configured}}
+  <section id="wireguard-requests">
+    <h2>WireGuard requests</h2>
+    <p>Compare the signing key with the joining device. Approve once for both the tunnel and Mesh membership.</p>
+    <div id="tunnel-rows">{{template "tunnel-rows" .}}</div>
+    <p role="status" id="tunnel-refresh"></p>
+  </section>
+  {{end}}
   <section id="join-requests" aria-labelledby="requests-heading">
     <div class="section-heading">
       <h2 id="requests-heading">Join requests{{if .Pending}} <span class="pill">{{len .Pending}} pending</span>{{end}}</h2>
@@ -137,4 +161,28 @@
 {{else}}
 <tr><td colspan="7" class="muted">No devices have been approved yet.</td></tr>
 {{end}}
+{{end}}
+
+{{define "tunnel-rows"}}
+<ul class="member-list">
+{{range .Tunnels.Rows}}
+<li class="member-row">
+ <div><strong>{{.Label}}</strong> · {{.Address}}<p>{{.State}}</p>{{if .Key}}<code>{{.Key}}</code><p>WireGuard public key</p><code>{{.WireKey}}</code><p>Approval replaces any previous peer at this address. Other peers stay connected on a managed Mac.</p>{{end}}</div>
+ {{if or .Cancelable .Retry}}
+ <form class="actions" method="post" action="/members">
+  <input type="hidden" name="token" value="{{$.Token}}">
+  <input type="hidden" name="id" value="{{.ID}}">
+  {{if or .Pending .Retry}}
+   <input type="hidden" name="wire" value="{{.WireKey}}">
+   <input type="hidden" name="public" value="{{.Key}}">
+   <button name="decision" value="tunnel-approve">{{if .Retry}}Retry grant delivery{{else}}Approve tunnel and membership{{end}}</button>
+  {{end}}
+  {{if .Cancelable}}<button name="decision" value="tunnel-cancel">Cancel invite</button>{{end}}
+ </form>
+ {{end}}
+</li>
+{{else}}
+<li>No active WireGuard invitations.</li>
+{{end}}
+</ul>
 {{end}}

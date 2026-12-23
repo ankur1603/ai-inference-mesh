@@ -80,6 +80,38 @@ a Mac app build, set `MESH_WIREGUARD_COMPANION` to the companion's absolute
 path when running `macos/build.sh`. For a Windows worker package, pass
 `--wireguard-companion` to the packager.
 
+### Create and approve an invite in Members
+
+On the owner, set `MESH_WIREGUARD_AUTHORITY_KEY` to the absolute path of
+the matching 64-byte directory authority private key, or place it beside
+`authority.json` as `wireguard-authority.key` with permissions 0600. Keep
+this key on the owner. For a managed owner service, set
+`MESH_WIREGUARD_OWNER_SERVICE` to its local name (for example, `home`)
+and use a companion with `service bind-peer`. Otherwise manage peer pins
+separately. Start the owner with these settings and a valid owner grant.
+
+1. In **Members**, enter the device label and an unused private tunnel address.
+   Choose **Download WireGuard invite** and share the file privately within one hour.
+2. Import it on the worker. A worker waiting on an unsubmitted manual invitation
+   can replace that invitation without another factory reset.
+3. Compare the signing key shown under **WireGuard requests** with the one
+   displayed on the worker over a trusted channel. Approve tunnel and membership
+   together. A managed owner asks for administrator permission to update the
+   peer on the running macOS tunnel. The service updates only that peer's
+   key, host route and endpoint watcher. An older service must be upgraded
+   once in a maintenance window. Approval will wait for a retry instead of
+   restarting the service. Replacing a key disconnects the previous holder
+   of that specific address.
+4. Approve installation on the worker. Keep the portal running and the owner
+   reachable. The worker requests renewal within four hours of its 24-hour
+   grant expiring while its membership certificate is valid. Applying a renewal
+   requires administrator approval and restarts the worker service.
+
+Existing generic invitations still use manual grants. Owner grant renewal
+is separate from worker enrollment.
+
+### Create a ticket from the command line
+
 On the owner machine, reserve an unused private tunnel IP and create a
 single-device invite.
 

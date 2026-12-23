@@ -42,6 +42,8 @@ func memorySize(mib int64) string {
 }
 
 type enrollmentView struct {
+	CanReplace                                bool
+	TunnelExpiry                              string
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
 	ClusterID                                 string
@@ -159,6 +161,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		view := membersView{Cluster: desc.Body.Name, ClusterID: desc.Body.ID, Mode: mode, ClusterPage: clusterPage,
 			Token: token, Error: message, Notice: notice,
 			JoinURL: "http://127.0.0.1:8086/enroll?" + url.Values{"cluster_id": {desc.Body.ID}}.Encode()}
+		view.Tunnels = issuer.Tunnels(r.Context(), false)
 		view.group(issuer.Entries(), time.Now())
 		view.checkDevices(r.Context(), devices)
 		return view
@@ -167,6 +170,19 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'; connect-src 'self'")
 		renderEnrollmentPage(w, code, membersPage, viewFor(r, message, notice))
 	}
+	mux.HandleFunc("GET /members/tunnels", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		defer cancel()
+		view := membersView{Token: token, Tunnels: issuer.Tunnels(ctx, true)}
+		var buf bytes.Buffer
+		if err := membersPage.ExecuteTemplate(&buf, "tunnel-rows", view); err != nil {
+			http.Error(w, "Cannot render tunnel requests", 500)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(buf.Bytes())
+	})
 	mux.HandleFunc("GET /members/devices", func(w http.ResponseWriter, r *http.Request) {
 		var body bytes.Buffer
 		if err := membersPage.ExecuteTemplate(&body, "member-device-rows", viewFor(r, "", "")); err != nil {
@@ -185,6 +201,10 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 	mux.HandleFunc("GET /members", func(w http.ResponseWriter, r *http.Request) {
 		var notice string
 		switch r.URL.Query().Get("decision") {
+		case "tunnel-approve":
+			notice = "WireGuard approved. Mesh membership will follow when the same device connects."
+		case "tunnel-cancel":
+			notice = "Invitation canceled."
 		case "approve":
 			notice = "Device approved. It can now finish joining."
 		case "reject":
@@ -210,6 +230,26 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			return
 		}
 		choice := r.PostForm.Get("decision")
+		switch choice {
+		case "tunnel-invite":
+			data, err := issuer.DeviceInvite(r.PostForm.Get("label"), r.PostForm.Get("address"))
+			if err != nil {
+				page(w, r, 400, err.Error(), "")
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="device.mesh-invite"`)
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write(data)
+			return
+		case "tunnel-approve", "tunnel-cancel":
+			if err := issuer.DecideTunnel(r.Context(), r.PostForm.Get("id"), r.PostForm.Get("public"), r.PostForm.Get("wire"), choice == "tunnel-approve"); err != nil {
+				page(w, r, 409, err.Error(), "")
+				return
+			}
+			http.Redirect(w, r, "/members?decision="+choice+"#wireguard-requests", http.StatusSeeOther)
+			return
+		}
 		if choice != "approve" && choice != "reject" {
 			http.Error(w, "Invalid decision", http.StatusBadRequest)
 			return
@@ -248,6 +288,7 @@ type joining struct {
 	tunnelError                string
 	bootstrapMessage           string
 	bootstrapNext              time.Time
+	renewalNext                time.Time
 	bootstrapReady             bool
 	bootstrapNeedsRetry        bool
 	tunnelDone                 chan struct{}
@@ -340,6 +381,7 @@ func (j *joining) step(ctx context.Context) {
 		}
 		return
 	}
+	j.renewTunnelIfDue()
 	if !j.started {
 		j.started = true
 		if err := j.job.Install(j.dir); err != nil {
@@ -407,8 +449,12 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	if job := j.job; job != nil {
 		view.Cluster, view.Name, view.Mode = job.Name, job.Request.Name, job.Invite.Body.Mode
 		view.WireGuard = job.Invite.Body.WireGuard
+		view.CanReplace = view.WireGuard && !job.Submitted && job.Status.State == "" && !j.tunnelBusy
 		expired := time.Now().After(job.Invite.Body.Expires) && job.Status.State != enrollment.Approved
 		view.CanJoin = job.Status.State == enrollment.Rejected || expired
+		if job.Status.GrantExpires > 0 {
+			view.TunnelExpiry = time.Unix(job.Status.GrantExpires, 0).Local().Format(time.RFC1123)
+		}
 		switch job.Status.State {
 		case enrollment.Rejected:
 			view.Status = "Join request declined"
@@ -447,6 +493,12 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	if available {
 		view.Tunnel = tunnelView(r.Context(), companion, setup, busy, tunnelError)
 		view.Tunnel.Bootstrap, view.Tunnel.Retry = bootstrap, retry
+		if bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Installed {
+			view.Status = "Setting up WireGuard before Mesh enrollment"
+			if retry {
+				view.Waiting = false
+			}
+		}
 		if bootstrapMessage != "" {
 			view.Tunnel.State = bootstrapMessage
 		}
@@ -491,6 +543,25 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(file, cluster.MaxInviteBytes+1))
 	if err != nil {
 		j.page(w, r, http.StatusBadRequest, "Could not read the invitation.")
+		return
+	}
+	if r.PostForm.Get("action") == "replace-wireguard" {
+		j.mu.Lock()
+		err := errors.New("cannot replace this enrollment now")
+		if j.job != nil && !j.tunnelBusy {
+			err = j.job.ReplaceUnsubmittedInvite(j.dir, raw)
+			if err == nil {
+				j.bootstrapReady, j.bootstrapNeedsRetry = false, false
+				j.bootstrapNext = time.Time{}
+				j.bootstrapMessage, j.tunnelError, j.err = "", "", ""
+			}
+		}
+		j.mu.Unlock()
+		if err != nil {
+			j.page(w, r, 422, err.Error())
+			return
+		}
+		http.Redirect(w, r, "/enroll", http.StatusSeeOther)
 		return
 	}
 	if r.PostForm.Get("action") == "refresh" {

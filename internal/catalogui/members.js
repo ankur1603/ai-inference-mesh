@@ -29,3 +29,25 @@ refreshButton.addEventListener("click", (event) => {
 setInterval(() => {
   if (!document.hidden) refreshDevices();
 }, 15000);
+
+const tunnelRows = document.querySelector("#tunnel-rows");
+if (tunnelRows) {
+  const status = document.querySelector("#tunnel-refresh");
+  async function refreshTunnels() {
+    try {
+      if (document.hidden) return;
+      const response = await fetch("/members/tunnels", { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000) });
+      if (!response.ok) throw new Error("Refresh failed");
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      if (doc.body.innerHTML !== tunnelRows.innerHTML && !tunnelRows.contains(document.activeElement)) {
+        tunnelRows.replaceChildren(...doc.body.childNodes);
+      }
+      status.textContent = "";
+    } catch {
+      status.textContent = "Could not check WireGuard requests. Retrying…";
+    } finally {
+      setTimeout(refreshTunnels, 10000);
+    }
+  }
+  refreshTunnels();
+}

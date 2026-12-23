@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/wgservice"
 )
 
 var ErrTunnelNotReady = errors.New("waiting for the WireGuard tunnel address")
@@ -232,14 +234,11 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 	if j.Status.State == Approved || j.Status.State == Rejected {
 		return nil
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(j.Invite.Body.CA) {
-		return errors.New("invalid invitation CA")
+	client, err := j.enrollmentClient()
+	if err != nil {
+		return err
 	}
-	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
 	method, bearer := http.MethodGet, j.Claim
 	var body []byte
 	if !j.Submitted {
@@ -248,7 +247,16 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 		request := j.Request
 		resources := j.Resources()
 		request.DiskMiB, request.WeightsMiB, request.CPUThreads = resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads
-		body, err = json.Marshal(map[string]any{"request": request, "claim": j.Claim})
+		input := map[string]any{"request": request, "claim": j.Claim}
+		if len(j.Invite.Body.Bootstrap) > 0 && strings.HasPrefix(bearer, "wg1-") {
+			setup := wgservice.Setup{StateDir: dir, ClusterID: j.ClusterID}
+			proof, err := setup.SignEnrollment(enrollmentProof(bearer, j.Claim, request.CSR))
+			if err != nil {
+				return err
+			}
+			input["wireguard_proof"] = proof
+		}
+		body, err = json.Marshal(input)
 		if err != nil {
 			return err
 		}
@@ -283,6 +291,92 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 	}
 	next := *j
 	next.Submitted, next.Status = true, status
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}
+
+func (j *Job) enrollmentClient() (*http.Client, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(j.Invite.Body.CA) {
+		return nil, errors.New("invalid invitation CA")
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}}
+
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return client, nil
+}
+
+type TunnelRenewer interface {
+	Renew(context.Context, wgservice.Setup, json.RawMessage) error
+}
+
+func (j *Job) RenewTunnel(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer) (int64, error) {
+	client, err := j.enrollmentClient()
+	if err != nil {
+		return 0, err
+	}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(j.Invite.Body.Endpoint, "/")+grantEndpoint, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+j.Claim)
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, errors.New("WireGuard renewal is waiting for the owner")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return 0, fmt.Errorf("WireGuard renewal returned HTTP %d", res.StatusCode)
+	}
+	var g grant
+	if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&g) != nil || g.Body.Address != j.Status.IP ||
+		g.Body.Expires <= j.Status.GrantExpires || g.Body.Expires <= time.Now().Unix() ||
+		base64.StdEncoding.EncodeToString(g.Body.PeerKey) != setup.PublicKey() {
+		return 0, errors.New("unexpected WireGuard renewal")
+	}
+	pub, err := base64.StdEncoding.DecodeString(setup.Directory.AuthorityKey)
+	body, _ := json.Marshal(g.Body)
+	if err != nil || len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, append([]byte("mesh-vpn/v1/grant\x00"), body...), g.Signature) {
+		return 0, errors.New("WireGuard renewal signature rejected")
+	}
+	raw, _ := json.Marshal(g)
+	if err := companion.Renew(ctx, setup, raw); err != nil {
+		return 0, err
+	}
+	return g.Body.Expires, nil
+}
+
+func (j *Job) SaveGrantExpiry(dir string, expiry int64) error {
+	next := *j
+	next.Status.GrantExpires = expiry
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}
+
+// ReplaceUnsubmittedInvite preserves the local worker identity and resource
+// limits. An already submitted claim must finish through its original flow.
+func (j *Job) ReplaceUnsubmittedInvite(dir string, raw []byte) error {
+	if j.Submitted || j.Status.State != "" || !j.Invite.Body.WireGuard {
+		return errors.New("only an unsubmitted WireGuard request can be replaced")
+	}
+	invite, _, err := cluster.ParseInvite(raw, j.ClusterID, time.Now())
+	if err != nil {
+		return err
+	}
+	if len(invite.Body.Bootstrap) == 0 || !strings.HasPrefix(invite.Body.Token, "wg1-") || !bytes.Equal(j.Invite.Body.CA, invite.Body.CA) || j.Invite.Body.Directory != invite.Body.Directory {
+		return errors.New("choose a single-device invite from the same cluster and WireGuard directory")
+	}
+	next := *j
+	next.Invite = invite
+	next.Claim = rand.Text()
 	if err := next.save(dir); err != nil {
 		return err
 	}

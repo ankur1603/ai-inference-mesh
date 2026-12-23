@@ -220,3 +220,32 @@ func (c *Companion) BootstrapGrant(ctx context.Context, setup Setup, ticket json
 		return nil, errors.New("unexpected WireGuard bootstrap response")
 	}
 }
+
+// SignEnrollment proves possession of the local device identity without
+// transferring the private key to the owner or to the gateway.
+func (s Setup) SignEnrollment(payload []byte) ([]byte, error) {
+	if _, err := s.name(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(s.device())
+	if err != nil {
+		return nil, errors.New("prepare this WireGuard device before enrolling")
+	}
+	var device struct{ SigningKey []byte }
+	if json.Unmarshal(data, &device) != nil || len(device.SigningKey) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid WireGuard device identity")
+	}
+	return ed25519.Sign(device.SigningKey, payload), nil
+}
+
+// BindOwner sends only signed public peer information to the privileged service.
+func BindOwner(ctx context.Context, name string, data []byte) error {
+	if name == "" || len(name) > 11 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		return errors.New("invalid owner service name")
+	}
+	c, err := Open("")
+	if err != nil {
+		return err
+	}
+	return elevate(ctx, c.binary, "service", "bind-peer", "-name", name, "-binding", base64.StdEncoding.EncodeToString(data))
+}

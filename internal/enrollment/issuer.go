@@ -54,16 +54,18 @@ func (r Request) resources() WorkerResources {
 }
 
 type Status struct {
-	State       string `json:"state"`
-	IP          string `json:"ip"`
-	Certificate []byte `json:"certificate,omitempty"`
+	GrantExpires int64  `json:"grant_expires,omitempty"`
+	State        string `json:"state"`
+	IP           string `json:"ip"`
+	Certificate  []byte `json:"certificate,omitempty"`
 }
 
 type Entry struct {
-	ID      string    `json:"id"`
-	Request Request   `json:"request"`
-	Status  Status    `json:"status"`
-	Created time.Time `json:"created"`
+	TicketID string    `json:"ticket_id,omitempty"`
+	ID       string    `json:"id"`
+	Request  Request   `json:"request"`
+	Status   Status    `json:"status"`
+	Created  time.Time `json:"created"`
 }
 
 func (e Entry) certificate() *x509.Certificate {
@@ -106,6 +108,7 @@ func (e Entry) RequestExpired(now time.Time) bool {
 }
 
 type Issuer struct {
+	bootstrap *bootstrapStore
 	invite    cluster.Invite
 	inviteRaw []byte
 	renew     func(time.Time) (cluster.Invite, []byte, error)
@@ -123,6 +126,7 @@ func OpenIssuer(invite cluster.Invite, ca Authority, dir string) (*Issuer, error
 		return nil, err
 	}
 	i := &Issuer{invite: invite, authority: ca, clusterID: descriptor.Body.ID, path: filepath.Join(dir, "requests.json"), entries: make(map[string]Entry), now: time.Now}
+	i.loadBootstrap(dir)
 	raw, err := os.ReadFile(i.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return i, nil
@@ -261,21 +265,25 @@ func identity(claim string) string {
 func (i *Issuer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+Endpoint, i.submit)
+	mux.HandleFunc("POST "+grantEndpoint, i.renewGrant)
 	mux.HandleFunc("GET "+Endpoint, i.status)
 	return mux
 }
 
 func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	_, managed := i.reservationFor(token)
 	authorized := subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+i.invite.Body.Token)) == 1 &&
 		i.now().Before(i.invite.Body.Expires)
 	i.mu.Unlock()
-	if !authorized {
+	if !authorized && (!managed || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")) {
 		http.Error(w, "invitation is invalid or expired", http.StatusForbidden)
 		return
 	}
 	var input struct {
 		Request Request `json:"request"`
+		Proof   []byte  `json:"wireguard_proof"`
 		Claim   string  `json:"claim"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil || len(input.Claim) < 24 || len(input.Claim) > 128 {
@@ -293,6 +301,11 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	defer i.mu.Unlock()
 	if i.invite.Body.WireGuard && !cluster.ValidWireGuardIP(ip) {
 		http.Error(w, "connect to the cluster's WireGuard tunnel before enrolling", http.StatusBadRequest)
+		return
+	}
+	binding, bound := i.reservationFor(token)
+	if managed && (!bound || binding.Ticket.Body.Address != ip || !ed25519.Verify(binding.Peer, enrollmentProof(token, input.Claim, input.Request.CSR), input.Proof)) {
+		http.Error(w, "WireGuard enrollment proof rejected", http.StatusForbidden)
 		return
 	}
 	id := identity(input.Claim)
@@ -315,6 +328,10 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 			delete(i.entries, key)
 			continue
 		}
+		if managed && entry.TicketID == binding.Ticket.Body.ID {
+			http.Error(w, "WireGuard invitation already used", http.StatusConflict)
+			return
+		}
 		if entry.Status.IP == ip && now.Sub(entry.Created) < time.Hour {
 			count++
 		}
@@ -324,7 +341,11 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entry := Entry{ID: id, Request: input.Request, Status: Status{State: Pending, IP: ip}, Created: now}
-	if i.invite.Body.Mode == "public" {
+	if managed {
+		entry.TicketID = binding.Ticket.Body.ID
+		entry.Status.GrantExpires = binding.GrantExpires
+	}
+	if managed || i.invite.Body.Mode == "public" {
 		if err := i.approve(&entry, csr); err != nil {
 			http.Error(w, "certificate issuance failed", http.StatusInternalServerError)
 			return

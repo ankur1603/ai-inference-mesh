@@ -19,9 +19,15 @@
   <section id="wireguard">
     <h2>WireGuard tunnel</h2>
     {{if .Tunnel.State}}<p role="status">{{.Tunnel.State}}</p>{{end}}
+    {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh requests renewal four hours before expiry while connected. Approve any system prompt to apply it.</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
     {{if not .Tunnel.Busy}}
       {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
+        {{if .Tunnel.PublicKey}}
+        <p>Confirm this signing key with the owner before approval.</p>
+        <code>{{.Tunnel.PublicKey}}</code>
+        <p>Approve the system prompt to install the tunnel. Mesh will finish joining automatically.</p>
+        {{end}}
         {{if .Tunnel.Retry}}
         <form method="post" action="/enroll" enctype="multipart/form-data">
           <input type="hidden" name="token" value="{{.Token}}">
@@ -72,6 +78,17 @@
   {{end}}
   {{if .Status}}<p class="notice" role="status">{{.Status}}</p>{{end}}
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+  {{if and .CanReplace (not .CanJoin) (not .Tunnel.Installed)}}
+  <details>
+    <summary>Replace waiting request with a single-device invite</summary>
+    <form method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <label for="replacement">New WireGuard invite for this cluster</label>
+      <input id="replacement" name="invite" type="file" accept=".mesh-invite" required>
+      <button name="action" value="replace-wireguard">Replace invite</button>
+    </form>
+  </details>
+  {{end}}
   {{if .CanJoin}}
   <p class="intro">{{if .ClusterID}}Select the invite file for this cluster. Mesh will verify it against the trusted ID.{{else}}Open the join link shared by the owner to fill in the trusted ID automatically, or enter it below.{{end}}</p>
   <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
