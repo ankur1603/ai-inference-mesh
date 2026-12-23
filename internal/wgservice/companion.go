@@ -249,3 +249,26 @@ func BindOwner(ctx context.Context, name string, data []byte) error {
 	}
 	return elevate(ctx, c.binary, "service", "bind-peer", "-name", name, "-binding", base64.StdEncoding.EncodeToString(data))
 }
+
+// InstallOwner starts a managed interface before the first worker is enrolled.
+func (c *Companion) InstallOwner(ctx context.Context, s Setup, grant json.RawMessage) error {
+	if s.PublicKey() == "" {
+		return errors.New("missing owner device identity")
+	}
+	device, err := os.ReadFile(s.device())
+	if err != nil {
+		return err
+	}
+	spec, err := json.Marshal(struct {
+		Owner     bool                       `json:"owner"`
+		Directory cluster.WireGuardDirectory `json:"directory"`
+		Device    json.RawMessage            `json:"device"`
+		Grant     json.RawMessage            `json:"grant"`
+		Interface string                     `json:"advertise_interface"`
+		LAN       bool                       `json:"advertise_lan"`
+	}{true, s.Directory, device, grant, "auto", true})
+	if err != nil {
+		return err
+	}
+	return c.apply(ctx, s, "install", "-input", spec)
+}

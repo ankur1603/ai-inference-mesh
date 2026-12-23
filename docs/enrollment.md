@@ -54,9 +54,66 @@ Portal-managed peers use the enrollment key for transport identity. Already-enro
 
 An existing member can import an invite under **Refresh connection settings** if its configured bootstrap peers change. On a direct connection with a valid certificate and the same network mode, this updates the running worker's seeds and keeps its connections. Relay changes may restart the worker. If its certificate has expired or its network mode changed, the portal uses the same key to request a replacement and follows the cluster's approval policy. The issuer rotates expired invite downloads and its HTTPS certificate.
 
+## Set up the owner tunnel automatically on macOS
+
+On **Create cluster**, or in **Settings → Network address** for a LAN
+cluster, select **WireGuard · Set up automatically**. Approve the Keychain
+and local administrator prompts. The first available local address starting
+at `10.77.0.10` is used. The owner can start with no enrolled peers.
+Choose **Members and invites** after the tunnel is up. Reserve a different
+private IP for each worker. The directory can discover endpoints but does
+not relay traffic through a firewall.
+
+The owner requires the matching macOS app and managed companion. Mesh stores
+the authority private key in the login Keychain. The device identity and
+lease metadata live in the private `device/managed-wireguard` directory.
+A retry uses the same key and device. To import an existing registered owner,
+set `MESH_WIREGUARD_AUTHORITY_KEY` to its private 0600 key file before the
+first managed setup or use the existing owner enrollment key file. When
+converting a saved directory, the authority must match. Do not share this
+file or paste it into a form.
+
+Keep the owner portal running for renewal. It checks every 15 minutes and
+requests renewal four hours before the 24-hour grant expires. Renewing the
+service requires administrator approval and can briefly restart the tunnel.
+Approving a new peer uses a live update. A factory reset removes the local
+managed identity and service, including the Keychain item. It preserves any
+external import file and does not revoke remote trust. Directory operators
+should retire obsolete public keys after a permanent reset.
+
+### Registration for new authorities
+
+A signed directory lookup tests access first. A working registration skips
+all cloud administration. The gateway does not accept arbitrary self-registration.
+An operator can set `MESH_WIREGUARD_REGISTER` to an absolute executable path
+in the owner portal environment. Mesh passes the HTTPS origin and base64
+public key as two arguments when the initial signed lookup returns 403.
+The executable must authenticate the operator, allow only approved origins,
+and return success once both services accept the key. Mesh repeats the lookup
+before requesting tunnel installation. If verification fails, retry setup
+without resetting the cluster.
+
+The supplied `scripts/register_wireguard.py` adapter is for administrators of
+the paired Cloud Run services named `mesh-wireguard-directory` and
+`mesh-wireguard-grants`. It uses the operator's authenticated Google Cloud CLI,
+checks both origins, and updates the authority allowlists on both services.
+This deploys new revisions. Use it only on an authorized administrator Mac.
+Set the following in the environment of the process that starts Mesh.
+
+```sh
+export MESH_WIREGUARD_REGISTER="$PWD/scripts/register_wireguard.py"
+export MESH_WIREGUARD_GCP_PROJECT="your-project-id"
+export MESH_WIREGUARD_GCP_REGION="asia-south1"
+export MESH_GCLOUD="$(command -v gcloud)"
+```
+
+Keep the infrastructure configuration's authority list in sync before a
+subsequent Terraform apply. Joining laptops need no cloud credentials.
+For an external directory use the advanced fields and an existing tunnel.
+
 ## Configure a WireGuard directory
 
-In a WireGuard cluster, open **Settings → WireGuard directory**. Enter the primary HTTPS origin, the WireGuard authority’s public signing key, and an optional backup origin. Register the same authority at both origins. Several clusters can share a directory that supports multiple authorities, or a tenant can deploy a dedicated directory and use its URL for its clusters.
+In a WireGuard cluster, open **Settings → Advanced settings · WireGuard directory**. Enter the primary HTTPS origin, the WireGuard authority’s public signing key, and an optional backup origin. Register the same authority at both origins. Several clusters can share a directory that supports multiple authorities, or a tenant can deploy a dedicated directory and use its URL for its clusters.
 
 Saving these fields updates the next signed invite download from **Members and invites**. Existing members can import that invite using **Refresh connection settings** and keep a valid certificate and running worker. Update Mesh before importing an invite containing directory settings.
 
@@ -82,7 +139,7 @@ path when running `macos/build.sh`. For a Windows worker package, pass
 
 ### Create and approve an invite in Members
 
-On the owner, set `MESH_WIREGUARD_AUTHORITY_KEY` to the absolute path of
+For manual owner setups, set `MESH_WIREGUARD_AUTHORITY_KEY` to the absolute path of
 the matching 64-byte directory authority private key, or place it beside
 `authority.json` as `wireguard-authority.key` with permissions 0600. Keep
 this key on the owner. For a managed owner service, set

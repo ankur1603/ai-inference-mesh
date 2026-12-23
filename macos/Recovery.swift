@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import Security
 
 enum Recovery: String, CaseIterable {
     case layers = "--layers", leave = "--leave", factory = "--all"
@@ -73,7 +74,33 @@ enum Recovery: String, CaseIterable {
         let token = device.appendingPathComponent("admin.token")
         if self == .factory, try exists(token, directory: false) { targets.append(token) }
         if self == .leave && targets.isEmpty { throw Self.failure("No joined profile on this Mac.") }
-        if self == .factory { try removeTunnels() }
+        if self == .factory {
+            let managed = device.appendingPathComponent("managed-wireguard")
+            let account = managed.appendingPathComponent("account")
+            var keyName: String?
+            if try exists(managed) {
+                targets.append(managed)
+                if try exists(account, directory: false) {
+                    let name = try String(contentsOf: account, encoding: .utf8)
+                    guard name.utf8.count == 26 && name.utf8.allSatisfy({ (65...90).contains($0) || (50...55).contains($0) }) else {
+                        throw Self.failure("Invalid managed WireGuard Keychain reference.")
+                    }
+                    keyName = name
+                }
+            }
+            try removeTunnels()
+            if let name = keyName {
+                let query: [String: Any] = [
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: "org.ai-inference-mesh.wireguard.authority",
+                    kSecAttrAccount as String: name
+                ]
+                let status = SecItemDelete(query as CFDictionary)
+                guard status == errSecSuccess || status == errSecItemNotFound else {
+                    throw Self.failure("Could not remove the managed WireGuard authority from Keychain.")
+                }
+            }
+        }
         for target in targets { try FileManager.default.removeItem(at: target) }
     }
 }

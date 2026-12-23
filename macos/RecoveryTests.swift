@@ -17,7 +17,7 @@ struct RecoveryTests {
         func refuse(_ mode: Recovery) {
             do { try mode.perform(device: device); fatalError("unsafe reset") } catch {}
         }
-        for name in ["owner/portal-owner.json", "joined/enrollment.json", "owner/model-cache/model",
+        for name in ["owner/portal-owner.json", "joined/enrollment.json", "owner/model-cache/model", "managed-wireguard/lease.json",
                      "joined/stage-cache/layer", "admin.token", "owner-backup/key", "../models/keep"] {
             try seed(name)
         }
@@ -38,7 +38,9 @@ struct RecoveryTests {
         refuse(.factory)
         try files.removeItem(at: path("joined"))
         try seed("joined/stage-cache/new")
+        precondition(exists("managed-wireguard/lease.json"))
         try Recovery.factory.perform(device: device)
+        precondition(!exists("managed-wireguard"))
         precondition(!exists("owner") && !exists("joined") && !exists("admin.token"))
         precondition(exists("owner-backup/key") && exists("../models/keep"))
         try Recovery.factory.perform(device: device)

@@ -38,6 +38,7 @@ var errPeerIP = errors.New("enter a peer IP address assigned to this laptop")
 var errWireGuardIP = errors.New("start WireGuard and enter this laptop's private tunnel IPv4 address")
 
 type ownerSettings struct {
+	ManagedTunnel       bool `json:",omitempty"`
 	Name, Mode, IP      string
 	DiskMiB, WeightsMiB int64
 	CPUThreads          int
@@ -50,6 +51,8 @@ type ownerSettings struct {
 }
 
 type devicePortal struct {
+	ownerCompanion, tunnelError         string
+	provisioning                        bool
 	ctx                                 context.Context
 	dir, token                          string
 	metrics, metricsHost                string
@@ -180,7 +183,7 @@ func runDevicePortal(args []string) error {
 	if *mlxScript != "" {
 		rt.Script = *mlxScript
 	}
-	d := &devicePortal{ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
+	d := &devicePortal{ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 	d.owner, err = readOwnerSettings(d.author())
@@ -195,6 +198,7 @@ func runDevicePortal(args []string) error {
 		return err
 	}
 	go d.retryOwnerTunnel()
+	go d.renewOwner()
 	defer func() {
 		stop()
 		d.mu.Lock()
@@ -292,7 +296,16 @@ func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.Creat
 	} else if settings.IP != view.DetectedIP && ipCanBind(net.ParseIP(settings.IP)) {
 		view.IP = settings.IP
 	}
-	if runtime.GOOS == "darwin" {
+	view.ManagedTunnel = settings.ManagedTunnel
+	if settings.ManagedTunnel {
+		if d.tunnelError != "" {
+			view.Error = d.tunnelError
+		}
+		if l, e := readOwnerLease(d.managedDir()); e == nil {
+			view.GrantExpiry = time.Unix(l.Expires, 0).Local().Format(time.RFC1123)
+			view.GrantExpired = l.Expires <= time.Now().Unix()
+		}
+	} else if runtime.GOOS == "darwin" {
 		if home, err := os.UserHomeDir(); err == nil {
 			showHomeGrant(&view, filepath.Join(home, "Library", "Application Support", "Mesh WireGuard"))
 		}
@@ -313,19 +326,37 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.provisioning {
+		http.Error(w, "WireGuard setup is already running", http.StatusConflict)
+		return
+	}
+	automatic := r.PostForm.Get("network") == "managed"
 	if d.owner != nil {
 		switch r.PostForm.Get("action") {
 		case "resources":
 			d.updateOwnerResources(w, r)
 			return
 		case "directory":
+			if d.owner.ManagedTunnel {
+				http.Error(w, "Switch to manual networking before editing the managed directory", http.StatusConflict)
+				return
+			}
 			d.updateOwnerDirectory(w, r)
 			return
 		}
 		if !d.starting && !d.stopping {
 			previous := *d.owner
 			settings := *d.owner
-			if r.PostForm.Has("ip") {
+			if automatic {
+				if err := d.provision(r.Context(), &settings); err != nil {
+					view := d.ownerSettingsView(previous)
+					view.Error = err.Error()
+					view.ManagedTunnel = true
+					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+					return
+				}
+				d.tunnelError = ""
+			} else if r.PostForm.Has("ip") {
 				view := d.ownerSettingsView(settings)
 				view.IP = strings.TrimSpace(r.PostForm.Get("ip"))
 				if r.PostForm.Has("wireguard_ip") {
@@ -341,8 +372,9 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				settings.IP, settings.WireGuard = ip, view.WireGuard
+				settings.ManagedTunnel = false
 			}
-			networkChanged := settings.IP != previous.IP || settings.WireGuard != previous.WireGuard
+			networkChanged := settings.IP != previous.IP || settings.WireGuard != previous.WireGuard || settings.ManagedTunnel != previous.ManagedTunnel || settings.Directory != previous.Directory
 			if networkChanged || settings.Stopped {
 				settings.Stopped = false
 				if err := writeOwnerSettings(d.author(), settings); err != nil {
@@ -368,10 +400,20 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),
 		IP: strings.TrimSpace(r.PostForm.Get("ip")), WireGuardIP: strings.TrimSpace(r.PostForm.Get("wireguard_ip")),
 		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard", Directory: catalogui.DirectoryForm(r.PostForm)}
+	view.ManagedTunnel = automatic
 	resources, err := view.ReadResources(r.PostForm)
 	var settings ownerSettings
 	if err == nil {
-		settings, err = parseOwnerSettings(view, resources)
+		if automatic {
+			if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
+				err = errors.New("Enter a cluster name and choose who can join.")
+			} else {
+				settings = ownerSettings{Name: view.Name, Mode: view.Mode, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}
+				err = d.provision(r.Context(), &settings)
+			}
+		} else {
+			settings, err = parseOwnerSettings(view, resources)
+		}
 	}
 	if err == nil {
 		settings.DiscoveryPort, settings.EnrollmentPort, settings.QUICPort = d.discoveryPort, d.enrollPort, d.peerPort
@@ -704,7 +746,11 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 			family = "ip4"
 		}
 		seed := fmt.Sprintf("/%s/%s/tcp/%d/p2p/%s", family, settings.IP, discoveryPort, node.ID())
-		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{
+		managedDir := ""
+		if settings.ManagedTunnel {
+			managedDir = d.managedDir()
+		}
+		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{managedDir: managedDir,
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode,
 			seeds: []string{seed}, wireGuard: settings.WireGuard, directory: d.ownerDirectory,
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{

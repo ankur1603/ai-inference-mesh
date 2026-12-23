@@ -28,11 +28,15 @@
     <h2>Network address</h2>
     <input type="hidden" name="token" value="{{.Token}}">
     {{if .WireGuardIP}}<p role="status">Tunnel address <strong>{{.WireGuardIP}}</strong> · {{if .TunnelBound}}Available locally{{else}}Unavailable locally. Start the tunnel before applying WireGuard.{{end}}</p>{{end}}
-    {{if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
+    {{if and .GrantExpiry .ManagedTunnel}}<p class="hint">Owner grant expires {{.GrantExpiry}}. Keep Mesh running for automatic renewal. macOS may ask for administrator approval.</p>{{else if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
     {{template "peer-address" .}}
     <p class="hint">If you change the peer network, share a fresh invite with members so they can reconnect.</p>
     <button type="submit">Apply network settings</button>
   </form>
+  {{if .ManagedTunnel}}
+  <p class="hint">Managed directory · {{.Directory.PrimaryURL}}</p>
+  {{else}}
+  <details class="details" {{if or .Error .DirectorySaved}}open{{end}}><summary>Advanced settings · WireGuard directory</summary>
   <form class="wide section-gap" id="directory" action="/create" method="post">
     <h2>WireGuard directory</h2>
     <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
@@ -42,6 +46,7 @@
     <button type="submit">Save directory settings</button>
     {{if .Directory.Configured}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
   </form>
+</details>{{end}}
 {{else if not .Joined}}
   <form class="wide" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
@@ -54,7 +59,7 @@
     </select>
     {{template "peer-address" .}}
     <details class="details"{{if or .WireGuard .Directory.Configured}} open{{end}}>
-      <summary>WireGuard directory (optional)</summary>
+      <summary>Advanced settings · WireGuard directory (optional)</summary>
       <p class="hint">These settings apply when you select WireGuard as the peer network.</p>
       {{template "directory-fields" .Directory}}
     </details>
@@ -75,12 +80,15 @@
 {{define "peer-address"}}
   <label for="network">Peer network</label>
   <select id="network" name="network">
-    <option value="lan" {{if not .WireGuard}}selected{{end}}>Automatic or manual IP</option>
-    <option value="wireguard" {{if .WireGuard}}selected{{end}}>WireGuard</option>
+    <option value="lan" {{if not (or .WireGuard .ManagedTunnel)}}selected{{end}}>Automatic or manual IP</option>
+    {{if .CanManageTunnel}}<option value="managed" {{if .ManagedTunnel}}selected{{end}}>WireGuard · Set up automatically</option>{{end}}
+    <option value="wireguard" {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
   </select>
+  {{if .CanManageTunnel}}<p class="hint">Automatic setup stores the authority in Keychain, verifies gateway access and installs the owner tunnel. Approve the macOS prompts. New authorities need an authorized directory registrar.</p>{{end}}
+  <details class="details" {{if and .WireGuard (not .ManagedTunnel)}}open{{end}}><summary>Existing WireGuard tunnel</summary>
   <label for="wireguard-ip">WireGuard IPv4 address</label>
   <input id="wireguard-ip" name="wireguard_ip" value="{{.WireGuardIP}}" placeholder="10.77.0.10" aria-describedby="wireguard-ip-hint"{{if and .PeerIPError .WireGuard}} aria-invalid="true"{{end}}>
-  <p class="hint" id="wireguard-ip-hint">For WireGuard, start the tunnel and enter the IPv4 address it assigns to this device.</p>
+  <p class="hint" id="wireguard-ip-hint">For WireGuard, start the tunnel and enter the IPv4 address it assigns to this device.</p></details>
   <details class="details"{{if or .IP (and .PeerIPError (not .WireGuard))}} open{{end}}>
     <summary>Manual IP override</summary>
     <label for="ip">Peer IP</label>

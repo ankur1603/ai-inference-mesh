@@ -121,12 +121,19 @@ type Issuer struct {
 }
 
 func OpenIssuer(invite cluster.Invite, ca Authority, dir string) (*Issuer, error) {
+	return OpenOwnerIssuer(invite, ca, dir, "")
+}
+
+func OpenOwnerIssuer(invite cluster.Invite, ca Authority, dir, managed string) (*Issuer, error) {
 	var descriptor cluster.Descriptor
 	if err := json.Unmarshal(invite.Body.Descriptor, &descriptor); err != nil {
 		return nil, err
 	}
 	i := &Issuer{invite: invite, authority: ca, clusterID: descriptor.Body.ID, path: filepath.Join(dir, "requests.json"), entries: make(map[string]Entry), now: time.Now}
-	i.loadBootstrap(dir)
+	i.loadBootstrap(dir, managed)
+	if managed != "" && !i.configured() {
+		return nil, errors.New("could not load the managed WireGuard authority or invitation records. Check Keychain access and restart the cluster")
+	}
 	raw, err := os.ReadFile(i.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return i, nil

@@ -292,6 +292,7 @@ func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []str
 }
 
 type enrollmentConfig struct {
+	managedDir                                      string
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
 	wireGuard                                       bool
@@ -365,7 +366,7 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 	if err != nil {
 		return nil, nil, err
 	}
-	issuer, err := enrollment.OpenIssuer(invite, authority, dir)
+	issuer, err := enrollment.OpenOwnerIssuer(invite, authority, dir, config.managedDir)
 	if err != nil {
 		return nil, nil, err
 	}

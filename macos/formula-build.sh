@@ -20,7 +20,7 @@ for file in worker/*.py; do
 done
 # Use the Go 1.26 language baseline with the installed Homebrew patch release.
 sed 's/^go 1\.26\.[0-9]*$/go 1.26.0/' go.mod > local.mod
-GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=vendor -modfile=local.mod -trimpath -buildvcs=false \
+GOTOOLCHAIN=local CGO_ENABLED=1 go build -mod=vendor -modfile=local.mod -trimpath -buildvcs=false \
     -ldflags "-X main.version=$version" -o "$runtime/mesh" ./cmd/mesh
 /usr/bin/xcrun swiftc -D MESH_FORMULA -O -target arm64-apple-macos14 \
     -module-cache-path "$PWD/.swift-cache" macos/main.swift macos/Recovery.swift -o "$app/Contents/MacOS/Mesh"

@@ -10,6 +10,7 @@ import (
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/hostinfo"
+	"ai-inference-mesh/internal/ownerkey"
 )
 
 //go:embed create.html
@@ -18,6 +19,7 @@ var createHTML string
 var createPage = template.Must(ParseDevicePage(template.New("create").Funcs(template.FuncMap{"memorySize": memorySize}), createHTML+workerResourcesHTML))
 
 type CreateView struct {
+	ManagedTunnel, CanManageTunnel                                  bool
 	TunnelBound, GrantExpired                                       bool
 	GrantExpiry                                                     string
 	Token, Error, Name, Mode, IP, WireGuardIP                       string
@@ -43,6 +45,7 @@ func (v *CreateView) ReadResources(form url.Values) (enrollment.WorkerResources,
 }
 
 func RenderCreate(w http.ResponseWriter, status int, view CreateView) {
+	view.CanManageTunnel = ownerkey.Available
 	view.Resources.Memory = modelMemoryOptions(hostinfo.PhysicalMemory())
 	view.Resources.CPU = cpuOptions(runtime.NumCPU())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

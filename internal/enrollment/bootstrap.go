@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/ownerkey"
 	"ai-inference-mesh/internal/wgservice"
 )
 
@@ -79,29 +80,42 @@ type TunnelView struct {
 	Rows                []TunnelRow
 }
 type bootstrapStore struct {
+	service string
 	key     ed25519.PrivateKey
 	records map[string]reservation
 	path    string
 	client  *http.Client
 }
 
-func (i *Issuer) loadBootstrap(dir string) {
+func (i *Issuer) loadBootstrap(dir, managed string) {
 	if !i.invite.Body.WireGuard || !i.invite.Body.Directory.Configured() {
 		return
 	}
-	path := os.Getenv("MESH_WIREGUARD_AUTHORITY_KEY")
-	if path == "" {
-		path = filepath.Join(dir, "wireguard-authority.key")
+	service := os.Getenv("MESH_WIREGUARD_OWNER_SERVICE")
+
+	var raw []byte
+	if managed != "" {
+		k, e := ownerkey.Load(managed)
+		if e != nil {
+			return
+		}
+		raw = k
+		service = "m" + OwnerSetup(managed, i.invite.Body.Directory).ClusterID[:10]
+	} else {
+		path := os.Getenv("MESH_WIREGUARD_AUTHORITY_KEY")
+		if path == "" {
+			path = filepath.Join(dir, "wireguard-authority.key")
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() != ed25519.PrivateKeySize || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+			return
+		}
+		raw, err = os.ReadFile(path)
+		if err != nil || len(raw) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize]), raw) {
+			return
+		}
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != ed25519.PrivateKeySize || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(raw[:ed25519.SeedSize]), raw) {
-		return
-	}
-	s := &bootstrapStore{key: raw, path: filepath.Join(dir, "wireguard-invites.json"), records: map[string]reservation{}, client: &http.Client{
+	s := &bootstrapStore{service: service, key: raw, path: filepath.Join(dir, "wireguard-invites.json"), records: map[string]reservation{}, client: &http.Client{
 		Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	if data, err := os.ReadFile(s.path); err == nil {
@@ -330,7 +344,7 @@ func (i *Issuer) DecideTunnel(ctx context.Context, id, public, wire string, appr
 	}
 	owner, _ := url.Parse(i.invite.Body.Endpoint)
 	i.mu.Unlock()
-	if name := os.Getenv("MESH_WIREGUARD_OWNER_SERVICE"); name != "" {
+	if name := s.service; name != "" {
 		binding := signRecord(s.key, "peer-binding", ownerBinding{owner.Hostname(), r.Ticket.Body.Address, wire, time.Now().Add(5 * time.Minute).Unix()})
 		data, _ := json.Marshal(binding)
 		if err := wgservice.BindOwner(ctx, name, data); err != nil {
