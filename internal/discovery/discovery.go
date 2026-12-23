@@ -43,18 +43,19 @@ type Stage struct {
 }
 
 type Config struct {
-	Cluster          string
-	Listen           string
-	ListenQUIC       string
-	AdvertiseQUIC    string
-	Identity         string
-	Seeds            []string
-	CatalogValidator record.Validator
-	PeerKey          libcrypto.PrivKey
-	RelaySeeds       []string
-	ServeRelay       bool
-	DiscoverLAN      bool
-	Membership       *Membership
+	Cluster                string
+	Listen                 string
+	ListenQUIC             string
+	AdvertiseQUIC          string
+	Identity               string
+	Seeds                  []string
+	CatalogValidator       record.Validator
+	PeerKey                libcrypto.PrivKey
+	RelaySeeds             []string
+	ServeRelay             bool
+	DiscoverLAN            bool
+	RecoverOnNetworkChange bool
+	Membership             *Membership
 }
 
 type Node struct {
@@ -77,6 +78,8 @@ type Node struct {
 	directDials directDialLimiter
 	seeds       atomic.Pointer[[]peer.AddrInfo]
 	seedMu      sync.Mutex
+	seedDials   singleflight.Group
+	recovery    *networkRecovery
 }
 
 type provider struct {
@@ -168,6 +171,9 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	node := &Node{host: local, protocol: prefix + "/stage-address/1", whole: prefix + "/whole-model/1",
 		stageData: prefix + "/stage-data/1", ctx: ctx, cancel: cancel}
 	node.seeds.Store(&seeds)
+	if config.RecoverOnNetworkChange {
+		node.recovery = newNetworkRecovery()
+	}
 	options := []dht.Option{dht.Mode(dht.ModeServer), dht.ProtocolPrefix(prefix),
 		dht.BootstrapPeersFunc(func() []peer.AddrInfo { return *node.seeds.Load() })}
 	if protected, ok := local.(*memberHost); ok {
@@ -218,6 +224,9 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	}
 	node.connectSeeds(seeds)
 	go node.maintainSeeds()
+	if node.recovery != nil {
+		go node.watchNetwork()
+	}
 	return node, nil
 }
 
@@ -297,13 +306,14 @@ func (n *Node) connectSeeds(seeds []peer.AddrInfo) {
 			continue
 		}
 		// Start promptly even if one of the configured seeds is offline.
-		go func() {
+		n.seedDials.DoChan(seed.String(), func() (any, error) {
 			ctx, cancel := context.WithTimeout(n.ctx, 5*time.Second)
 			defer cancel()
 			if err := n.host.Connect(ctx, seed); err != nil && n.ctx.Err() == nil {
 				log.Printf("discovery seed %s: %v", seed.ID, err)
 			}
-		}()
+			return nil, nil
+		})
 	}
 }
 
@@ -473,6 +483,10 @@ func (n *Node) resolveEndpoint(stream network.Stream) {
 func (n *Node) publishLoop(ctx context.Context, key cid.Cid, rank int, claim *StageClaim) {
 	published := false
 	for ctx.Err() == nil {
+		var networkChanged <-chan struct{}
+		if n.recovery != nil {
+			networkChanged = n.recovery.changed()
+		}
 		announce, cancel := context.WithTimeout(ctx, 10*time.Second)
 		err := n.dht.Provide(announce, key, true)
 		cancel()
@@ -499,6 +513,8 @@ func (n *Node) publishLoop(ctx context.Context, key cid.Cid, rank int, claim *St
 			timer.Stop()
 			return
 		case <-timer.C:
+		case <-networkChanged:
+			timer.Stop()
 		}
 	}
 }
@@ -516,7 +532,11 @@ func (n *Node) Find(ctx context.Context, stage Stage) ([]string, error) {
 		seen[address] = true
 		addresses = append(addresses, address)
 	}
-	for _, answer := range n.providerResponses(ctx, key, maxProviders) {
+	answers := n.providerResponses(ctx, key, maxProviders)
+	if len(answers) == 0 && n.recovery != nil {
+		answers = n.connectedStageProviders(ctx, key)
+	}
+	for _, answer := range answers {
 		address := answer.value
 		if validProviderAddress(address, answer.id) && !seen[address] {
 			seen[address] = true

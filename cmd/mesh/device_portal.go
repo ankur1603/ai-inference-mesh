@@ -766,6 +766,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	}
 	config.discovery.ServeRelay = d.serveRelay && !settings.WireGuard
 	config.discovery.DiscoverLAN = !settings.WireGuard
+	config.discovery.RecoverOnNetworkChange = settings.WireGuard
 	config.memberLeaf = ownerMembership(authority, cluster.LoginName(), settings.IP, desc.Body.ID, key, cert)
 	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, d.stageRuntime)
 	family := "ip6"

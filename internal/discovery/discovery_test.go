@@ -61,6 +61,49 @@ func TestReplaceSeedsConnectsToTheNewAddressInPlace(t *testing.T) {
 	}
 }
 
+func TestFindStageOnConnectedReplicaBeforeDHTAdvertisement(t *testing.T) {
+	dir := t.TempDir()
+	open := func(name string) *Node {
+		t.Helper()
+		node, err := Open(t.Context(), Config{
+			Cluster: "stage-recovery-test", Listen: "/ip4/127.0.0.1/tcp/0",
+			Identity: filepath.Join(dir, name+".key"), RecoverOnNetworkChange: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(node.Close)
+		return node
+	}
+	owner, first, replica := open("owner"), open("first"), open("replica")
+	stage := Stage{Model: "qwen", Bundle: strings.Repeat("ab", 32)}
+	key, err := stageKey(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, worker := range []*Node{first, replica} {
+		// Expose the running stage to connected peers without publishing a
+		// DHT record, as can happen while discovery catches up.
+		worker.providers.Store(key.String(), provider{address: "p2p:" + worker.ID()})
+		err := owner.host.Connect(t.Context(), peer.AddrInfo{ID: worker.host.ID(), Addrs: worker.host.Addrs()})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := owner.Find(t.Context(), stage)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("expected both connected replicas, got %v (%v)", got, err)
+	}
+	first.providers.Delete(key.String())
+	if err := owner.host.Network().ClosePeer(first.host.ID()); err != nil {
+		t.Fatal(err)
+	}
+	got, err = owner.Find(t.Context(), stage)
+	if err != nil || len(got) != 1 || got[0] != "p2p:"+replica.ID() {
+		t.Fatalf("expected surviving replica, got %v (%v)", got, err)
+	}
+}
+
 func TestIdentitySurvivesRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peer.key")
 	first, err := loadIdentity(path)

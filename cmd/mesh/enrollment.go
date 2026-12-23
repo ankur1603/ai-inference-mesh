@@ -115,6 +115,7 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (catalogui.
 	config := managedWorkerConfig(o.dir, bind, 0, job.Invite.Body.Seeds, o.wan && !wireGuard)
 	if wireGuard {
 		config.discovery.DiscoverLAN = false
+		config.discovery.RecoverOnNetworkChange = true
 	}
 	if o.advertiseQUIC != "" {
 		config.discovery.ListenQUIC = fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", o.quicPort)
