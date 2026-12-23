@@ -26,7 +26,7 @@
       {{if .Tunnels.Configured}}
       <p><strong>WireGuard · Single device</strong></p>
       <p>This invite includes the directory <code>{{.Tunnels.Gateway}}</code>, its authority public key and a one-hour ticket for the reserved tunnel address. Share the file and trusted cluster ID privately.</p>
-      <p class="hint">Moving a LAN worker? Create a new invite here. On that worker, open View enrollment, select the file under Updated invite for this cluster and choose Refresh connection settings. This keeps the model cache. Approve the new request below.</p>
+      <p class="hint">Moving a LAN worker? Create a new invite here. On that worker, open View enrollment, select the file under Updated invite for this cluster and choose Refresh connection settings. This keeps the model cache.</p>
       <form class="wide" method="post" action="/members">
         <input type="hidden" name="token" value="{{.Token}}">
         <label for="device-label">Device label</label>
@@ -61,21 +61,25 @@
     </div>
   </section>
 
-  {{if .Tunnels.Configured}}
-  <section id="wireguard-requests">
-    <h2>WireGuard requests</h2>
-    <a class="button secondary" href="/members?check=wireguard#wireguard-requests">Check for request</a>
-    <p>Compare the signing key with the joining device. Approve once for both the tunnel and Mesh membership.</p>
-    <div id="tunnel-rows">{{template "tunnel-rows" .}}</div>
-    <p role="status" id="tunnel-refresh"></p>
-  </section>
-  {{end}}
   <section id="join-requests" aria-labelledby="requests-heading">
     <div class="section-heading">
-      <h2 id="requests-heading">Join requests{{if .Pending}} <span class="pill">{{len .Pending}} pending</span>{{end}}</h2>
+      <h2 id="requests-heading">Join requests</h2>
+      {{if .Tunnels.Configured}}
+      <a href="/members?check=wireguard#wireguard-requests">Check for request</a>
+      {{else}}
       <a href="/members#join-requests">Refresh requests</a>
+      {{end}}
     </div>
     {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+    {{if .Tunnels.Configured}}
+    <div id="wireguard-requests">
+      <p>Compare the signing key with the joining device. One approval grants both Mesh membership and WireGuard access.</p>
+      <div id="tunnel-rows">{{template "tunnel-rows" .}}</div>
+      <p role="status" id="tunnel-refresh"></p>
+    </div>
+    {{if .Pending}}<h3>Devices with an existing tunnel</h3>{{end}}
+    {{end}}
+    {{if .Pending}}
     {{$token := .Token}}
     <ul class="member-list">
       {{range .Pending}}
@@ -90,7 +94,9 @@
       </li>
       {{end}}
     </ul>
-    {{if not .Pending}}<p class="muted">No pending requests.</p>{{end}}
+    {{else if not .Tunnels.Configured}}
+    <p class="muted">No pending requests.</p>
+    {{end}}
   </section>
 
   <section id="approved-devices" aria-labelledby="approved-heading">
@@ -182,7 +188,7 @@
   {{if or .Pending .Retry}}
    <input type="hidden" name="wire" value="{{.WireKey}}">
    <input type="hidden" name="public" value="{{.Key}}">
-   <button name="decision" value="tunnel-approve">{{if .Retry}}Retry grant delivery{{else}}Approve tunnel and membership{{end}}</button>
+   <button name="decision" value="tunnel-approve">{{if .Retry}}Retry grant delivery{{else}}Approve Mesh and WireGuard{{end}}</button>
   {{end}}
   {{if .Cancelable}}<button name="decision" value="tunnel-cancel">Cancel invite</button>{{end}}
  </form>

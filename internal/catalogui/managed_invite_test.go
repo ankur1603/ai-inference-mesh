@@ -45,7 +45,7 @@ func TestManagedInviteUI(t *testing.T) {
 	handler.ServeHTTP(page, httptest.NewRequest("GET", "/members", nil))
 	body := page.Body.String()
 	match := regexp.MustCompile(`name="token" value="([^"]+)"`).FindStringSubmatch(body)
-	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "WireGuard requests") || !strings.Contains(body, "Refresh connection settings") || !strings.Contains(body, directory.PrimaryURL) || strings.Contains(body, "LAN only · WireGuard is off") {
+	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "Join requests") || !strings.Contains(body, "One approval grants both") || !strings.Contains(body, "Refresh connection settings") || !strings.Contains(body, directory.PrimaryURL) || strings.Contains(body, "LAN only · WireGuard is off") {
 		t.Fatal("missing controls")
 	}
 	post := func(params url.Values) *httptest.ResponseRecorder {
@@ -77,7 +77,7 @@ func TestManagedInviteUI(t *testing.T) {
 	rows[0].Key = "device-key"
 	var buf strings.Builder
 	check(membersPage.ExecuteTemplate(&buf, "tunnel-rows", membersView{Tunnels: enrollment.TunnelView{Rows: rows}, Token: match[1]}))
-	if !strings.Contains(buf.String(), "Approve tunnel and membership") || !strings.Contains(buf.String(), "device-key") {
+	if strings.Count(buf.String(), "Approve Mesh and WireGuard") != 1 || !strings.Contains(buf.String(), "device-key") {
 		t.Fatal("approval control missing")
 	}
 	form.Set("decision", "tunnel-cancel")

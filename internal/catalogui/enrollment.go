@@ -204,7 +204,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		var notice string
 		switch r.URL.Query().Get("decision") {
 		case "tunnel-approve":
-			notice = "WireGuard approved. Mesh membership will follow when the same device connects."
+			notice = "Mesh and WireGuard approved. The device will finish joining after it starts its tunnel."
 		case "tunnel-cancel":
 			notice = "Invitation canceled."
 		case "approve":
