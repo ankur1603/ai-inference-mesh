@@ -10,7 +10,7 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def verify_stage(root, rank, size, *, isolated=False):
+def verify_stage(root, rank, size, *, isolated=False, allow_hybrid=False):
     bundle = read_json(root / "bundle-manifest.json")
     if bundle.get("format", "safetensors") != "safetensors":
         raise ValueError("staged inference requires a Safetensors bundle")
@@ -34,8 +34,9 @@ def verify_stage(root, rank, size, *, isolated=False):
         raise ValueError("stage manifest has an incompatible stage count")
 
     config = read_json(stage_dir / "config.json")
-    stage_adapter_name(config)
-    if config["num_hidden_layers"] != boundary:
+    adapter = stage_adapter_name(config, allow_hybrid=allow_hybrid)
+    text = config.get("text_config", config) if adapter == "hybrid_text" else config
+    if text["num_hidden_layers"] != boundary:
         raise ValueError("model config has an incompatible layer count")
     for index in range(size):
         if not isolated and index != rank and read_json(root / f"stage-{index:03d}" / "config.json") != config:

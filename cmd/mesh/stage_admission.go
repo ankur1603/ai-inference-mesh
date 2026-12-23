@@ -10,11 +10,12 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/placement"
 )
 
 // stageAdmission sizes the installed artifact and any host-side weight expansion.
-func stageAdmission(ctx context.Context, prepared provisionedStage, backend string) (io.Closer, int, error) {
+func stageAdmission(ctx context.Context, prepared *provisionedStage, backend string) (io.Closer, int, error) {
 	host, err := placement.OpenHost()
 	if err != nil {
 		return nil, 0, err
@@ -24,7 +25,7 @@ func stageAdmission(ctx context.Context, prepared provisionedStage, backend stri
 	})
 }
 
-func reserveStage(ctx context.Context, prepared provisionedStage, backend string, reserve func(context.Context, int64, int64) (io.Closer, error)) (io.Closer, int, error) {
+func reserveStage(ctx context.Context, prepared *provisionedStage, backend string, reserve func(context.Context, int64, int64) (io.Closer, error)) (io.Closer, int, error) {
 	maximum := 2
 	if raw := os.Getenv("MESH_MAX_STAGE_SESSIONS"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -41,9 +42,30 @@ func reserveStage(ctx context.Context, prepared provisionedStage, backend string
 	if err != nil {
 		return nil, 0, err
 	}
-	kv, err := placement.KVPerLayer(config)
-	if err != nil {
-		return nil, 0, err
+	var kv int64
+	tokens := placement.ContextTokens
+	if prepared.hybrid != nil {
+		if backend != "" && backend != "mlx" {
+			return nil, 0, errors.New("hybrid stages require MLX")
+		}
+		layout, err := artifact.HybridConfig(config, 2)
+		if err != nil || *layout != *prepared.hybrid {
+			return nil, 0, errors.New("hybrid configuration differs from the signed plan")
+		}
+	} else {
+		kv, err = placement.KVPerLayer(config)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	if backend == "mlx" || backend == "" {
+		if raw := os.Getenv("MESH_STAGE_CONTEXT_TOKENS"); raw != "" {
+			requested, err := strconv.Atoi(raw)
+			if err != nil || requested < placement.ContextTokens || requested > placement.MaxContextTokens {
+				return nil, 0, errors.New("MESH_STAGE_CONTEXT_TOKENS must be between 4096 and 32768")
+			}
+			tokens = requested
+		}
 	}
 	var partition struct {
 		Start int64 `json:"start_layer"`
@@ -69,21 +91,39 @@ func reserveStage(ctx context.Context, prepared provisionedStage, backend string
 		// those matrices eightfold. Conversion also materializes FP32 buffers.
 		runtimeWeights, conversion = weights*8, weights*16
 	}
-	sessionKV := (partition.End - partition.Start) * kv
-	// KVPerLayer already sizes the full context at four bytes per K and V
-	// element. Each request occupies one of the pre-reserved slots.
-	memory := placement.Memory(runtimeWeights, sessionKV, conversion)
-	extra := placement.Memory(0, sessionKV*2, 0)
 	var disk int64
 	if backend == "llama.cpp" {
 		disk = runtimeWeights * 2
 	}
-	for slots := maximum; ; slots-- {
-		lease, err := reserve(ctx, memory+int64(slots-1)*extra, disk)
-		if err == nil || slots == 1 || !errors.Is(err, placement.ErrCapacity) {
-			return lease, slots, err
+	// Prefer the requested coding context. Reduce concurrent slots before
+	// reducing context, always reserving at least the catalog planning baseline.
+	for {
+		sessionKV := (partition.End - partition.Start) * kv
+		if prepared.hybrid != nil {
+			attention, recurrent := prepared.hybrid.State(int(partition.Start), int(partition.End), tokens)
+			sessionKV = attention + recurrent
+		} else if tokens > placement.ContextTokens {
+			perLayer, err := placement.KVAtContext(config, tokens)
+			if err != nil {
+				return nil, 0, err
+			}
+			sessionKV = (partition.End - partition.Start) * perLayer
 		}
+		memory := placement.Memory(runtimeWeights, sessionKV, conversion)
+		extra := placement.Memory(0, sessionKV*2, 0)
+		for slots := maximum; slots >= 1; slots-- {
+			lease, err := reserve(ctx, memory+int64(slots-1)*extra, disk)
+			if err == nil {
+				prepared.contextLimit = tokens
+				return lease, slots, nil
+			}
+			if !errors.Is(err, placement.ErrCapacity) || (slots == 1 && tokens == placement.ContextTokens) {
+				return nil, 0, err
+			}
+		}
+		tokens = max(placement.ContextTokens, tokens/2)
 	}
+
 }
 
 func stageWeightBytes(dir, backend string, selected int64) (int64, error) {

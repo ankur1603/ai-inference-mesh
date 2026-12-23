@@ -103,8 +103,8 @@ class StagedModel:
             egress = self.rank == self.size - 1
             if restore:
                 self.caches, token, seed = load_checkpoint(
-                    path, self.identity, position, self.adapter.layer_count,
-                    egress and self.sampler_seed is not None, cache_type=self.adapter.cache_type,
+                    path, self.identity, position, self.adapter,
+                    egress and self.sampler_seed is not None,
                 )
                 if egress:
                     self.sampler_seed = seed

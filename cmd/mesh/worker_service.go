@@ -211,6 +211,18 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	return err
 }
 
+// Probe the actual installed worker, since its Python files and MLX-LM can
+// be older than the Go daemon. Older workers do not recognize this flag.
+func (w stageWorker) supportsHybrid(ctx context.Context) bool {
+	if (w.backend != "mlx" && w.backend != "") || len(w.options) != 0 || w.python == "" || w.script == "" {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probe, w.python, w.script, "--probe-hybrid-text").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "hybrid_text_v1"
+}
+
 func mlxAvailable(ctx context.Context, python, script string) bool {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || python == "" || script == "" {
 		return false

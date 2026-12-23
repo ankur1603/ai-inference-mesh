@@ -15,12 +15,12 @@ func TestAutoCutsAccountForCapacityAndEndpoints(t *testing.T) {
 		{Host: strings.Repeat("01", 16), Memory: 1024 * mib, Weights: 700 * mib, Disk: 3 << 30},
 		{Host: strings.Repeat("02", 16), Memory: 560 * mib, Weights: 500 * mib, Disk: 3 << 30},
 	}
-	cuts, ok := fitCuts(prefix, 30*mib, 140*mib, 20*mib, hosts)
+	cuts, ok := fitCuts(prefix, 30*mib, 140*mib, HubPlan{KVBytesPerLayer: 20 * mib}, hosts)
 	if !ok || !slices.Equal(cuts, []int{5}) {
 		t.Fatalf("expected the smaller host to take one layer plus the output head, got %v, %t", cuts, ok)
 	}
 	hosts[1].Memory = 360 * mib
-	if cuts, ok := fitCuts(prefix, 30*mib, 140*mib, 20*mib, hosts); ok {
+	if cuts, ok := fitCuts(prefix, 30*mib, 140*mib, HubPlan{KVBytesPerLayer: 20 * mib}, hosts); ok {
 		t.Fatalf("returned an infeasible route %v", cuts)
 	}
 	sameHost := hosts[0]

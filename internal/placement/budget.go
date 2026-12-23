@@ -18,19 +18,21 @@ import (
 )
 
 const (
-	ContextTokens   = 4096
-	runtimeOverhead = 256 << 20
+	ContextTokens    = 4096
+	MaxContextTokens = 32768
+	runtimeOverhead  = 256 << 20
 )
 
 var ErrCapacity = errors.New("insufficient host memory for stage admission")
 
 // Offer is a worker's usable capacity. Processes on one host share a Host ID.
 type Offer struct {
-	Host    string `json:"host"`
-	Memory  int64  `json:"memory"`
-	Weights int64  `json:"weights"`
-	Disk    int64  `json:"disk"`
-	Local   bool   `json:"-"`
+	HybridText bool   `json:"hybrid_text_v1,omitempty"`
+	Host       string `json:"host"`
+	Memory     int64  `json:"memory"`
+	Weights    int64  `json:"weights"`
+	Disk       int64  `json:"disk"`
+	Local      bool   `json:"-"`
 }
 
 // WorkerOffer describes the limits selected on a device.

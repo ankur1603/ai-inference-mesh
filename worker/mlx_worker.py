@@ -81,11 +81,20 @@ class WholeModel:
 
 
 def main():
+    if sys.argv[1:] == ["--probe-hybrid-text"]:
+        from mlx_lm.models.qwen3_5 import TextModel
+        from stage_bundle import HybridTextStage
+        from stage_checkpoint import load_checkpoint
+
+        if hasattr(TextModel, "make_cache") and hasattr(HybridTextStage, "validate_restored_cache"):
+            print("hybrid_text_v1")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", type=Path)
     source.add_argument("--stage-root", type=Path)
     parser.add_argument("--context-limit", type=int)
+    parser.add_argument("--hybrid-text", action="store_true")
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--checkpoint-root", type=Path)
     parser.add_argument("--stage-index", type=int)
@@ -96,7 +105,7 @@ def main():
             parser.error("--stage-index requires --stage-root")
         from peer_stage import serve
 
-        serve(args.stage_root, args.stage_index, args.socket, args.context_limit)
+        serve(args.stage_root, args.stage_index, args.socket, args.context_limit, allow_hybrid=args.hybrid_text)
         return
     if args.stage_root:
         from staged_model import StagedModel
