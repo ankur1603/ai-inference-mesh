@@ -8,7 +8,11 @@ Use **Main menu → Open** in [Excalidraw](https://excalidraw.com/) to load a sc
 
 The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recreates the shared-gateway diagram, including its model catalog, cluster manifests, model slots, and operational notes.
 
-## macOS Homebrew preview
+## macOS source installation
+
+[Install Mesh with the Homebrew formula](macos/formula.md) on Apple silicon with macOS 14 or later.
+
+## Earlier macOS Homebrew preview
 
 [Install Mesh and configure daily Homebrew updates](macos/preview-notes.md). This preview requires Apple silicon and macOS 26 or later.
 

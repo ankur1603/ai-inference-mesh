@@ -1,5 +1,7 @@
 import AppKit
+#if !MESH_FORMULA
 import Sparkle
+#endif
 import ServiceManagement
 
 final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -15,10 +17,14 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var log = logs.appendingPathComponent("portal.log")
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let status = NSMenuItem()
+    #if MESH_FORMULA
+    private let brewManaged = true
+    #else
     private var updates: SPUStandardUpdaterController?
     private lazy var brewManaged = Bundle.main.object(forInfoDictionaryKey: "MeshBrewPreview") as? Bool == true
         && Bundle.main.bundlePath == "/Applications/Mesh.app"
         && files.fileExists(atPath: "/opt/homebrew/Caskroom/ai-inference-mesh")
+    #endif
     private var brewCheck: Process?
     private var upgradeReady = false
     private var dailyUpdates: Bool { !UserDefaults.standard.bool(forKey: "DisableDailyBrewUpdates") }
@@ -50,6 +56,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Show Logs", #selector(showLogs))
         add("Restart Portal", #selector(restartPortal), restart)
         menu.addItem(.separator())
+        #if MESH_FORMULA
+        add("Check for Homebrew Updates…", #selector(checkNow), check)
+        add("Update Daily with Homebrew", #selector(toggleChecks), automatic)
+        #else
         if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
                                                    userDriverDelegate: nil)
@@ -65,6 +75,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(check)
             }
         }
+        #endif
         menu.addItem(.separator())
         add("Launch at Login", #selector(toggleLogin), launch)
         add("Login Items Settings…", #selector(settings))
@@ -83,8 +94,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        #if !MESH_FORMULA
         check.isEnabled = updates?.updater.canCheckForUpdates == true && !restarting
         automatic.state = updates?.updater.automaticallyChecksForUpdates == true ? .on : .off
+        #endif
         if brewManaged {
             check.isEnabled = brewCheck == nil && !upgradeReady
             automatic.state = dailyUpdates ? .on : .off
@@ -197,7 +210,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkNow() {
+        #if !MESH_FORMULA
         guard brewManaged else { updates?.checkForUpdates(nil); return }
+        #endif
         guard brewCheck == nil, !upgradeReady, !quitting, let resources = Bundle.main.resourceURL else { return }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -233,9 +248,17 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func toggleChecks() {
+        if brewManaged {
+            UserDefaults.standard.set(dailyUpdates, forKey: "DisableDailyBrewUpdates")
+            automatic.state = dailyUpdates ? .on : .off
+            checkIfDue()
+            return
+        }
+        #if !MESH_FORMULA
         guard let updater = updates?.updater else { return }
         updater.automaticallyChecksForUpdates.toggle()
         automatic.state = updater.automaticallyChecksForUpdates ? .on : .off
+        #endif
     }
 
     @objc private func openPortal() {
