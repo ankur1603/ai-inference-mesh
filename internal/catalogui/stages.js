@@ -78,9 +78,12 @@
         const peers = [...stage.querySelectorAll(".quic-peer-heading strong")].map(n => n.textContent);
         row.append(element("strong", "Stage " + stage.dataset.rank));
         const transfer = stage.querySelector("[data-transfer]");
-        if (transfer?.textContent) {
+        const reason = stage.querySelector("[data-stage-reason]");
+        if (reason || transfer?.textContent) {
           const detail = element("div");
-          detail.append(element("span", state, "muted"), transfer);
+          detail.append(element("span", state, "muted"));
+          if (reason) detail.append(reason);
+          if (transfer?.textContent) detail.append(transfer);
           row.append(detail);
         }
         else row.append(element("span", [state, ...peers].join(" · "), state === "Ready" ? "ready" : "muted"));

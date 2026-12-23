@@ -45,6 +45,15 @@
           {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<a class="hint" href="/debug/stage-history?model={{urlquery $model.Model}}&amp;bundle={{urlquery $model.Bundle}}&amp;rank={{.Rank}}">Stage history</a>{{end}}
           {{with .Peers}}<span class="hint">{{len .}} QUIC {{if eq (len .) 1}}peer{{else}}peers{{end}}</span>{{end}}
         </header>
+        {{if eq .State "No providers found"}}
+        <p class="hint" data-stage-reason>No Mesh worker is advertising this stage to this device. After a network change, Mesh discovery can take longer to reconnect than the tunnel.</p>
+        {{else if eq .State "No compatible peer reachable"}}
+        <p class="hint" data-stage-reason>Mesh found providers, but none passed the stage check. See the peer states below for reachability and compatibility.</p>
+        {{else if eq .State "Discovery error"}}
+        <p class="hint" data-stage-reason>Mesh could not look up providers. Check the worker connection and try again.</p>
+        {{else if eq .State "Check timed out"}}
+        <p class="hint" data-stage-reason>Mesh could not confirm stage readiness before the check timed out.</p>
+        {{end}}
         {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}
         {{with .Peers}}
         <ul class="quic-peer-grid" aria-label="QUIC peers">
