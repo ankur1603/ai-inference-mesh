@@ -7,12 +7,14 @@ import socketserver
 import sys
 from threading import BoundedSemaphore, Lock
 
+from decode_queue import DecodeQueue
 from framing import read_frame, write_frame
 
 
 class StageHandler(socketserver.StreamRequestHandler):
     def handle(self):
         session = None
+        queue = self.server.decode_queue
         admitted = False
         ending = False
         try:
@@ -34,6 +36,8 @@ class StageHandler(socketserver.StreamRequestHandler):
             if not admitted:
                 write_frame(self.wfile, {"kind": "busy"})
                 return
+            if queue:
+                queue.change_sessions(1)
             with self.server.compute:
                 session = self.server.session_factory(self.server.stage, message["generation"], message.get("seed", 0))
             write_frame(self.wfile, {"kind": "ready"})
@@ -44,8 +48,13 @@ class StageHandler(socketserver.StreamRequestHandler):
                 if message["kind"] == "end" and not payload:
                     ending = True
                     break
-                with self.server.compute:
-                    reply, activation = self.execute(session, message, payload)
+                if (queue and message["kind"] == "forward" and message.get("count") == 1
+                        and message.get("sample") and not message.get("prefill")
+                        and message.get("forced_token") is None):
+                    reply, activation = queue.submit(session, message, payload)
+                else:
+                    with self.server.compute:
+                        reply, activation = self.execute(session, message, payload)
                 write_frame(self.wfile, reply, activation)
         except (BrokenPipeError, ConnectionResetError, EOFError):
             return
@@ -64,6 +73,8 @@ class StageHandler(socketserver.StreamRequestHandler):
                             close()
                         del close, session
                 finally:
+                    if queue:
+                        queue.change_sessions(-1)
                     self.server.slots.release()
         if ending:
             try:
@@ -96,6 +107,14 @@ def serve_stage(stage, session_factory, socket_path, *, max_sessions=8):
         server.session_limit = max(1, min(max_sessions, int(os.environ.get("MESH_STAGE_RESERVED_SESSIONS", "1"))))
         server.slots = BoundedSemaphore(server.session_limit)
         server.compute = Lock()
+        server.decode_queue = None
+        batch = getattr(session_factory, "forward_batch", None)
+        if batch and server.session_limit > 1:
+            wait = int(os.environ.get("MESH_DECODE_BATCH_WAIT_US", "400"))
+            if not 0 <= wait <= 10000:
+                raise ValueError("MESH_DECODE_BATCH_WAIT_US must be between 0 and 10000")
+            if wait:
+                server.decode_queue = DecodeQueue(server.compute, batch, wait / 1_000_000)
         server.token = None
         server.stage = stage
         server.session_factory = session_factory

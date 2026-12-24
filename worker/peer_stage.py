@@ -8,6 +8,7 @@ import numpy as np
 from mlx_lm.sample_utils import make_sampler
 from mlx_lm.utils import load_tokenizer
 
+from mlx_decode import forward_batch
 from stage_bundle import load_stage, read_json
 from stage_checkpoint import load_checkpoint, save_checkpoint
 from stage_ipc import serve_stage
@@ -61,12 +62,13 @@ class Session:
             messages, tokenize=True, add_generation_prompt=True, enable_thinking=False,
         )
 
-    def forward(self, message, payload):
+    forward_batch = staticmethod(forward_batch)
+
+    def input_hidden(self, message, payload, profile):
         count = message["count"]
         hidden_size = self.stage.info["hidden"]
         if not 0 < count <= 2048 or self.caches[0].offset + count > self.stage.info["context_limit"]:
             raise ValueError("chunk exceeds the stage's token limits")
-        profile = StageSample()
         if self.stage.rank == 0:
             tokens = message["tokens"]
             if payload or len(tokens) != count:
@@ -79,6 +81,12 @@ class Session:
                 values = np.frombuffer(payload, dtype="<f4").reshape(1, count, hidden_size)
                 hidden = mx.array(values).astype(self.stage.adapter.dtype)
 
+        return hidden
+
+    def forward(self, message, payload):
+        count = message["count"]
+        profile = StageSample()
+        hidden = self.input_hidden(message, payload, profile)
         with profile.measure("execution_ns"):
             hidden = self.stage.adapter.forward(hidden, self.caches)
             if not self.stage.last:
@@ -88,9 +96,7 @@ class Session:
             elif not message.get("sample"):
                 mx.eval([cache.state for cache in self.caches])
             else:
-                if self.seed is not None:
-                    mx.random.seed(self.seed + self.completion_tokens)
-                token = self.stage.adapter.sample(hidden, self.sampler)
+                token = self.sample(hidden)
 
         if not self.stage.last:
             # Float32 represents MLX float16 and bfloat16 activations exactly.
@@ -106,6 +112,14 @@ class Session:
 
         if not message.get("sample"):
             return profile.reply({"kind": "result"}, self.caches), b""
+        return self.finish_token(message, token, profile)
+
+    def sample(self, hidden):
+        if self.seed is not None:
+            mx.random.seed(self.seed + self.completion_tokens)
+        return self.stage.adapter.sample(hidden, self.sampler)
+
+    def finish_token(self, message, token, profile):
         if message.get("forced_token") is not None:
             token = message["forced_token"]
             if not 0 <= token < self.stage.adapter.vocab_size:
