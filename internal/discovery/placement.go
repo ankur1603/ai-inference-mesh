@@ -36,6 +36,9 @@ func placementKey(stage cid.Cid) cid.Cid {
 }
 
 func (n *Node) BeginStageClaim(ctx context.Context, stage Stage) (*StageClaim, error) {
+	if err := n.requireWorker(); err != nil {
+		return nil, err
+	}
 	key, err := stageKey(stage)
 	if err != nil {
 		return nil, err

@@ -57,7 +57,7 @@ func runRelay(args []string) error {
 	node, err := discovery.Open(ctx, discovery.Config{
 		Cluster: desc.Body.ID, Listen: *listen, Identity: filepath.Join(*state, "relay.identity"),
 		Seeds: append(splitSeeds(*seeds), desc.Body.Seeds...), CatalogValidator: desc, ServeRelay: true,
-		PeerKey: peerKey, Membership: &discovery.Membership{Certificate: proof, Verify: verify},
+		PeerKey: peerKey, Membership: &discovery.Membership{Certificate: proof, Verify: verify, CanServe: credentials.CanServe},
 	})
 	if err != nil {
 		return err

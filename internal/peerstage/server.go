@@ -25,22 +25,24 @@ import (
 )
 
 type stageServer struct {
-	info        stageInfo
-	identity    PeerIdentity
-	socket      string
-	credentials Credentials
-	mu          sync.Mutex
-	active      map[string]*stageSession
-	limit       int
-	drained     chan struct{}
-	lastActive  time.Time
-	workerEnd   bool
-	lookup      StageLookup
-	lifetime    context.Context
-	nextLookup  singleflight.Group
-	admission   ContextAdmission
-	onUse       func()
-	prefixes    *prefixCache
+	info            stageInfo
+	identity        PeerIdentity
+	scratchDir      string
+	dialWorker      func(context.Context) (net.Conn, error)
+	credentials     Credentials
+	mu              sync.Mutex
+	active          map[string]*stageSession
+	limit           int
+	drained         chan struct{}
+	lastActive      time.Time
+	workerEnd       bool
+	lookup          StageLookup
+	lifetime        context.Context
+	nextLookup      singleflight.Group
+	admission       ContextAdmission
+	onUse           func()
+	onSingleRequest func(bool)
+	prefixes        *prefixCache
 }
 
 // ContextAdmission holds each reservation until the runtime releases the cache.
@@ -91,18 +93,32 @@ type Registration struct {
 // Serve exposes the verified local stage to authenticated peers.
 func Serve(ctx context.Context, address, socket, model string, slots int, credentials Credentials, identity PeerIdentity,
 	lookup StageLookup, admission ContextAdmission, onUse func(), ready func(Registration) error) error {
+	return serveWorker(ctx, address, filepath.Dir(socket), model, slots, credentials, identity,
+		lookup, admission, onUse, ready, func(ctx context.Context) (net.Conn, error) {
+			return localworker.DialStage(ctx, socket)
+		}, nil, nil)
+}
+
+func serveWorker(ctx context.Context, address, scratchDir, model string, slots int, credentials Credentials, identity PeerIdentity,
+	lookup StageLookup, admission ContextAdmission, onUse func(), ready func(Registration) error,
+	dialWorker func(context.Context) (net.Conn, error), validate func(stageInfo) error, onSingleRequest func(bool)) error {
 	if admission.Reserve != nil && admission.Retain == nil {
 		return errors.New("context admission needs runtime cleanup tracking")
 	}
-	info, workerSlots, err := readWorkerInfo(ctx, socket)
+	info, workerSlots, err := readWorkerInfo(ctx, dialWorker)
 	if err != nil {
 		return fmt.Errorf("get local stage: %w", err)
 	}
+	if validate != nil {
+		if err := validate(info); err != nil {
+			return err
+		}
+	}
 	info.Model = model
-	server := &stageServer{info: info, socket: socket, credentials: credentials, identity: identity,
+	server := &stageServer{info: info, scratchDir: scratchDir, dialWorker: dialWorker, credentials: credentials, identity: identity,
 		lookup: lookup, lifetime: ctx, admission: admission, onUse: onUse,
-		active: make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0, lastActive: time.Now()}
-	scratchDir := filepath.Dir(socket)
+		onSingleRequest: onSingleRequest,
+		active:          make(map[string]*stageSession), limit: max(1, min(slots, workerSlots)), workerEnd: workerSlots > 0, lastActive: time.Now()}
 	if admission.Scratch != nil {
 		scratchDir = admission.Scratch.Dir
 	}
@@ -171,6 +187,10 @@ func (s *stageServer) admit(session *stageSession) error {
 		return errors.New("duplicate stage reservation")
 	}
 	s.active[session.id] = session
+	if s.onSingleRequest != nil {
+		// Close admission while the only reservation is still active.
+		s.drained = make(chan struct{})
+	}
 	return nil
 }
 
@@ -187,8 +207,8 @@ func (s *stageServer) release(id string) {
 	}
 }
 
-func readWorkerInfo(ctx context.Context, socket string) (stageInfo, int, error) {
-	conn, err := localworker.DialStage(ctx, socket)
+func readWorkerInfo(ctx context.Context, dialWorker func(context.Context) (net.Conn, error)) (stageInfo, int, error) {
+	conn, err := dialWorker(ctx)
 	if err != nil {
 		return stageInfo{}, 0, err
 	}
@@ -218,10 +238,14 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 		switch initial.Kind {
 		case "reserve":
 			released := frame{Kind: "released"}
-			err = s.observeSession(ctx, stream, initial, &released)
+			var admitted, used bool
+			err = s.observeSession(ctx, stream, initial, &released, &admitted, &used)
 			if err == nil && ctx.Err() == nil {
 				_ = stream.SetWriteDeadline(time.Now().Add(operationTimeout))
 				err = writeFrame(stream, released, nil)
+			}
+			if admitted && s.onSingleRequest != nil {
+				s.onSingleRequest(used && err == nil && ctx.Err() == nil)
 			}
 		case attachActivation:
 			err = s.attach(ctx, stream, initial.Session)
@@ -258,7 +282,7 @@ func (s *stageServer) handle(ctx context.Context, stream stageStream) {
 	}
 }
 
-func (s *stageServer) observeSession(ctx context.Context, stream stageStream, request frame, released *frame) (err error) {
+func (s *stageServer) observeSession(ctx context.Context, stream stageStream, request frame, released *frame, admitted, used *bool) (err error) {
 	ctx, cancel := context.WithCancel(telemetry.Receive(ctx, request.Telemetry))
 	defer cancel()
 	ctx, finish := telemetry.Start(ctx, "worker.session", telemetry.Int("rank", s.info.Rank),
@@ -266,7 +290,7 @@ func (s *stageServer) observeSession(ctx context.Context, stream stageStream, re
 	// Record session only after validating it. The trace carries the request
 	// ID independently of the worker's reservation ID.
 	defer func() { finish(err) }()
-	return s.control(ctx, stream, request, released)
+	return s.control(ctx, stream, request, released, admitted, used)
 }
 
 func validSessionID(id string) bool {
@@ -277,7 +301,7 @@ func validSessionID(id string) bool {
 	return err == nil
 }
 
-func (s *stageServer) control(ctx context.Context, stream stageStream, request frame, released *frame) (err error) {
+func (s *stageServer) control(ctx context.Context, stream stageStream, request frame, released *frame, admitted, used *bool) (err error) {
 	if !validSessionID(request.Session) || request.Generation == nil ||
 		request.Generation.MaxTokens < 1 || request.Generation.MaxTokens > 4096 ||
 		request.Generation.Temperature < 0 || request.Generation.Temperature > 2 ||
@@ -294,12 +318,14 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	if err := s.admit(session); err != nil {
 		return err
 	}
+	*admitted = true
 	if session.next != "" {
 		go s.credentials.warm(stageCtx, session.next)
 	}
 	defer func() {
 		session.stats.Report(err)
-		if session.used.Load() && s.onUse != nil {
+		*used = session.used.Load()
+		if *used && s.onUse != nil {
 			s.onUse()
 		}
 		if err == nil {
@@ -341,7 +367,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 			return err
 		}
 	}
-	local, err := localworker.DialStage(stageCtx, s.socket)
+	local, err := s.dialWorker(stageCtx)
 	if err != nil {
 		return err
 	}
@@ -350,7 +376,7 @@ func (s *stageServer) control(ctx context.Context, stream stageStream, request f
 	s.mu.Unlock()
 	if s.info.Rank != 0 {
 		session.inputMu.Lock()
-		dir := filepath.Dir(s.socket)
+		dir := s.scratchDir
 		if session.scratch != nil {
 			dir = session.scratch.Dir
 		}

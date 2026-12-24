@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -62,11 +63,12 @@ type Status struct {
 }
 
 type Entry struct {
-	TicketID string    `json:"ticket_id,omitempty"`
-	ID       string    `json:"id"`
-	Request  Request   `json:"request"`
-	Status   Status    `json:"status"`
-	Created  time.Time `json:"created"`
+	TicketID        string    `json:"ticket_id,omitempty"`
+	RequesterTicket string    `json:"requester_ticket,omitempty"`
+	ID              string    `json:"id"`
+	Request         Request   `json:"request"`
+	Status          Status    `json:"status"`
+	Created         time.Time `json:"created"`
 }
 
 func (e Entry) certificate() *x509.Certificate {
@@ -109,16 +111,17 @@ func (e Entry) RequestExpired(now time.Time) bool {
 }
 
 type Issuer struct {
-	bootstrap *bootstrapStore
-	invite    cluster.Invite
-	inviteRaw []byte
-	renew     func(time.Time) (cluster.Invite, []byte, error)
-	now       func() time.Time
-	authority Authority
-	clusterID string
-	path      string
-	mu        sync.Mutex
-	entries   map[string]Entry
+	bootstrap        *bootstrapStore
+	invite           cluster.Invite
+	inviteRaw        []byte
+	renew            func(time.Time) (cluster.Invite, []byte, error)
+	now              func() time.Time
+	authority        Authority
+	clusterID        string
+	path             string
+	mu               sync.Mutex
+	entries          map[string]Entry
+	requesterInvites map[string]time.Time
 }
 
 func OpenIssuer(invite cluster.Invite, ca Authority, dir string) (*Issuer, error) {
@@ -131,6 +134,9 @@ func OpenOwnerIssuer(invite cluster.Invite, ca Authority, dir, managed string) (
 		return nil, err
 	}
 	i := &Issuer{invite: invite, authority: ca, clusterID: descriptor.Body.ID, path: filepath.Join(dir, "requests.json"), entries: make(map[string]Entry), now: time.Now}
+	if err := i.loadRequesterInvites(); err != nil {
+		return nil, fmt.Errorf("read requester invitations: %w", err)
+	}
 	i.loadBootstrap(dir, managed)
 	if managed != "" && !i.configured() {
 		return nil, errors.New("could not load the managed WireGuard authority or invitation records. Check Keychain access and restart the cluster")
@@ -231,8 +237,11 @@ func (i *Issuer) approve(entry *Entry, csr *x509.CertificateRequest) error {
 	if !ok || net.ParseIP(entry.Status.IP) == nil {
 		return errors.New("invalid peer key or address")
 	}
-	cert, err := i.authority.issue(entry.Request.Name, entry.Status.IP, key,
-		[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, i.clusterID)
+	usage := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	if entry.RequesterTicket == "" {
+		usage = append(usage, x509.ExtKeyUsageServerAuth)
+	}
+	cert, err := i.authority.issue(entry.Request.Name, entry.Status.IP, key, usage, i.clusterID)
 	if err != nil {
 		return err
 	}
@@ -279,22 +288,29 @@ func (i *Issuer) Handler() http.Handler {
 }
 
 func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
+	header := r.Header.Get("Authorization")
 	i.mu.Lock()
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token := strings.TrimPrefix(header, "Bearer ")
 	_, managed := i.reservationFor(token)
-	authorized := subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+i.invite.Body.Token)) == 1 &&
+	_, _, requester := i.requesterToken(header)
+	authorized := subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+i.invite.Body.Token)) == 1 &&
 		i.now().Before(i.invite.Body.Expires)
 	i.mu.Unlock()
-	if !authorized && (!managed || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")) {
+	if !requester && !authorized && (!managed || !strings.HasPrefix(header, "Bearer ")) {
 		http.Error(w, "invitation is invalid or expired", http.StatusForbidden)
 		return
 	}
 	var input struct {
-		Request Request `json:"request"`
-		Proof   []byte  `json:"wireguard_proof"`
-		Claim   string  `json:"claim"`
+		Request Request         `json:"request"`
+		Proof   []byte          `json:"wireguard_proof"`
+		Claim   string          `json:"claim"`
+		Invite  json.RawMessage `json:"requester_invite,omitempty"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input); err != nil || len(input.Claim) < 24 || len(input.Claim) > 128 {
+	limit := int64(16 << 10)
+	if requester {
+		limit += cluster.MaxInviteBytes
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(&input); err != nil || len(input.Claim) < 24 || len(input.Claim) > 128 {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -307,6 +323,15 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	var requesterID string
+	if requester {
+		bearer, id, valid := i.requesterToken(header)
+		if !valid || !i.validRequesterInvite(bearer, input.Invite) {
+			http.Error(w, "requester invitation is invalid or expired", http.StatusForbidden)
+			return
+		}
+		requesterID = id
+	}
 	if i.invite.Body.WireGuard && !cluster.ValidWireGuardIP(ip) {
 		http.Error(w, "connect to the cluster's WireGuard tunnel before enrolling", http.StatusBadRequest)
 		return
@@ -318,14 +343,18 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	id := identity(input.Claim)
 	if existing, ok := i.entries[id]; ok {
-		if !slices.Equal(existing.Request.CSR, input.Request.CSR) {
+		if existing.RequesterTicket != requesterID || !slices.Equal(existing.Request.CSR, input.Request.CSR) {
 			http.Error(w, "enrollment claim already used", http.StatusConflict)
 			return
 		}
 		writeStatus(w, existing.Status)
 		return
 	}
-	if input.Request.WeightsMiB == 0 {
+	if requester && i.requesterInviteUsed(requesterID) {
+		http.Error(w, "requester invitation already used", http.StatusConflict)
+		return
+	}
+	if !requester && input.Request.WeightsMiB == 0 {
 		http.Error(w, "choose a model-weight budget to join as a worker", http.StatusBadRequest)
 		return
 	}
@@ -348,12 +377,15 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "enrollment capacity reached", http.StatusTooManyRequests)
 		return
 	}
-	entry := Entry{ID: id, Request: input.Request, Status: Status{State: Pending, IP: ip}, Created: now}
+	if requester {
+		input.Request.WeightsMiB, input.Request.CPUThreads = 0, 0
+	}
+	entry := Entry{ID: id, Request: input.Request, Status: Status{State: Pending, IP: ip}, Created: now, RequesterTicket: requesterID}
 	if managed {
 		entry.TicketID = binding.Ticket.Body.ID
 		entry.Status.GrantExpires = binding.GrantExpires
 	}
-	if managed || i.invite.Body.Mode == "public" {
+	if managed || requester || i.invite.Body.Mode == "public" {
 		if err := i.approve(&entry, csr); err != nil {
 			http.Error(w, "certificate issuance failed", http.StatusInternalServerError)
 			return

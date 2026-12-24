@@ -4,7 +4,21 @@ import Foundation
 struct StageSmoke {
     static func main() async throws {
         let file = URL(fileURLWithPath: CommandLine.arguments[1])
+        if CommandLine.arguments.dropFirst(2).first == "--verify-import" {
+            do {
+                let manifest = try StageArtifact.read(from: URL(fileURLWithPath: CommandLine.arguments[3]))
+                print(try await StageProbe().run(artifact: manifest, file: file))
+            } catch {
+                try FileHandle.standardError.write(contentsOf: Data((error.localizedDescription + "\n").utf8))
+                exit(1)
+            }
+            return
+        }
         let stage = try NativeMiddleStage(file: file)
+        if CommandLine.arguments.dropFirst(2).first == "--ipc" {
+            try MiddleStageIPC(stage: stage).serve(reading: .standardInput, writing: .standardOutput)
+            return
+        }
         let input = NativeStageSession.encode((0..<stage.width).map { sin(Float($0) * 0.01) * 0.2 })
         let first = try stage.open(context: 128)
         do {
@@ -26,4 +40,5 @@ struct StageSmoke {
         print(try await StageProbe().run(file: file))
         print("Middle-stage smoke passed · validated Float32 activations and independent KV sessions")
     }
+
 }

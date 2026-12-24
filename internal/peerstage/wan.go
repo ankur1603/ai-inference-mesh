@@ -192,6 +192,9 @@ func (s *localPeerListener) open(ctx context.Context) (*link, error) {
 }
 
 func (c Credentials) servePeerStreams(ctx context.Context, streams PeerStreams, ready func(string) error, address string, handle func(context.Context, peerStream)) error {
+	if err := c.requireServer(); err != nil {
+		return err
+	}
 	stop := streams.ServeStreams(func(stream network.Stream) {
 		defer stream.Close()
 		release, ok := c.admitStream()

@@ -46,6 +46,9 @@ type memberDevice struct {
 }
 
 func (d memberDevice) Budget() *placement.WorkerOffer {
+	if d.RequesterTicket != "" {
+		return nil
+	}
 	if d.Offer != nil {
 		return d.Offer
 	}
@@ -63,6 +66,9 @@ type membersView struct {
 	History                                                              []memberHistory
 	Logs                                                                 bool
 	ServingToken                                                         string
+	RequesterInvites                                                     []enrollment.RequesterInvite
+	RequesterLink                                                        string
+	ShowRequesterInvites                                                 bool
 }
 
 func (v *membersView) group(entries []enrollment.Entry, now time.Time) {

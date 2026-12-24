@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -22,7 +23,7 @@ import (
 )
 
 func runCluster(args []string) error {
-	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|find-variants|inspect-hub-model|add-hub-model|remove-model|index-bundle|stage-budgets} [flags]"
+	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|find-variants|inspect-hub-model|add-hub-model|remove-model|index-bundle|stage-budgets|sign-mobile-stage} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -62,6 +63,43 @@ func runCluster(args []string) error {
 		}
 	case "enrollment-portal":
 		execute = enrollmentFlags(flags, dir)
+	case "sign-mobile-stage":
+		model := flags.String("model-id", "", "assigned catalog model alias")
+		device := flags.String("device", "", "approved iOS worker ID")
+		manifest := flags.String("manifest", "", "mobile middle-stage manifest JSON")
+		source := flags.String("source", "", "HTTPS URL of the assigned GGUF")
+		sourceCA := flags.String("source-ca", "", "optional DER CA certificate for the assigned HTTPS source")
+		execute = func() error {
+			file, err := os.Open(*manifest)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			raw, err := io.ReadAll(io.LimitReader(file, (16<<10)+1))
+			if err != nil {
+				return err
+			}
+			var authority []byte
+			if *sourceCA != "" {
+				cert, err := os.Open(*sourceCA)
+				if err != nil {
+					return err
+				}
+				defer cert.Close()
+				authority, err = io.ReadAll(io.LimitReader(cert, (4<<10)+1))
+				if err != nil {
+					return err
+				}
+				if len(authority) == 0 {
+					return errors.New("empty mobile stage source CA certificate")
+				}
+			}
+			assignment, err := cluster.IssueMobileStageAssignment(*dir, *model, *device, *source, raw, authority, time.Now())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(assignment)
+		}
 	case "index-bundle":
 		execute = func() error {
 			if err := artifact.WriteIndex(*dir); err != nil {

@@ -36,7 +36,7 @@ func openClusterNode(ctx context.Context, config discovery.Config, store *cluste
 			return nil, creds, nil, err
 		}
 		certificate, verify := creds.DiscoveryProof(config.Cluster)
-		config.Membership = &discovery.Membership{Certificate: certificate, Verify: verify}
+		config.Membership = &discovery.Membership{Certificate: certificate, Verify: verify, CanServe: creds.CanServe}
 	}
 	node, err := discovery.Open(ctx, config)
 	if err != nil {

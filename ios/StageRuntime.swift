@@ -100,15 +100,29 @@ actor StageProbe {
     func run(file: URL) throws -> String {
         let granted = file.startAccessingSecurityScopedResource()
         defer { if granted { file.stopAccessingSecurityScopedResource() } }
-        let stage = try NativeMiddleStage(file: file)
-        let session = try stage.open()
+        return try evaluate(NativeMiddleStage(file: file))
+    }
+
+    func run(artifact: StageArtifact, file: URL) throws -> String {
+        try artifact.withVerifiedCopy(of: file) { verified in
+            let stage = try NativeMiddleStage(file: verified)
+            guard stage.width == artifact.hidden else { throw StageArtifactError.wrongWidth }
+            return try evaluate(stage, context: artifact.contextLimit)
+        }
+    }
+
+    private func evaluate(_ stage: NativeMiddleStage, context: Int = 512) throws -> String {
+        let service = MiddleStageIPC(stage: stage, context: context)
+        _ = try service.execute(StageIPCFrame(header: StageIPCHeader(kind: "begin")))
         let input = NativeStageSession.encode((0..<stage.width).map { index in
             sin(Float(index) * 0.01) * 0.2
         })
-        let first = try session.forward(input, tokenCount: 1)
-        let second = try session.forward(input, tokenCount: 1)
+        let request = StageIPCFrame(header: StageIPCHeader(kind: "forward", count: 1), payload: input)
+        let first = try service.execute(request).payload
+        let second = try service.execute(request).payload
+        _ = try service.execute(StageIPCFrame(header: StageIPCHeader(kind: "end")))
         guard first != input, first != second else { throw StageRuntimeError.invalidActivation }
-        return "Processed \(session.position) tokens · \(stage.width) values per token"
+        return "Processed 2 tokens · \(stage.width) values per token"
     }
 }
 #endif

@@ -69,6 +69,31 @@ func (c Credentials) admitStream() (func(), bool) {
 	}
 }
 
+// CanServe checks the serving purpose of a membership certificate.
+// A requester certificate has client authentication usage only.
+func (c Credentials) CanServe(raw []byte) bool {
+	cert, err := x509.ParseCertificate(raw)
+	if err != nil || c.config == nil {
+		return false
+	}
+	_, err = cert.Verify(x509.VerifyOptions{Roots: c.config.RootCAs, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+	return err == nil
+}
+
+func (c Credentials) requireServer() error {
+	if c.config == nil || len(c.config.Certificates) == 0 || len(c.config.Certificates[0].Certificate) == 0 {
+		return errors.New("missing worker certificate")
+	}
+	leaf, err := c.membershipLeaf()
+	if err != nil {
+		return err
+	}
+	if !c.CanServe(leaf) {
+		return errors.New("membership does not allow serving as a worker")
+	}
+	return nil
+}
+
 func quicConfig() *quic.Config {
 	return &quic.Config{
 		HandshakeIdleTimeout: 5 * time.Second,
@@ -86,6 +111,9 @@ func (c Credentials) Close() {
 
 func serveQUIC(ctx context.Context, address string, credentials Credentials, ready func(string) error,
 	handle func(context.Context, *quic.Stream)) error {
+	if err := credentials.requireServer(); err != nil {
+		return err
+	}
 	listener, err := quic.ListenAddr(address, credentials.config, quicConfig())
 	if err != nil {
 		return err

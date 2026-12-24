@@ -29,6 +29,12 @@ func DialStage(ctx context.Context, path string) (net.Conn, error) {
 	if runtime.GOOS != "windows" {
 		return dialer.DialContext(ctx, "unix", path)
 	}
+	return DialStageLoopback(ctx, path)
+}
+
+// DialStageLoopback uses the token-protected local worker transport.
+func DialStageLoopback(ctx context.Context, path string) (net.Conn, error) {
+	dialer := net.Dialer{}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

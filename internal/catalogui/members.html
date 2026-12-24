@@ -100,6 +100,42 @@
     </div>
   </section>
 
+  {{if .ShowRequesterInvites}}
+  <section id="requester-invites" aria-labelledby="requester-invite-heading">
+    <h2 id="requester-invite-heading">Invite a requester</h2>
+    {{if .Tunnels.WireGuard}}
+    <p class="hint">iPhone requester links require a cluster running in LAN mode. This cluster uses WireGuard.</p>
+    {{else}}
+    <p>Preapprove one device to use this LAN mesh. The link expires after ten minutes.</p>
+    <form method="post" action="/members#requester-invites">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <button name="decision" value="requester-invite">Create iPhone join link</button>
+    </form>
+    {{if .RequesterLink}}
+    <label for="requester-join-link">Share this link privately with the intended device</label>
+    <textarea id="requester-join-link" readonly rows="3" spellcheck="false">{{.RequesterLink}}</textarea>
+    <button id="copy-requester-link" class="secondary" type="button">Copy iPhone join link</button>
+    <p id="requester-copy-status" class="hint" role="status"></p>
+    {{end}}
+    {{if .RequesterInvites}}
+    {{$token := .Token}}
+    <ul class="member-list">
+      {{range .RequesterInvites}}
+      <li>
+        <form method="post" action="/members">
+          <input type="hidden" name="token" value="{{$token}}">
+          <input type="hidden" name="id" value="{{.ID}}">
+          <span>Expires {{.Expires.Format "15:04 MST"}}</span>
+          <button name="decision" value="revoke-requester-invite" class="secondary">Revoke invite</button>
+        </form>
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+    {{end}}
+  </section>
+  {{end}}
+
   <section id="approved-devices" aria-labelledby="approved-heading">
     <div class="section-heading">
       <h2 id="approved-heading">Approved devices</h2>
@@ -149,7 +185,7 @@
 {{$budget := .Budget}}
 <tr>
   <th scope="row">
-    {{.Request.Name}}{{if .Owner}} <span class="muted">Owner</span>{{end}}
+    {{.Request.Name}}{{if .Owner}} <span class="muted">Owner</span>{{else if .RequesterTicket}} <span class="muted">Requester</span>{{end}}
     {{if or .Request.Platform .PeerID}}
     <div class="muted">{{.Request.Platform}}{{with .PeerID}} <code title="{{.}}">{{printf "%.12s" .}}…</code>{{end}}</div>
     {{end}}

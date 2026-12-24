@@ -40,7 +40,7 @@ func TestManagedInviteUI(t *testing.T) {
 	check(cluster.WritePrivate(filepath.Join(dir, "wireguard-authority.key"), key))
 	issuer, err := enrollment.OpenIssuer(base, authority, dir)
 	check(err)
-	handler := EnrollmentAdmin(issuer, desc, "private", "/cluster", MemberDevices{})
+	handler := EnrollmentAdmin(issuer, desc, "private", "/cluster", MemberDevices{}, author)
 	page := httptest.NewRecorder()
 	handler.ServeHTTP(page, httptest.NewRequest("GET", "/members", nil))
 	body := page.Body.String()
@@ -48,12 +48,19 @@ func TestManagedInviteUI(t *testing.T) {
 	if len(match) != 2 || !strings.Contains(body, "Download WireGuard invite") || !strings.Contains(body, "Join requests") || !strings.Contains(body, "Refresh connection settings") || !strings.Contains(body, directory.PrimaryURL) || strings.Contains(body, "LAN only · WireGuard is off") {
 		t.Fatal("missing controls")
 	}
+	if !strings.Contains(body, "iPhone requester links require a cluster running in LAN mode.") ||
+		strings.Contains(body, "Create iPhone join link") {
+		t.Fatal("expected a LAN mode explanation for the WireGuard owner")
+	}
 	post := func(params url.Values) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", "/members", strings.NewReader(params.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
 		return resp
+	}
+	if post(url.Values{"token": {match[1]}, "decision": {"requester-invite"}}).Code != 409 {
+		t.Fatal("the WireGuard owner issued a LAN requester link")
 	}
 	form := url.Values{"decision": {"tunnel-invite"}, "address": {"10.77.0.12"}, "label": {"Test Laptop"}}
 	if post(form).Code != 403 {

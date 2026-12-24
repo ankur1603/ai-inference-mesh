@@ -26,6 +26,14 @@ An enrolled compute worker with no usable configured adapter waits for a candida
 
 When setting up the first workers, automatic model planning may itself need live capacity. Run `mesh runtimes -install-missing-from "$PWD"` to prepare a missing default immediately. Add `-runtime llama.cpp` to prepare that backend explicitly. The installer writes a separate environment and receipt under `.mesh-runtime/on-demand/<backend>/`. Continue passing the same checkout flag on startup to discover that receipt, or set `MESH_RUNTIME_CONFIG` to its absolute `runtime.json` path to reuse it without granting installation permission. Restart the portal to refresh its list after installation.
 
+## Invite an iPhone requester on a private LAN
+
+In **Members and invites**, choose **Create iPhone join link** under **Invite a requester**. Share the link privately with the intended recipient. The link can enroll one device and expires in ten minutes. Use **Revoke invite** to cancel an unused link.
+
+On an iPhone with Mesh Worker installed, open the link or copy it and use **Paste** in the app. Confirm the cluster name and tap **Join mesh**. Allow local network access when prompted. The owner preapproves this requester when creating the link. After joining, use **Find available models** and select a model to send a prompt.
+
+The phone sends requests to the LAN mesh using its own requester certificate. It downloads no stage weights and cannot advertise or serve compute. Use the existing worker enrollment flow for a device that will contribute stages.
+
 ## Join through the browser
 
 On the cluster owner's machine, the requester can serve **Join**, **Members**, **Cluster status**, **Test Chat**, and the OpenAI-compatible API from one local address. Use the running cluster's peer CA and choose an enrollment address reachable by the joining laptops.
