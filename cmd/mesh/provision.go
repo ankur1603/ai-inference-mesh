@@ -22,6 +22,7 @@ import (
 )
 
 type provisioner struct {
+	native      *installedRuntime // Optional preferred middle adapter alongside MLX.
 	hybridText  bool
 	store       *cluster.Store
 	node        *discovery.Node
@@ -47,6 +48,7 @@ type provisioner struct {
 var errNoAssignment = errors.New("no eligible stage assignment")
 
 type assignment struct {
+	native       *installedRuntime
 	model        cluster.Model
 	index        artifact.Index
 	hub          *artifact.HubPlan
@@ -62,6 +64,7 @@ func (a assignment) stage() discovery.Stage {
 }
 
 type provisionedStage struct {
+	native              *installedRuntime
 	cacheDir            string
 	cacheBudget         int64
 	hybrid              *artifact.HybridLayout
@@ -118,7 +121,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			if budgetErr == nil {
 				var lease *os.File
 				disk := choice.diskBytes()
-				memory, scratch := placement.StageCost(p.middleOnly, weights, kv)
+				memory, scratch := placement.StageCost(p.middleOnly || choice.native != nil, weights, kv)
 				lease, budgetErr = host.ReserveInstall(ctx, memory, disk+scratch, p.cache)
 				if budgetErr == nil {
 					budgetErr = p.install(ctx, choice, &root)
@@ -141,7 +144,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 						p.cacheHealth(nil)
 					}
 					telemetry.Placement(ctx, telemetry.PlacementLoading)
-					prepared := provisionedStage{root: root, stage: choice.stage(), claim: claim, model: choice.model,
+					prepared := provisionedStage{native: choice.native, root: root, stage: choice.stage(), claim: claim, model: choice.model,
 						cacheDir: p.cache, cacheBudget: p.disk}
 					if choice.hub != nil {
 						prepared.selectedWeightBytes = weights
@@ -236,6 +239,15 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 	return err
 }
 
+// Prefer the general MLX adapter when native expansion exceeds the offer.
+func (p *provisioner) preferredNative(weights, state, disk int64) *installedRuntime {
+	memory, scratch := placement.StageCost(true, weights, state)
+	if memory > p.weights || scratch > p.disk-disk {
+		return nil
+	}
+	return p.native
+}
+
 func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]assignment, error) {
 	if p.hubRevision != cat.Body.Revision {
 		p.hubRevision = cat.Body.Revision
@@ -297,7 +309,7 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				continue
 			}
-			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !p.middleOnly
+			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !p.middleOnly && p.native == nil
 			for rank := range plan.Stages {
 				if err := plan.ValidateSelection(rank); err != nil {
 					indexErr = err
@@ -310,7 +322,12 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				disk, weights, _ := plan.Sizes(rank)
 				if fits(model, rank, disk, weights) {
-					choices = append(choices, assignment{model: model, hub: &plan, rank: rank})
+					a := assignment{model: model, hub: &plan, rank: rank}
+					if p.native != nil && plan.NativeMiddle(rank) {
+						_, state := a.memoryInputs()
+						a.native = p.preferredNative(weights, state, disk)
+					}
+					choices = append(choices, a)
 				}
 			}
 			continue

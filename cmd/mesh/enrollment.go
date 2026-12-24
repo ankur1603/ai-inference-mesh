@@ -57,7 +57,7 @@ func runJoinPortal(dir, listen string, wan bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pages := &joinedCatalog{}
-	join, closeJoin, err := openJoin(ctx, joinOptions{dir: dir, connected: pages.attach, wan: wan, stageRuntime: runtimes.selected()})
+	join, closeJoin, err := openJoin(ctx, joinOptions{dir: dir, connected: pages.attach, wan: wan, stageRuntime: runtimes.automatic()})
 	if err != nil {
 		return err
 	}
@@ -75,6 +75,7 @@ type joinOptions struct {
 	metrics, metricsHost string
 	connected            workerConnection
 	wan, legacyDirect    bool
+	runtimeOptions       catalogui.RuntimeOptions
 	stageRuntime         installedRuntime
 	advertiseQUIC        string
 	quicPort             int
@@ -86,7 +87,10 @@ func openJoin(ctx context.Context, options joinOptions) (http.Handler, func(), e
 	if err != nil {
 		return nil, nil, fmt.Errorf("join portal state: %w", err)
 	}
-	join, stopWorker, err := catalogui.EnrollmentJoin(ctx, options.dir, options.clusterID, options.launch, options.tunnel)
+	if options.runtimeOptions == nil {
+		options.runtimeOptions = runtimeOptions(ctx, options.stageRuntime)
+	}
+	join, stopWorker, err := catalogui.EnrollmentJoinWithRuntimes(ctx, options.dir, options.clusterID, options.launch, options.tunnel, options.runtimeOptions)
 	if err != nil {
 		lock.Close()
 		return nil, nil, err
@@ -123,7 +127,11 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (catalogui.
 		config.discovery.DiscoverLAN = false
 	}
 	resources := job.Resources()
-	execution := managedRuntimeConfig(o.dir, resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads, o.stageRuntime)
+	rt, err := o.stageRuntime.preferred(resources.Runtime)
+	if err != nil {
+		return catalogui.EnrolledWorker{}, err
+	}
+	execution := managedRuntimeConfig(o.dir, resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads, rt)
 	if o.legacyDirect && !wireGuard {
 		ip := net.ParseIP(job.Status.IP)
 		if ip == nil {
@@ -159,7 +167,7 @@ func (o joinOptions) launch(ctx context.Context, job enrollment.Job) (catalogui.
 			return false
 		}
 		old, updated := previous.Resources(), next.Resources()
-		if old.DiskMiB != updated.DiskMiB || old.WeightsMiB != updated.WeightsMiB {
+		if old.Runtime != updated.Runtime || old.DiskMiB != updated.DiskMiB || old.WeightsMiB != updated.WeightsMiB {
 			return false
 		}
 		if !slices.Equal(previous.Invite.Body.Seeds, next.Invite.Body.Seeds) {

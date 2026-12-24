@@ -291,7 +291,7 @@ func (p portalOptions) serve(ctx context.Context, address, state, ca string, see
 		if runtimeErr != nil {
 			return runtimeErr
 		}
-		join, closeJoin, err = openJoin(ctx, joinOptions{dir: joinState, clusterID: desc.Body.ID, legacyDirect: true, stageRuntime: runtimes.selected()})
+		join, closeJoin, err = openJoin(ctx, joinOptions{dir: joinState, clusterID: desc.Body.ID, legacyDirect: true, stageRuntime: runtimes.automatic()})
 		if err != nil {
 			return err
 		}

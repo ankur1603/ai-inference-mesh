@@ -57,6 +57,16 @@ func ReadJob(dir string) (*Job, error) {
 }
 
 func NewJob(dir string, raw []byte, id string, request Request) (*Job, error) {
+	return NewJobWithRuntime(dir, raw, id, request, "")
+}
+
+// NewJobWithRuntime keeps the adapter preference in local state only.
+func NewJobWithRuntime(dir string, raw []byte, id string, request Request, preference string) (*Job, error) {
+	resources := request.resources()
+	resources.Runtime = preference
+	if preference != "" && !resources.valid() {
+		return nil, errors.New("invalid local worker settings")
+	}
 	if request.WeightsMiB == 0 {
 		return nil, errors.New("choose a model-weight budget to join as a worker")
 	}
@@ -94,6 +104,9 @@ func NewJob(dir string, raw []byte, id string, request Request) (*Job, error) {
 		return nil, err
 	}
 	job := &Job{Invite: invite, ClusterID: desc.Body.ID, Name: desc.Body.Name, Request: request, Claim: rand.Text()}
+	if preference != "" {
+		job.Worker = &resources
+	}
 	if err := job.save(dir); err != nil {
 		return nil, err
 	}

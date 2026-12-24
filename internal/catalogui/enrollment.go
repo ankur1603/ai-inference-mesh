@@ -56,9 +56,27 @@ type enrollmentView struct {
 	Tunnel                                    tunnelSetupView
 }
 
+type RuntimeOption struct {
+	Name, Label, Reason, Detail string
+}
+type RuntimeOptions []RuntimeOption
+
+func (options RuntimeOptions) preference(value string) (string, error) {
+	if value == "" || value == "auto" {
+		return "", nil
+	}
+	for _, option := range options {
+		if option.Name == value && option.Reason == "" {
+			return value, nil
+		}
+	}
+	return "", errors.New("Choose Automatic or an available runtime on this device.")
+}
+
 type resourceView struct {
-	CPU    cpuThreadOptions
-	Memory memoryOptions
+	Runtimes RuntimeOptions
+	CPU      cpuThreadOptions
+	Memory   memoryOptions
 	enrollment.WorkerResources
 	OptionalCompute, Compute bool
 	MemoryPreset, CPUPreset  string
@@ -282,6 +300,7 @@ type EnrolledWorker struct {
 type LaunchEnrolledWorker func(context.Context, enrollment.Job) (EnrolledWorker, error)
 
 type joining struct {
+	runtimes                   RuntimeOptions
 	dir, clusterID, token, err string
 	mu                         sync.Mutex
 	job                        *enrollment.Job
@@ -306,6 +325,10 @@ type joining struct {
 }
 
 func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnrolledWorker, tunnel *wgservice.Companion) (http.Handler, func(), error) {
+	return EnrollmentJoinWithRuntimes(ctx, dir, clusterID, launch, tunnel, nil)
+}
+
+func EnrollmentJoinWithRuntimes(ctx context.Context, dir, clusterID string, launch LaunchEnrolledWorker, tunnel *wgservice.Companion, options RuntimeOptions) (http.Handler, func(), error) {
 	job, err := enrollment.ReadJob(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -314,7 +337,7 @@ func EnrollmentJoin(ctx context.Context, dir, clusterID string, launch LaunchEnr
 		return nil, nil, errors.New("the join state belongs to another cluster")
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	join := &joining{dir: dir, clusterID: clusterID, token: rand.Text(), job: job, launch: launch,
+	join := &joining{runtimes: options, dir: dir, clusterID: clusterID, token: rand.Text(), job: job, launch: launch,
 		memory: modelMemoryOptions(hostinfo.PhysicalMemory()), tunnel: tunnel, tunnelContext: ctx}
 	done := make(chan struct{})
 	go func() {
@@ -460,7 +483,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		}
 	}
 	view := enrollmentView{CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
-		ClusterID: id, Directory: j.directorySettings(), Resources: resourceView{CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory,
+		ClusterID: id, Directory: j.directorySettings(), Resources: resourceView{Runtimes: j.runtimes, CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory,
 			WorkerResources: enrollment.WorkerResources{DiskMiB: 32768}}}
 	if message == "" {
 		view.Error = j.err
@@ -617,9 +640,9 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.page(w, r, http.StatusConflict, "This daemon is already configured for another cluster.")
 		return
 	}
-	job, err := enrollment.NewJob(j.dir, raw, id, enrollment.Request{
+	job, err := enrollment.NewJobWithRuntime(j.dir, raw, id, enrollment.Request{
 		Name: r.PostForm.Get("name"), Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads})
+		DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}, resources.Runtime)
 	if err == nil {
 		j.job, j.err, j.started = job, "", false
 		j.bootstrapReady, j.bootstrapNeedsRetry = false, false
@@ -634,7 +657,11 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (j *joining) workerResources(form url.Values) (enrollment.WorkerResources, error) {
-	return parseWorkerResources(j.memory, cpuOptions(runtime.NumCPU()), form, true, false)
+	resources, err := parseWorkerResources(j.memory, cpuOptions(runtime.NumCPU()), form, true, false)
+	if err == nil {
+		resources.Runtime, err = j.runtimes.preference(form.Get("runtime"))
+	}
+	return resources, err
 }
 
 func parseWorkerResources(memory memoryOptions, cpu cpuThreadOptions, form url.Values, compute, defaultCompute bool) (enrollment.WorkerResources, error) {

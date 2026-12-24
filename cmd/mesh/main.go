@@ -40,6 +40,9 @@ func run() error {
 		fmt.Println(version)
 		return nil
 	}
+	if len(os.Args) > 1 && os.Args[1] == "runtimes" {
+		return runRuntimes(os.Args[2:])
+	}
 	if len(os.Args) > 1 && os.Args[1] == "relay" {
 		return runRelay(os.Args[2:])
 	}

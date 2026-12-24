@@ -44,7 +44,7 @@ func TestSignedPolicyAndEnrollment(t *testing.T) {
 			}
 			raw, _ := json.Marshal(invite)
 			joining := filepath.Join(root, mode+"-device")
-			job, err := NewJob(joining, raw, desc.Body.ID, Request{Name: "Laptop", Platform: "windows/amd64", DiskMiB: 1024, WeightsMiB: 512, CPUThreads: 2})
+			job, err := NewJobWithRuntime(joining, raw, desc.Body.ID, Request{Name: "Laptop", Platform: "windows/amd64", DiskMiB: 1024, WeightsMiB: 512, CPUThreads: 2}, "llama.cpp")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,6 +57,10 @@ func TestSignedPolicyAndEnrollment(t *testing.T) {
 				t.Fatal(err)
 			}
 			body, _ := json.Marshal(map[string]any{"request": job.Request, "claim": job.Claim})
+			saved, err := ReadJob(joining)
+			if err != nil || saved.Resources().Runtime != "llama.cpp" || bytes.Contains(body, []byte("llama.cpp")) {
+				t.Fatal("runtime must persist only in local worker state")
+			}
 			post := func(token string) int {
 				request := httptest.NewRequest(http.MethodPost, Endpoint, bytes.NewReader(body))
 				request.RemoteAddr = "192.168.1.40:31002"

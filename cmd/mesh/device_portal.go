@@ -41,6 +41,7 @@ type ownerSettings struct {
 	PendingDirectory    cluster.WireGuardDirectory `json:",omitzero"`
 	ManagedTunnel       bool                       `json:",omitempty"`
 	Name, Mode, IP      string
+	Runtime             string `json:"runtime,omitempty"`
 	DiskMiB, WeightsMiB int64
 	CPUThreads          int
 	DiscoveryPort       int
@@ -57,6 +58,7 @@ type devicePortal struct {
 	ctx                                 context.Context
 	dir, token                          string
 	metrics, metricsHost                string
+	runtimeOptions                      catalogui.RuntimeOptions
 	stageRuntime                        installedRuntime
 	discoveryPort, enrollPort, peerPort int
 	pages                               joinedCatalog
@@ -89,6 +91,7 @@ func runDevicePortal(args []string) error {
 	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
 	launcher := flags.String("managed-launcher", "", "path to the saved-cluster launcher (automatically discovered from the checkout for the default device)")
 	flags.String("llama-server", "", "deprecated compatibility option")
+	backend := flags.String("runtime", "auto", "local worker runtime: auto, mlx, or llama.cpp")
 	python := flags.String("mlx-python", "", "override the installed stage worker Python")
 	mlxScript := flags.String("mlx-worker", "", "override the installed stage worker script")
 	flags.String("models-dir", "", "deprecated compatibility option")
@@ -177,7 +180,13 @@ func runDevicePortal(args []string) error {
 	if err != nil {
 		return err
 	}
-	rt := runtimes.selected()
+	rt, err := runtimes.workerPreference(*backend)
+	if err != nil {
+		return err
+	}
+	if *python != "" || *mlxScript != "" {
+		rt.fallback = nil
+	}
 	if *python != "" {
 		rt.Python = *python
 	}
@@ -187,6 +196,7 @@ func runDevicePortal(args []string) error {
 	d := &devicePortal{ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
+	d.runtimeOptions = runtimeOptions(ctx, rt)
 	d.owner, err = readOwnerSettings(d.author())
 	if err == nil {
 		if d.joinOnly {
@@ -236,7 +246,7 @@ func runDevicePortal(args []string) error {
 			}
 		}
 		var closeJoin func()
-		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime,
+		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime, runtimeOptions: d.runtimeOptions,
 			advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost, tunnel: tunnel})
 		if err != nil {
 			return err
@@ -273,6 +283,7 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	defer d.mu.Unlock()
 	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP()}
 	view.SetResources(enrollment.WorkerResources{DiskMiB: 32768})
+	view.Resources.Runtimes = d.runtimeOptions
 	if d.owner != nil {
 		view = d.ownerSettingsView(*d.owner)
 		view.ResourceSaved = r.URL.Query().Get("resources") == "saved"
@@ -317,7 +328,8 @@ func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.Creat
 	if ip := net.ParseIP(view.WireGuardIP); ip != nil {
 		view.TunnelBound = ipCanBind(ip)
 	}
-	view.SetResources(enrollment.WorkerResources{DiskMiB: settings.DiskMiB, WeightsMiB: settings.WeightsMiB, CPUThreads: settings.CPUThreads})
+	view.SetResources(enrollment.WorkerResources{DiskMiB: settings.DiskMiB, WeightsMiB: settings.WeightsMiB, CPUThreads: settings.CPUThreads, Runtime: settings.Runtime})
+	view.Resources.Runtimes = d.runtimeOptions
 	return view
 }
 
@@ -426,6 +438,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		IP: strings.TrimSpace(r.PostForm.Get("ip")), WireGuardIP: strings.TrimSpace(r.PostForm.Get("wireguard_ip")),
 		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard", Directory: catalogui.DirectoryForm(r.PostForm)}
 	view.ManagedTunnel = automatic
+	view.Resources.Runtimes = d.runtimeOptions
 	resources, err := view.ReadResources(r.PostForm)
 	var settings ownerSettings
 	if err == nil {
@@ -433,7 +446,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 			if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
 				err = errors.New("Enter a cluster name and choose who can join.")
 			} else {
-				settings = ownerSettings{Directory: cluster.WireGuardDirectory{PrimaryURL: view.Directory.PrimaryURL, BackupURL: view.Directory.BackupURL}, Name: view.Name, Mode: view.Mode, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}
+				settings = ownerSettings{Directory: cluster.WireGuardDirectory{PrimaryURL: view.Directory.PrimaryURL, BackupURL: view.Directory.BackupURL}, Name: view.Name, Mode: view.Mode, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, Runtime: resources.Runtime}
 				err = d.provision(r.Context(), &settings)
 			}
 		} else {
@@ -468,9 +481,10 @@ func (d *devicePortal) updateOwnerResources(w http.ResponseWriter, r *http.Reque
 		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
 		return
 	}
+	settings.Runtime = resources.Runtime
 	settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads = resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads
 	if settings != *d.owner {
-		cpuOnly := settings.DiskMiB == d.owner.DiskMiB && settings.WeightsMiB == d.owner.WeightsMiB
+		cpuOnly := settings.Runtime == d.owner.Runtime && settings.DiskMiB == d.owner.DiskMiB && settings.WeightsMiB == d.owner.WeightsMiB
 		if err := writeOwnerSettings(d.author(), settings); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -495,7 +509,7 @@ func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerRe
 	if err != nil {
 		return ownerSettings{}, err
 	}
-	settings := ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, WireGuard: view.WireGuard}
+	settings := ownerSettings{Name: view.Name, Mode: view.Mode, IP: ip, DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads, Runtime: resources.Runtime, WireGuard: view.WireGuard}
 	if err := settings.setDirectory(view.Directory); err != nil {
 		return ownerSettings{}, err
 	}
@@ -768,7 +782,11 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	config.discovery.DiscoverLAN = !settings.WireGuard
 	config.discovery.RecoverOnNetworkChange = settings.WireGuard
 	config.memberLeaf = ownerMembership(authority, cluster.LoginName(), settings.IP, desc.Body.ID, key, cert)
-	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, d.stageRuntime)
+	rt, err := d.stageRuntime.preferred(settings.Runtime)
+	if err != nil {
+		return err
+	}
+	execution := managedRuntimeConfig(author, settings.DiskMiB, settings.WeightsMiB, settings.CPUThreads, rt)
 	family := "ip6"
 	if bindIP.To4() != nil {
 		family = "ip4"

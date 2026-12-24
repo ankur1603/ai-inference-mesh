@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"maps"
 	"net/http"
@@ -143,17 +142,27 @@ func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntime
 }
 
 func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, connected workerConnection) error {
+	rt := c.stageRuntime
+	var native *installedRuntime
+	supervised := c.managedCache && strings.HasPrefix(c.listen, "p2p:")
+	if c.weights > 0 {
+		var err error
+		rt, native, err = localRegistry().managed(ctx, rt, supervised)
+		if err != nil {
+			return err
+		}
+	}
 	if c.managedCache {
 		w.stageCache = c.stageCache
 		go monitorStageCacheDisk(ctx, c.stageCache, c.disk)
 	}
-	if c.managedCache && c.weights > 0 && strings.HasPrefix(c.listen, "p2p:") {
+	if supervised && c.weights > 0 {
 		control, err := openStageControl(filepath.Dir(c.stageCache))
 		if err != nil {
 			return err
 		}
 		w.control = control
-		if c.stageRuntime.Backend == "mlx" {
+		if rt.Backend == "mlx" {
 			control.cpu = c.threads
 		}
 		w.node.ServeWorkerControl(w.store.Descriptor, control.pause)
@@ -165,13 +174,6 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 			return err
 		}
 		defer disconnect()
-	}
-	rt := c.stageRuntime
-	if c.weights > 0 && rt.Backend == "mlx" && !mlxAvailable(ctx, rt.Python, rt.Script) {
-		return fmt.Errorf("MLX stage runtime unavailable. Run scripts/install.py")
-	}
-	if c.weights > 0 && rt.Backend == "llama.cpp" && rt.Library == "" {
-		return fmt.Errorf("llama.cpp stage library unavailable. Run scripts/install.py")
 	}
 	offer := placement.WorkerOffer{Runtime: rt.Backend, WeightsMiB: c.weights >> 20,
 		DiskMiB: c.disk >> 20, CPUThreads: c.threads, Managed: w.control != nil}
@@ -194,7 +196,7 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	}
 	stage := stageWorker{python: rt.Python, script: rt.Script, listen: stageListen, advertise: c.advertise, backend: rt.Backend,
 		node: w.node, creds: w.creds, identity: stageIdentity}
-	p := provisioner{store: w.store, node: w.node, rank: -1,
+	p := provisioner{native: native, store: w.store, node: w.node, rank: -1,
 		cache: c.stageCache, download: c.download, adaptive: c.adaptive, disk: c.disk, weights: c.weights, cacheHealth: func(err error) { status.set(rt.Backend, err) }}
 	limit := c.threads
 	if rt.Backend == "llama.cpp" {
@@ -268,7 +270,7 @@ func mlxAvailable(ctx context.Context, python, script string) bool {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || python == "" || script == "" {
 		return false
 	}
-	if _, err := os.Stat(script); err != nil {
+	if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
 		log.Printf("MLX worker script unavailable: %v", err)
 		return false
 	}

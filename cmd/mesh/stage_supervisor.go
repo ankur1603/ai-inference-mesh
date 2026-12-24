@@ -323,6 +323,22 @@ func (s *stageSupervisor) trimCacheIfNeeded() {
 	}
 }
 
+func (w stageWorker) forStage(prepared provisionedStage) stageWorker {
+	rt := prepared.native
+	if rt == nil {
+		return w
+	}
+	w.python, w.script, w.backend = rt.Python, rt.Script, rt.Backend
+	// Share the supervisor's one-slot-per-thread limit with MLX stages.
+	w.options = []string{"--library", rt.Library, "--threads", "1"}
+	if w.identity.Worker != nil {
+		profile := *w.identity.Worker
+		profile.Runtime, profile.Threads = rt.Backend, 1
+		w.identity.Worker = &profile
+	}
+	return w
+}
+
 func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage, releaseClaim context.CancelFunc) {
 	id := prepared.stage
 	catalog, _ := s.plan.store.Current()
@@ -335,8 +351,8 @@ func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage,
 		releaseClaim()
 		return
 	}
-	worker := s.worker
-	if s.control.cpuLimit() > 0 && worker.identity.Worker != nil {
+	worker := s.worker.forStage(prepared)
+	if prepared.native == nil && s.control.cpuLimit() > 0 && worker.identity.Worker != nil {
 		profile := *worker.identity.Worker
 		profile.Threads = limit
 		worker.identity.Worker = &profile

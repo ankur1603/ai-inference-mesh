@@ -9,6 +9,17 @@
       <label class="choice"><input type="checkbox" name="compute" value="on"{{if .Compute}} checked{{end}}> Serve inference on this device</label>
       {{end}}
       <div class="compute-resources">
+      {{if .Runtimes}}
+      <fieldset aria-describedby="runtime-hint">
+        <legend>Inference runtime</legend>
+        <p class="hint" id="runtime-hint">Choose how this device runs its layers. Mesh checks model and stage compatibility after enrollment.</p>
+        {{$saved := .Runtime}}
+        {{range .Runtimes}}
+        <label class="choice"><input type="radio" name="runtime" value="{{.Name}}"{{if eq $saved .Name}} checked{{end}}{{if .Reason}} disabled{{end}}> {{.Label}}</label>
+        {{if .Reason}}<p class="hint">{{.Reason}}{{if eq $saved .Name}} Choose another runtime before saving.{{end}}</p>{{else if .Detail}}<p class="hint">{{.Detail}}</p>{{end}}
+        {{end}}
+      </fieldset>
+      {{end}}
       <fieldset aria-describedby="memory-total memory-hint">
         <legend>Memory for inference</legend>
         <p class="hint" id="memory-total">{{if .Memory.Total}}This device has {{memorySize .Memory.Total}} of RAM.{{else}}This device did not report its total RAM.{{end}}</p>

@@ -12,10 +12,11 @@ import (
 const packagedRuntime = "mesh-runtime.json"
 
 type installedRuntime struct {
-	Backend string `json:"backend"`
-	Python  string `json:"python"`
-	Script  string `json:"script"`
-	Library string `json:"library,omitempty"`
+	fallback *installedRuntime
+	Backend  string `json:"backend"`
+	Python   string `json:"python"`
+	Script   string `json:"script"`
+	Library  string `json:"library,omitempty"`
 }
 
 type installedRuntimes struct {
@@ -51,6 +52,12 @@ func readRuntimes() (installedRuntimes, error) {
 	if err := json.Unmarshal(raw, &config); err != nil {
 		return config, fmt.Errorf("read installed stage runtime: %w", err)
 	}
+	for name, rt := range map[string]*installedRuntime{"mlx": &config.MLX, "llama.cpp": &config.Llama} {
+		if rt.Backend != "" && rt.Backend != name {
+			return config, fmt.Errorf("invalid backend for %s", name)
+		}
+		rt.Backend = name
+	}
 	if packaged {
 		for _, runtime := range []*installedRuntime{&config.MLX, &config.Llama} {
 			for _, field := range []*string{&runtime.Python, &runtime.Script, &runtime.Library} {
@@ -84,6 +91,19 @@ func (r installedRuntimes) selected() installedRuntime {
 	return installedRuntime{Backend: "llama.cpp", Python: "python3", Script: "worker/llama_stage_worker.py"}
 }
 
+// Only automatic selection may fall back to another configured adapter.
+func (r installedRuntimes) automatic() installedRuntime {
+	rt := r.selected()
+	other := r.Llama
+	if rt.Backend == "llama.cpp" {
+		other = r.MLX
+	}
+	if other.Python != "" {
+		rt.fallback = &other
+	}
+	return rt
+}
+
 func (r installedRuntimes) selectBackend(backend string) (installedRuntime, error) {
 	defaultRuntime := r.selected()
 	switch backend {
@@ -101,4 +121,11 @@ func (r installedRuntimes) selectBackend(backend string) (installedRuntime, erro
 		return installedRuntime{}, errors.New("-runtime must be auto, mlx, or llama.cpp")
 	}
 	return installedRuntime{}, fmt.Errorf("%s stage runtime unavailable. Run scripts/install.py", backend)
+}
+
+func (r installedRuntimes) workerPreference(name string) (installedRuntime, error) {
+	if name == "" || name == "auto" {
+		return r.automatic(), nil
+	}
+	return r.selectBackend(name)
 }

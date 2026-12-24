@@ -39,13 +39,14 @@ type Request struct {
 
 // WorkerResources are the local limits offered to the cluster.
 type WorkerResources struct {
-	DiskMiB    int64 `json:"disk_mib"`
-	WeightsMiB int64 `json:"weights_mib"`
-	CPUThreads int   `json:"cpu_threads"`
+	Runtime    string `json:"runtime,omitempty"`
+	DiskMiB    int64  `json:"disk_mib"`
+	WeightsMiB int64  `json:"weights_mib"`
+	CPUThreads int    `json:"cpu_threads"`
 }
 
 func (r WorkerResources) valid() bool {
-	return r.DiskMiB >= 1 && r.DiskMiB <= 1<<20 && r.WeightsMiB >= 0 && r.WeightsMiB <= MaxModelWeightsMiB &&
+	return (r.Runtime == "" || r.Runtime == "mlx" || r.Runtime == "llama.cpp") && r.DiskMiB >= 1 && r.DiskMiB <= 1<<20 && r.WeightsMiB >= 0 && r.WeightsMiB <= MaxModelWeightsMiB &&
 		r.CPUThreads >= 0 && r.CPUThreads <= 1<<16
 }
 

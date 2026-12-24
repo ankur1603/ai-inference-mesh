@@ -53,7 +53,7 @@ func runStageWorker(args []string) error {
 	if err != nil {
 		return err
 	}
-	stageRuntime, err := installed.selectBackend(*backend)
+	stageRuntime, err := installed.workerPreference(*backend)
 	if err != nil {
 		return err
 	}

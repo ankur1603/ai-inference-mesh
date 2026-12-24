@@ -2,6 +2,22 @@
 
 Install a runtime on devices that will run model stages.
 
+## Check local runtimes before enrollment
+
+Run `mesh runtimes` for a local JSON report. Use `mesh runtimes -cache PATH` to measure free space on the intended cache volume. This runs local dependency checks without joining a cluster, installing software or fetching model weights.
+
+The report includes OS, architecture, CPU count, memory and disk space. Available RAM appears when the OS supplies it. Windows and Linux also report NVIDIA devices and total VRAM when `nvidia-smi` is available. Missing measurements are unknown. GPU detection alone cannot confirm runtime acceleration.
+
+Each managed runtime has a `ready` value and a reason when unavailable. The `automatic` field is omitted when no local runtime passes. A successful probe checks local prerequisites only. The cluster still has to evaluate the model, quantization, stage and resource budgets. The llama.cpp adapter serves compatible Qwen3 middle stages and currently converts assigned weights locally.
+
+Both `mesh portal` and `mesh worker auto` accept `-runtime auto`, `-runtime mlx` or `-runtime llama.cpp`. The preference applies to that process. Automatic mode tries the configured default first, then the other configured adapter if the first fails its local probe. Without a runtime configuration, Mesh tries MLX on Apple Silicon and expects a configured llama.cpp library elsewhere. Explicit choices and portal worker path overrides disable fallback. A worker with zero weight budget skips stage activation.
+
+### Choose a runtime in the portal
+
+Open **Resource limits → Inference runtime** while creating a cluster, joining one or editing this device’s resources. The portal checks local adapters at startup. Restart the portal after changing installed runtimes. Disabled choices show the reason. Saving a different runtime restarts the local worker and preserves enrollment. The choice stays on this device. An owner’s choice applies to the owner’s own worker.
+
+**Automatic** uses the local default when possible. On a managed peer with both adapters ready and llama.cpp configured as the default, Mesh can run compatible Hub Qwen3 middle stages using llama.cpp and other supported stages using MLX. Mesh checks the layer range, tensor layout, quantization and temporary resource costs before selecting the native adapter. With MLX as the default, Mesh keeps MLX for supported stages. Selecting an individual runtime restricts assignments to that adapter. The standalone worker command uses one adapter at a time.
+
 ## Join through the browser
 
 On the cluster owner's machine, the requester can serve **Join**, **Members**, **Cluster status**, **Test Chat**, and the OpenAI-compatible API from one local address. Use the running cluster's peer CA and choose an enrollment address reachable by the joining laptops.
