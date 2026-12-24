@@ -49,5 +49,8 @@ func (r runtimeRegistry) options(ctx context.Context, rt installedRuntime) catal
 		}
 		options = append(options, option)
 	}
+	if !ready && rt.installer != nil {
+		options[0].Detail = "Installation authorized for " + rt.Backend + ". Mesh waits for a compatible Hub stage before installing."
+	}
 	return options
 }

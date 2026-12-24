@@ -672,7 +672,16 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 		if message.Prefill {
 			phase = "prefill"
 		}
+		observe := s.prefillObserver(pipeline, message.Count)
+		var computeStart time.Time
+		var compute, handoff time.Duration
+		if observe != nil {
+			computeStart = time.Now()
+		}
 		reply, data, err := session.forward(message, payload, kind, phase)
+		if observe != nil {
+			compute = time.Since(computeStart)
+		}
 		if err != nil {
 			return err
 		}
@@ -701,10 +710,14 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 				return s.downstreamFailure(session.ctx, downstream, frame{}, err)
 			}
 			ack, _, err := expectFrame(downstream.stream, "ack")
-			session.stats.Downstream(phase, time.Since(started), len(data), rawBytes)
+			handoff = time.Since(started)
+			session.stats.Downstream(phase, handoff, len(data), rawBytes)
 			if err != nil {
 				return s.downstreamFailure(session.ctx, downstream, ack, err)
 			}
+		}
+		if observe != nil {
+			observe(s.info.End-s.info.Start, message.Count, compute, handoff)
 		}
 		if early {
 			// Intermediate results have no sampled token. The next synchronous

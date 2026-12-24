@@ -161,6 +161,8 @@ func (r runtimeRegistry) report(ctx context.Context, installed installedRuntimes
 
 func runRuntimes(args []string) error {
 	flags := flag.NewFlagSet("mesh runtimes", flag.ContinueOnError)
+	source := runtimeSourceFlag(flags)
+	backend := flags.String("runtime", "auto", "runtime to prepare when installing")
 	cache := flags.String("cache", ".", "path for free disk measurement")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -171,6 +173,27 @@ func runRuntimes(args []string) error {
 	installed, err := readRuntimes()
 	if err != nil {
 		return err
+	}
+	if *source != "" {
+		rt, err := installed.withInstaller(*backend, *source)
+		if err != nil {
+			return err
+		}
+		ready, err := localRegistry().resolve(context.Background(), rt)
+		if err != nil {
+			ready, err = rt.installer.ensure(context.Background(), rt.Backend)
+			if err != nil {
+				return err
+			}
+		}
+		installed.Default = ready.Backend
+		if ready.Backend == "mlx" {
+			installed.MLX = ready
+		} else {
+			installed.Llama = ready
+		}
+	} else if *backend != "auto" {
+		return errors.New("-runtime requires -install-missing-from")
 	}
 	report := localRegistry().report(context.Background(), installed)
 	report.NVIDIA = nvidiaDevices(context.Background())

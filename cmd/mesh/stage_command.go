@@ -25,6 +25,7 @@ func runStageWorker(args []string) error {
 	adaptive := flags.Bool("adaptive-downloads", false, "allow Hub range gaps and whole-shard fallback")
 	download := flags.Int64("download-mib", 0, "per-install artifact payload limit in MiB (default disk budget)")
 	weights := flags.Int64("weights-mib", 0, "model weight budget in MiB")
+	installerRoot := runtimeSourceFlag(flags)
 	backend := flags.String("runtime", "auto", "stage runtime: auto, mlx, or llama.cpp")
 	threads := flags.Int("threads", max(1, runtime.NumCPU()/4), "CPU threads for native stage inference")
 	listen := flags.String("peer-listen", "127.0.0.1:0", "stage QUIC listener")
@@ -53,7 +54,7 @@ func runStageWorker(args []string) error {
 	if err != nil {
 		return err
 	}
-	stageRuntime, err := installed.workerPreference(*backend)
+	stageRuntime, err := installed.withInstaller(*backend, *installerRoot)
 	if err != nil {
 		return err
 	}

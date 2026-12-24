@@ -23,6 +23,7 @@ import (
 )
 
 type stageWorker struct {
+	timings                           *placement.PrefillHistory
 	python, script, listen, advertise string
 	backend                           string
 	options                           []string
@@ -107,6 +108,11 @@ func (w stageWorker) serve(ctx context.Context, prepared provisionedStage, retir
 }
 
 func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStage, slots int, retire <-chan struct{}, ready func(peerstage.Registration)) error {
+	if w.timings != nil && prepared.model.HubRevision != "" {
+		ctx = peerstage.WithPrefillObserver(ctx, func(layers, tokens int, compute, handoff time.Duration) {
+			w.timings.Observe(prepared.model.HubRevision, layers, tokens, compute, handoff)
+		})
+	}
 	root, model, rank := prepared.root, prepared.stage.Model, prepared.stage.Rank
 	pin, err := artifact.PinStage(ctx, root)
 	if err != nil {
@@ -212,6 +218,7 @@ func (w stageWorker) advertiseRuntime(ctx context.Context, p provisioner, capaci
 		o, err := capacity(ctx)
 		o.RuntimeProfile = placement.RuntimeProfile{Name: w.identity.Name, DualEndpoint: o.DualEndpoint, Version: 1, Runtime: backend, OS: runtime.GOOS, Download: p.download}
 		o.HybridText = p.hybridText
+		o.Prefill = w.timings.Snapshot()
 		return o, err
 	})
 }

@@ -8,6 +8,14 @@ When every reserved peer advertises `pipeline_prefill`, adjacent stages can comp
 
 The final prompt token travels separately and waits for every stage to finish before the requester receives the first sampled token. Decode and replay remain synchronous. Routes with older peers use synchronous prefill throughout. The `route.prefill` span reports `pipeline_supported`. On pipelined chunks, downstream latency measures time until acceptance, including backpressure from the preceding chunk.
 
+## Planning from prefill timings
+
+Automatic Hub planning can use recent timings from the same immutable model revision. Workers measure full 2,048-token pipelined chunks. Each live offer can carry an average local processing time per layer per token and a handoff time per token. Handoff time includes downstream backpressure. The worker retains only the latest revision in memory, waits for three samples, and expires the estimate after 15 minutes without another sample.
+
+For a candidate host order, Mesh first computes capacity-based cuts. When every host has comparable measurements, it tries to reduce the slowest estimated stage time while keeping at least one layer per stage. The new cuts must pass the existing resource, download and strict tensor selection checks. Missing timings, ties and rejected alternatives keep the original plan.
+
+Only newly generated automatic layouts use this estimate. Running sessions and published layer boundaries stay unchanged. The planned host order is advisory because workers still claim ranks independently.
+
 ## Try it on one Mac
 
 From the repository root, use the Python environment and Qwen3 bundle from the [local API setup](../README.md#run-the-local-api). Create a CA and four distinct test identities. The following certificates cover loopback and expire after one day.

@@ -42,7 +42,15 @@ func TestPipelinePrefill(t *testing.T) {
 				tail := stageServer{info: stageInfo{Hidden: 1, Rank: 1, Stages: 2}}
 				tail.drive(&stageSession{ctx: ctx, local: l1, control: out, inputLog: log}, stream.(stageStream), false)
 			}})
-			head := stageServer{credentials: creds, info: stageInfo{Stages: 2}}
+			observed := make(chan int, 3)
+			lifetime := WithPrefillObserver(ctx, func(layers, tokens int, compute, handoff time.Duration) {
+				if layers != 4 || compute <= 0 || handoff <= 0 {
+					observed <- 0
+					return
+				}
+				observed <- tokens
+			})
+			head := stageServer{credentials: creds, lifetime: lifetime, info: stageInfo{Stages: 2, End: 4}}
 			go func() {
 				defer in.Close()
 				head.drive(&stageSession{ctx: ctx, local: l0, next: "tail"}, in, true)
@@ -116,6 +124,12 @@ func TestPipelinePrefill(t *testing.T) {
 			case got := <-done:
 				if got.err != nil || got.result.Token != 42 {
 					t.Fatalf("got %+v", got)
+				}
+				if mode == "overlap" && (len(observed) != 1 || <-observed != maxChunk) {
+					t.Fatal("expected one full pipeline timing sample")
+				}
+				if mode == "legacy" && len(observed) != 0 {
+					t.Fatal("timed legacy handoff")
 				}
 				if _, err := log.Seek(0, 0); err != nil {
 					t.Fatal(err)

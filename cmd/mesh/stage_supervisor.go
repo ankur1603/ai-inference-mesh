@@ -328,6 +328,7 @@ func (w stageWorker) forStage(prepared provisionedStage) stageWorker {
 	if rt == nil {
 		return w
 	}
+	w.timings = nil // The shared offer describes the primary MLX adapter.
 	w.python, w.script, w.backend = rt.Python, rt.Script, rt.Backend
 	// Share the supervisor's one-slot-per-thread limit with MLX stages.
 	w.options = []string{"--library", rt.Library, "--threads", "1"}

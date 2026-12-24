@@ -154,16 +154,26 @@ func tryRoute(source HubPlan, layers []int64, first, last int64, order []placeme
 	if !ok {
 		return HubPlan{}, nil, false
 	}
+	if faster, ok := timedCuts(layers, first, last, source, order, cuts); ok {
+		if plan, valid := validateRoute(source, faster, order); valid {
+			return plan, faster, true
+		}
+	}
+	plan, valid := validateRoute(source, cuts, order)
+	return plan, cuts, valid
+}
+
+func validateRoute(source HubPlan, cuts []int, order []placement.Offer) (HubPlan, bool) {
 	plan := repartition(source, cuts)
 	for rank, host := range order {
 		disk, weights, download := plan.Sizes(rank)
 		_, scratch := placement.StageCost(host.MiddleOnly(), weights, 0)
 		if disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
-			return HubPlan{}, nil, false
+			return HubPlan{}, false
 		}
 	}
 	plan.hosts = order
-	return plan, cuts, true
+	return plan, true
 }
 
 // Sort by a conservative bound on transferable weights. A large raw memory
@@ -247,6 +257,48 @@ func fitCuts(prefix []int64, first, last int64, plan HubPlan, hosts []placement.
 }
 
 func fittingPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []placement.Offer, fraction int64) ([]int, bool) {
+	return limitedPrefix(prefix, first, last, plan, hosts, fraction, 0)
+}
+
+// Minimize the slowest predicted chunk time for this host order. The existing
+// capacity plan is the upper bound and wins ties. Never mix unrelated models.
+func timedCuts(prefix []int64, first, last int64, plan HubPlan, hosts []placement.Offer, baseline []int) ([]int, bool) {
+	if len(hosts) < 2 || len(baseline) != len(hosts)-1 {
+		return nil, false
+	}
+	var high int64
+	start := 0
+	for rank, host := range hosts {
+		c := host.Prefill
+		if c == nil || !c.Matches(plan.Revision) {
+			return nil, false
+		}
+		end := len(prefix) - 1
+		if rank < len(baseline) {
+			end = baseline[rank]
+		}
+		cost := int64(end-start) * c.LayerNS
+		if rank < len(baseline) {
+			cost += c.HandoffNS
+		}
+		high = max(high, cost)
+		start = end
+	}
+	var best []int
+	for low := int64(1); low < high; {
+		mid := low + (high-low)/2
+		cuts, ok := limitedPrefix(prefix, first, last, plan, hosts, 1024, mid)
+		if ok {
+			best = cuts
+			high = mid
+		} else {
+			low = mid + 1
+		}
+	}
+	return best, best != nil
+}
+
+func limitedPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []placement.Offer, fraction, limit int64) ([]int, bool) {
 	// For a fixed host order, each stage can take the longest fitting prefix.
 	// The remaining stages retain at least one layer each.
 	lastLayer := len(prefix) - 1
@@ -261,6 +313,15 @@ func fittingPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []plac
 		}
 		end := lastLayer - (len(hosts) - i - 1)
 		fits := func(end int) bool {
+			if limit > 0 {
+				cost := int64(end-start) * host.Prefill.LayerNS
+				if i < len(hosts)-1 {
+					cost += host.Prefill.HandoffNS
+				}
+				if cost > limit {
+					return false
+				}
+			}
 			weights := prefix[end] - prefix[start] + overhead
 			memory, scratch := placement.StageCost(host.MiddleOnly(), weights, plan.StateBytes(start, end))
 			return weights <= host.Weights && weights+scratch <= host.Disk && memory <= host.Memory*fraction/1024

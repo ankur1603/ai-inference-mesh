@@ -12,11 +12,12 @@ import (
 const packagedRuntime = "mesh-runtime.json"
 
 type installedRuntime struct {
-	fallback *installedRuntime
-	Backend  string `json:"backend"`
-	Python   string `json:"python"`
-	Script   string `json:"script"`
-	Library  string `json:"library,omitempty"`
+	fallback  *installedRuntime
+	installer *runtimeInstaller
+	Backend   string `json:"backend"`
+	Python    string `json:"python"`
+	Script    string `json:"script"`
+	Library   string `json:"library,omitempty"`
 }
 
 type installedRuntimes struct {
@@ -41,6 +42,10 @@ func readRuntimes() (installedRuntimes, error) {
 			}
 		}
 	}
+	return readRuntimeReceipt(path, packaged, explicit)
+}
+
+func readRuntimeReceipt(path string, packaged, explicit bool) (installedRuntimes, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) && !explicit && !packaged {
 		return installedRuntimes{}, nil

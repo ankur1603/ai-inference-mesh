@@ -37,6 +37,7 @@ func (e *CapacityError) Unwrap() error { return ErrCapacity }
 
 // Offer is a worker's usable capacity. Processes on one host share a Host ID.
 type Offer struct {
+	Prefill *PrefillCost `json:"prefill_cost,omitempty"`
 	RuntimeProfile
 	HybridText bool   `json:"hybrid_text_v1,omitempty"`
 	Host       string `json:"host"`

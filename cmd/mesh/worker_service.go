@@ -144,12 +144,17 @@ func (c workerNodeConfig) runAutomatic(ctx context.Context, config workerRuntime
 func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, connected workerConnection) error {
 	rt := c.stageRuntime
 	var native *installedRuntime
+	var pending *runtimeInstaller
 	supervised := c.managedCache && strings.HasPrefix(c.listen, "p2p:")
 	if c.weights > 0 {
 		var err error
 		rt, native, err = localRegistry().managed(ctx, rt, supervised)
 		if err != nil {
-			return err
+			if ctx.Err() != nil || c.stageRuntime.installer == nil {
+				return err
+			}
+			rt = c.stageRuntime
+			pending = rt.installer
 		}
 	}
 	if c.managedCache {
@@ -175,6 +180,17 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 		}
 		defer disconnect()
 	}
+	if pending != nil {
+		candidate := provisioner{download: c.download, store: w.store, node: w.node, rank: -1, cache: c.stageCache, weights: c.weights, disk: c.disk, middleOnly: rt.Backend == "llama.cpp", hybridText: rt.Backend == "mlx"}
+		if err := candidate.waitRuntimeDemand(ctx, w.control); err != nil {
+			return err
+		}
+		ready, err := pending.ensure(ctx, rt.Backend)
+		if err != nil {
+			return err
+		}
+		rt = ready
+	}
 	offer := placement.WorkerOffer{Runtime: rt.Backend, WeightsMiB: c.weights >> 20,
 		DiskMiB: c.disk >> 20, CPUThreads: c.threads, Managed: w.control != nil}
 	w.node.SetWorkerOffer(offer)
@@ -194,7 +210,7 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	if strings.HasPrefix(stageListen, "p2p:") {
 		stageListen = "stage-p2p:" + w.node.ID()
 	}
-	stage := stageWorker{python: rt.Python, script: rt.Script, listen: stageListen, advertise: c.advertise, backend: rt.Backend,
+	stage := stageWorker{timings: new(placement.PrefillHistory), python: rt.Python, script: rt.Script, listen: stageListen, advertise: c.advertise, backend: rt.Backend,
 		node: w.node, creds: w.creds, identity: stageIdentity}
 	p := provisioner{native: native, store: w.store, node: w.node, rank: -1,
 		cache: c.stageCache, download: c.download, adaptive: c.adaptive, disk: c.disk, weights: c.weights, cacheHealth: func(err error) { status.set(rt.Backend, err) }}

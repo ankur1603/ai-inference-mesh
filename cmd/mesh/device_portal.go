@@ -91,6 +91,7 @@ func runDevicePortal(args []string) error {
 	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
 	launcher := flags.String("managed-launcher", "", "path to the saved-cluster launcher (automatically discovered from the checkout for the default device)")
 	flags.String("llama-server", "", "deprecated compatibility option")
+	source := runtimeSourceFlag(flags)
 	backend := flags.String("runtime", "auto", "local worker runtime: auto, mlx, or llama.cpp")
 	python := flags.String("mlx-python", "", "override the installed stage worker Python")
 	mlxScript := flags.String("mlx-worker", "", "override the installed stage worker script")
@@ -180,11 +181,14 @@ func runDevicePortal(args []string) error {
 	if err != nil {
 		return err
 	}
-	rt, err := runtimes.workerPreference(*backend)
+	rt, err := runtimes.withInstaller(*backend, *source)
 	if err != nil {
 		return err
 	}
 	if *python != "" || *mlxScript != "" {
+		if rt.installer != nil {
+			return errors.New("runtime installation cannot be combined with worker path overrides")
+		}
 		rt.fallback = nil
 	}
 	if *python != "" {

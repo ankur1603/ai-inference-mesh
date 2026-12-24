@@ -18,6 +18,14 @@ Open **Resource limits → Inference runtime** while creating a cluster, joining
 
 **Automatic** uses the local default when possible. On a managed peer with both adapters ready and llama.cpp configured as the default, Mesh can run compatible Hub Qwen3 middle stages using llama.cpp and other supported stages using MLX. Mesh checks the layer range, tensor layout, quantization and temporary resource costs before selecting the native adapter. With MLX as the default, Mesh keeps MLX for supported stages. Selecting an individual runtime restricts assignments to that adapter. The standalone worker command uses one adapter at a time.
 
+### Opt in to installing missing runtimes
+
+Installation is off by default. From a trusted Mesh source checkout, start the portal with `mesh portal -install-missing-from "$PWD"`. The same flag works with `mesh worker auto`. On Windows pass the absolute checkout path. Only use a checkout you control. This authorizes its Python installer to fetch dependencies and, for llama.cpp, build native code. It requires Python and the usual build tools. It does not update the packaged runtime.
+
+An enrolled compute worker with no usable configured adapter waits for a candidate in the signed Hub catalog. Mesh checks the intended backend, stage layout, memory, disk and download limits before installation. The installed adapter must pass its local probe. The worker then repeats placement and claim checks before fetching any stage weights. A candidate is not a guaranteed assignment.
+
+When setting up the first workers, automatic model planning may itself need live capacity. Run `mesh runtimes -install-missing-from "$PWD"` to prepare a missing default immediately. Add `-runtime llama.cpp` to prepare that backend explicitly. The installer writes a separate environment and receipt under `.mesh-runtime/on-demand/<backend>/`. Continue passing the same checkout flag on startup to discover that receipt, or set `MESH_RUNTIME_CONFIG` to its absolute `runtime.json` path to reuse it without granting installation permission. Restart the portal to refresh its list after installation.
+
 ## Join through the browser
 
 On the cluster owner's machine, the requester can serve **Join**, **Members**, **Cluster status**, **Test Chat**, and the OpenAI-compatible API from one local address. Use the running cluster's peer CA and choose an enrollment address reachable by the joining laptops.
