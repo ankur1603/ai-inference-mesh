@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,16 +35,24 @@ func NewClient(raw string) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) List(ctx context.Context) ([]cluster.PublicListing, error) {
+func (c *Client) List(ctx context.Context, purpose string) ([]cluster.PublicListing, error) {
+	var query string
+	if purpose != "" {
+		if !cluster.ValidPublicPurpose(purpose) {
+			return nil, fmt.Errorf("unknown purpose tag")
+		}
+		query = "?purpose=" + url.QueryEscape(purpose)
+	}
 	var listings []cluster.PublicListing
-	if err := c.request(ctx, http.MethodGet, "", nil, &listings); err != nil {
+	if err := c.request(ctx, http.MethodGet, query, nil, &listings); err != nil {
 		return nil, err
 	}
 	now := time.Now()
 	active := make([]cluster.PublicListing, 0, len(listings))
 	seen := make(map[string]bool)
 	for _, item := range listings {
-		if !item.Body.Withdrawn && item.Verify(now) == nil && !seen[item.Body.ClusterID] && len(active) < PageLimit {
+		if !item.Body.Withdrawn && item.Verify(now) == nil && !seen[item.Body.ClusterID] && len(active) < PageLimit &&
+			(purpose == "" || slices.Contains(item.Body.PurposeTags(), purpose)) {
 			active = append(active, item)
 			seen[item.Body.ClusterID] = true
 		}
@@ -92,7 +101,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	switch {
 	case resp.StatusCode == http.StatusOK && dst != nil:
 		limit := int64(maxListingBytes)
-		if path == "" {
+		if !strings.HasPrefix(path, "/") {
 			limit *= PageLimit
 		}
 		reader := &io.LimitedReader{R: resp.Body, N: limit + 1}
@@ -105,7 +114,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		return nil
 	case resp.StatusCode == http.StatusNoContent && dst == nil:
 		return nil
-	case resp.StatusCode == http.StatusNotFound && method == http.MethodGet && path != "":
+	case resp.StatusCode == http.StatusNotFound && method == http.MethodGet && strings.HasPrefix(path, "/"):
 		return ErrNotFound
 	case resp.StatusCode == http.StatusConflict:
 		return ErrNewerListing

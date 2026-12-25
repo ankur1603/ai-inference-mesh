@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 )
 
 const (
-	maxListingBytes = 64 << 10
+	maxListingBytes = 128 << 10
 	PageLimit       = 100
 )
 
@@ -26,21 +27,26 @@ var ErrNotFound = errors.New("public listing not found")
 type Store interface {
 	Put(context.Context, cluster.PublicListing) error
 	Get(context.Context, string) (cluster.PublicListing, error)
-	List(context.Context, time.Time) ([]cluster.PublicListing, error)
+	List(context.Context, time.Time, string) ([]cluster.PublicListing, error)
 }
 
 func Handler(store Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/listings", func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
-		items, err := store.List(r.Context(), now)
+		purpose := r.URL.Query().Get("purpose")
+		if purpose != "" && !cluster.ValidPublicPurpose(purpose) {
+			http.Error(w, "Unknown purpose tag", http.StatusBadRequest)
+			return
+		}
+		items, err := store.List(r.Context(), now, purpose)
 		if err != nil {
 			storeError(w, err)
 			return
 		}
 		active := make([]cluster.PublicListing, 0, len(items))
 		for _, item := range items {
-			if !item.Body.Withdrawn && item.Verify(now) == nil {
+			if !item.Body.Withdrawn && item.Verify(now) == nil && (purpose == "" || slices.Contains(item.Body.PurposeTags(), purpose)) {
 				active = append(active, item)
 			}
 		}

@@ -22,33 +22,74 @@
     {{else if .Owner}}
       <section class="action-card">
         <h2>{{.Name}}</h2>
-        <p>Publish this mesh’s name, cluster ID and catalog model names for 24 hours. People still need an invite to join.</p>
+        <p>List this mesh for 24 hours. Refresh the listing to extend it. People still need an invite to join.</p>
         {{if .PublishedUntil}}<p role="status">Listed until {{.PublishedUntil}}</p>{{else if not .Error}}<p role="status">Unlisted</p>{{end}}
-        <form class="actions" method="post" action="/cluster/discovery">
+        <form class="stack" method="post" action="/cluster/discovery">
           <input type="hidden" name="token" value="{{.Token}}">
-          <button name="action" value="publish">{{if .PublishedUntil}}Refresh listing{{else}}Publish listing{{end}}</button>
-          {{if .PublishedUntil}}<button class="secondary" name="action" value="withdraw">Withdraw listing</button>{{end}}
+          <label>What is this mesh for?
+            <input type="text" name="description" maxlength="300" value="{{.Details.Description}}" placeholder="Code review and debugging for Go projects">
+          </label>
+          <fieldset>
+            <legend>Mesh purposes</legend>
+            {{range .Tags}}
+              <label class="choice"><input type="checkbox" name="tag" value="{{.}}"{{if hasPurpose $.Details.Tags .}} checked{{end}}> {{.}}</label>
+            {{end}}
+          </fieldset>
+          {{if .Models}}
+          <details>
+            <summary>Set a primary purpose for each model</summary>
+            {{range .Models}}
+              {{$model := .}}
+              {{$selected := index $.Details.ModelTags $model}}
+              <label>{{$model}}
+                <select name="model-purpose:{{$model}}">
+                  <option value="">Choose a purpose</option>
+                  {{range $.Tags}}<option{{if eq . $selected}} selected{{end}}>{{.}}</option>{{end}}
+                </select>
+              </label>
+            {{end}}
+          </details>
+          {{end}}
+          <div class="actions">
+            <button name="action" value="publish">{{if .PublishedUntil}}Refresh listing{{else}}Publish listing{{end}}</button>
+            {{if .PublishedUntil}}<button class="secondary" name="action" value="withdraw">Withdraw listing</button>{{end}}
+          </div>
         </form>
       </section>
-    {{else if .Listings}}
+    {{else}}
+      <form action="/discover" method="get" class="actions">
+        <label>Search by purpose
+          <select name="purpose">
+            <option value="">All purposes</option>
+            {{range .Tags}}<option{{if eq . $.Purpose}} selected{{end}}>{{.}}</option>{{end}}
+          </select>
+        </label>
+        <button type="submit">Search</button>
+      </form>
+      {{if .Listings}}
       <p>To join a listed mesh, get an invite from its owner and verify the cluster ID when you import it.</p>
       {{if .CanImport}}<p><a class="button secondary" href="/enroll">Import an invite</a></p>{{end}}
       <div class="action-grid">
-        {{range .Listings}}
+        {{range $mesh := .Listings}}
         <section class="action-card">
           <h2>{{.Body.Name}}</h2>
+          {{if .Body.Details.Description}}<p>{{.Body.Details.Description}}</p>{{end}}
+          {{if .Body.PurposeTags}}
+          <p>{{range .Body.PurposeTags}}<a class="pill" href="/discover?purpose={{.}}">{{.}}</a> {{end}}</p>
+          {{end}}
           <details>
             <summary>Models and cluster ID</summary>
             <p>Catalog models</p>
-            {{if .Body.Models}}<ul>{{range .Body.Models}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>No models listed.</p>{{end}}
+            {{if .Body.Models}}<ul>{{range .Body.Models}}<li>{{.}}{{with index $mesh.Body.Details.ModelTags .}} <span class="pill">{{.}}</span>{{end}}</li>{{end}}</ul>{{else}}<p>No models listed.</p>{{end}}
             <p>Cluster ID <code style="overflow-wrap:anywhere">{{.Body.ClusterID}}</code></p>
           </details>
         </section>
         {{end}}
       </div>
       {{if .AtLimit}}<p>Showing up to 100 recent listings.</p>{{end}}
-    {{else if not .Error}}
-      <p>No public meshes are listed.</p>
+      {{else if not .Error}}
+        {{if .Purpose}}<p>No public meshes match {{.Purpose}}.</p>{{else}}<p>No public meshes are listed.</p>{{end}}
+      {{end}}
     {{end}}
   </main>
 </body>

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,19 +21,31 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := cluster.SignPublicListing(d.author(), time.Now(), false)
+	weights := filepath.Join(t.TempDir(), "listing-fixture.gguf")
+	if err := os.WriteFile(weights, []byte("GGUF"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cluster.AddWholeText(d.author(), "test-model", weights); err != nil {
+		t.Fatal(err)
+	}
+	details := cluster.PublicListingDetails{Description: "Review Go changes", ModelTags: map[string]string{"test-model": "Coding"}}
+	item, err := cluster.SignPublicListing(d.author(), time.Now(), false, details)
 	if err != nil {
 		t.Fatal(err)
 	}
 	directory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/listings":
-			_ = json.NewEncoder(w).Encode([]cluster.PublicListing{item})
+			if purpose := r.URL.Query().Get("purpose"); purpose == "" || purpose == "Coding" {
+				_ = json.NewEncoder(w).Encode([]cluster.PublicListing{item})
+			} else {
+				_ = json.NewEncoder(w).Encode([]cluster.PublicListing{})
+			}
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/listings/"+desc.Body.ID:
 			http.NotFound(w, r)
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/listings/"+desc.Body.ID:
 			var listing cluster.PublicListing
-			if json.NewDecoder(r.Body).Decode(&listing) != nil || listing.Verify(time.Now()) != nil || listing.Body.Withdrawn {
+			if json.NewDecoder(r.Body).Decode(&listing) != nil || listing.Verify(time.Now()) != nil || listing.Body.Withdrawn || listing.Body.Details.ModelTags["test-model"] != "Coding" {
 				t.Error("expected signed publication")
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -50,7 +64,7 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	req := func(method, path, token string) *httptest.ResponseRecorder {
 		var form url.Values
 		if method == http.MethodPost {
-			form = url.Values{"token": {token}, "action": {"publish"}}
+			form = url.Values{"token": {token}, "action": {"publish"}, "tag": {"Research"}, "model-purpose:test-model": {"Coding"}}
 		}
 		request := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -58,10 +72,17 @@ func TestPublicDiscoveryPages(t *testing.T) {
 		mux.ServeHTTP(w, request)
 		return w
 	}
-	result := req(http.MethodGet, "/discover", "")
+	result := req(http.MethodGet, "/discover?purpose=Coding", "")
 	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), "&lt;Example mesh&gt;") ||
-		!strings.Contains(result.Body.String(), "Import an invite") {
+		!strings.Contains(result.Body.String(), "Import an invite") ||
+		!strings.Contains(result.Body.String(), "Review Go changes") ||
+		!strings.Contains(result.Body.String(), `/discover?purpose=Coding`) ||
+		!strings.Contains(result.Body.String(), `test-model <span class="pill">Coding`) {
 		t.Fatalf("unexpected discovery response %d: %s", result.Code, result.Body)
+	}
+	if result := req(http.MethodGet, "/discover?purpose=Translation", ""); result.Code != http.StatusOK ||
+		!strings.Contains(result.Body.String(), "No public meshes match Translation") {
+		t.Fatalf("unexpected empty filter response %d: %s", result.Code, result.Body)
 	}
 	d.owner = &ownerSettings{Name: "Example mesh", Mode: "private"}
 	if result := req(http.MethodPost, "/cluster/discovery", d.token); result.Code != http.StatusNotFound {
@@ -69,7 +90,8 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	}
 	d.owner.Mode = "public"
 	if result := req(http.MethodGet, "/cluster/discovery", ""); result.Code != http.StatusOK ||
-		!strings.Contains(result.Body.String(), "Publish listing") {
+		!strings.Contains(result.Body.String(), "Publish listing") ||
+		!strings.Contains(result.Body.String(), "model-purpose:test-model") {
 		t.Fatalf("unexpected owner response %d: %s", result.Code, result.Body)
 	}
 	if result := req(http.MethodPost, "/cluster/discovery", "wrong"); result.Code != http.StatusForbidden {
@@ -77,5 +99,9 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	}
 	if result := req(http.MethodPost, "/cluster/discovery", d.token); result.Code != http.StatusSeeOther {
 		t.Fatalf("publication failed: %d, %s", result.Code, result.Body)
+	}
+	saved, err := cluster.ReadPublicListingDetails(d.author())
+	if err != nil || saved.ModelTags["test-model"] != "Coding" {
+		t.Fatalf("saved listing details: %+v, %v", saved, err)
 	}
 }

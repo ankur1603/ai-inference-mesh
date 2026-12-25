@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -12,15 +14,62 @@ import (
 
 const PublicListingLifetime = 24 * time.Hour
 
+const publicListingDetailsFile = "public-listing-details.json"
+
+func PublicPurposeTags() []string {
+	return []string{
+		"Accessibility", "Coding", "Data analysis", "Document Q&A", "General chat",
+		"Research", "Speech", "Summarization", "Translation", "Writing",
+	}
+}
+
+func ValidPublicPurpose(tag string) bool {
+	return slices.Contains(PublicPurposeTags(), tag)
+}
+
+type PublicListingDetails struct {
+	Description string            `json:"description,omitempty"`
+	Tags        []string          `json:"tags,omitempty"`
+	ModelTags   map[string]string `json:"model_tags,omitempty"`
+}
+
+func ReadPublicListingDetails(dir string) (PublicListingDetails, error) {
+	var details PublicListingDetails
+	raw, err := readRecord(filepath.Join(dir, publicListingDetailsFile))
+	if err != nil {
+		return details, err
+	}
+	err = json.Unmarshal(raw, &details)
+	return details, err
+}
+
+func (listing PublicListing) SaveDetails(dir string) error {
+	raw, err := encode(listing.Body.Details)
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(dir, publicListingDetailsFile), raw)
+}
+
+func (body PublicListingBody) PurposeTags() []string {
+	tags := slices.Clone(body.Details.Tags)
+	for _, tag := range body.Details.ModelTags {
+		tags = append(tags, tag)
+	}
+	slices.Sort(tags)
+	return slices.Compact(tags)
+}
+
 type PublicListingBody struct {
-	Version   int       `json:"version"`
-	ClusterID string    `json:"cluster_id"`
-	Key       []byte    `json:"catalog_key"`
-	Name      string    `json:"name,omitempty"`
-	Models    []string  `json:"models,omitempty"`
-	IssuedAt  time.Time `json:"issued_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Withdrawn bool      `json:"withdrawn,omitempty"`
+	Version   int                  `json:"version"`
+	ClusterID string               `json:"cluster_id"`
+	Key       []byte               `json:"catalog_key"`
+	Name      string               `json:"name,omitempty"`
+	Models    []string             `json:"models,omitempty"`
+	IssuedAt  time.Time            `json:"issued_at"`
+	ExpiresAt time.Time            `json:"expires_at"`
+	Withdrawn bool                 `json:"withdrawn,omitempty"`
+	Details   PublicListingDetails `json:"details,omitzero"`
 }
 
 type PublicListing struct {
@@ -28,8 +77,8 @@ type PublicListing struct {
 	Signature []byte            `json:"signature"`
 }
 
-// SignPublicListing discloses only the name and model aliases from owner state.
-func SignPublicListing(dir string, now time.Time, withdraw bool) (PublicListing, error) {
+// SignPublicListing signs the public fields using the local catalog key.
+func SignPublicListing(dir string, now time.Time, withdraw bool, details PublicListingDetails) (PublicListing, error) {
 	desc, err := ReadDescriptor(dir)
 	if err != nil {
 		return PublicListing{}, err
@@ -52,6 +101,17 @@ func SignPublicListing(dir string, now time.Time, withdraw bool) (PublicListing,
 			body.Models = append(body.Models, model.Alias)
 		}
 		slices.Sort(body.Models)
+		details.Description = strings.TrimSpace(details.Description)
+		details.Tags = slices.Clone(details.Tags)
+		slices.Sort(details.Tags)
+		details.Tags = slices.Compact(details.Tags)
+		if len(details.Tags) == 0 {
+			details.Tags = nil
+		}
+		if len(details.ModelTags) == 0 {
+			details.ModelTags = nil
+		}
+		body.Details = details
 	}
 	message, err := signedBytes("mlx-mesh-public-listing-v1", body)
 	if err != nil {
@@ -69,17 +129,20 @@ func (listing PublicListing) Verify(now time.Time) error {
 		return errors.New("invalid or expired public mesh listing")
 	}
 	if body.Withdrawn {
-		if body.Name != "" || len(body.Models) != 0 {
+		if body.Name != "" || len(body.Models) != 0 || body.Details.Description != "" || len(body.PurposeTags()) != 0 {
 			return errors.New("invalid public mesh withdrawal")
 		}
 	} else {
-		if !validListingText(body.Name) || len(body.Models) > 64 || !slices.IsSorted(body.Models) {
+		if !validListingText(body.Name, 160) || len(body.Models) > 64 || !slices.IsSorted(body.Models) {
 			return errors.New("public mesh listings support a name and up to 64 model aliases, each up to 160 bytes")
 		}
 		for i, alias := range body.Models {
-			if !validListingText(alias) || (i > 0 && alias == body.Models[i-1]) {
+			if !validListingText(alias, 160) || (i > 0 && alias == body.Models[i-1]) {
 				return errors.New("invalid public mesh model alias")
 			}
+		}
+		if err := body.validateDetails(); err != nil {
+			return err
 		}
 	}
 	message, err := signedBytes("mlx-mesh-public-listing-v1", body)
@@ -89,7 +152,28 @@ func (listing PublicListing) Verify(now time.Time) error {
 	return nil
 }
 
-func validListingText(s string) bool {
-	return s != "" && len(s) <= 160 && utf8.ValidString(s) &&
+func (body PublicListingBody) validateDetails() error {
+	details := body.Details
+	if details.Description != "" && !validListingText(details.Description, 300) {
+		return errors.New("use a short description of up to 300 bytes on one line")
+	}
+	if len(details.Tags) > len(PublicPurposeTags()) || !slices.IsSorted(details.Tags) {
+		return errors.New("invalid mesh purpose tags")
+	}
+	for i, tag := range details.Tags {
+		if !ValidPublicPurpose(tag) || (i > 0 && tag == details.Tags[i-1]) {
+			return errors.New("invalid mesh purpose tag")
+		}
+	}
+	for model, tag := range details.ModelTags {
+		if !slices.Contains(body.Models, model) || !ValidPublicPurpose(tag) {
+			return errors.New("model purpose must use a supported tag and a current catalog alias")
+		}
+	}
+	return nil
+}
+
+func validListingText(s string, limit int) bool {
+	return s != "" && len(s) <= limit && utf8.ValidString(s) &&
 		strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }

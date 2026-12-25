@@ -41,6 +41,11 @@ func NewFirestore(project, database string) *Firestore {
 type firestoreDocument struct {
 	UpdateTime string `json:"updateTime,omitempty"`
 	Fields     struct {
+		PurposeTags struct {
+			Array struct {
+				Values []map[string]string `json:"values,omitempty"`
+			} `json:"arrayValue"`
+		} `json:"purpose_tags"`
 		Listing struct {
 			String string `json:"stringValue"`
 		} `json:"listing"`
@@ -76,6 +81,9 @@ func (f *Firestore) Put(ctx context.Context, item cluster.PublicListing) error {
 	}
 	var next firestoreDocument
 	next.Fields.Listing.String = string(payload)
+	for _, tag := range item.Body.PurposeTags() {
+		next.Fields.PurposeTags.Array.Values = append(next.Fields.PurposeTags.Array.Values, map[string]string{"stringValue": tag})
+	}
 	next.Fields.VisibleUntil.Time = item.Body.ExpiresAt
 	// Retain the withdrawal long enough to reject every superseded listing.
 	next.Fields.ExpiresAt.Time = item.Body.ExpiresAt
@@ -109,13 +117,23 @@ func (f *Firestore) Put(ctx context.Context, item cluster.PublicListing) error {
 	return ErrNewerListing
 }
 
-func (f *Firestore) List(ctx context.Context, now time.Time) ([]cluster.PublicListing, error) {
+func (f *Firestore) List(ctx context.Context, now time.Time, purpose string) ([]cluster.PublicListing, error) {
+	filter := map[string]any{"fieldFilter": map[string]any{
+		"field": map[string]string{"fieldPath": "visible_until"}, "op": "GREATER_THAN",
+		"value": map[string]time.Time{"timestampValue": now.UTC()},
+	}}
+	if purpose != "" {
+		filter = map[string]any{"compositeFilter": map[string]any{
+			"op": "AND",
+			"filters": []map[string]any{filter, {"fieldFilter": map[string]any{
+				"field": map[string]string{"fieldPath": "purpose_tags"}, "op": "ARRAY_CONTAINS",
+				"value": map[string]string{"stringValue": purpose},
+			}}},
+		}}
+	}
 	query := map[string]any{"structuredQuery": map[string]any{
-		"from": []map[string]string{{"collectionId": listingCollection}},
-		"where": map[string]any{"fieldFilter": map[string]any{
-			"field": map[string]string{"fieldPath": "visible_until"}, "op": "GREATER_THAN",
-			"value": map[string]time.Time{"timestampValue": now.UTC()},
-		}},
+		"from":    []map[string]string{{"collectionId": listingCollection}},
+		"where":   filter,
 		"orderBy": []map[string]any{{"field": map[string]string{"fieldPath": "visible_until"}, "direction": "DESCENDING"}},
 		"limit":   PageLimit,
 	}}

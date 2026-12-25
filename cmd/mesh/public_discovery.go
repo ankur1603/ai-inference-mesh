@@ -6,6 +6,9 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"ai-inference-mesh/internal/catalogui"
@@ -16,12 +19,14 @@ import (
 //go:embed public_discovery.html
 var publicDiscoveryHTML string
 
-var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery"), publicDiscoveryHTML))
+var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
-	Owner, Configured, CanImport, AtLimit bool
-	Name, Token, Error, PublishedUntil    string
-	Listings                              []cluster.PublicListing
+	Owner, Configured, CanImport, AtLimit       bool
+	Name, Token, Error, PublishedUntil, Purpose string
+	Tags, Models                                []string
+	Details                                     cluster.PublicListingDetails
+	Listings                                    []cluster.PublicListing
 }
 
 func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
@@ -31,12 +36,17 @@ func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 }
 
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
-	view := publicDiscoveryView{Configured: d.publicDirectory != nil}
+	view := publicDiscoveryView{Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(), Purpose: r.URL.Query().Get("purpose")}
 	d.mu.Lock()
 	view.CanImport = d.owner == nil
 	d.mu.Unlock()
 	if d.publicDirectory != nil {
-		items, err := d.publicDirectory.List(r.Context())
+		if view.Purpose != "" && !cluster.ValidPublicPurpose(view.Purpose) {
+			view.Error = "Choose a purpose from the list."
+			renderPublicDiscovery(w, http.StatusBadRequest, view)
+			return
+		}
+		items, err := d.publicDirectory.List(r.Context(), view.Purpose)
 		if err != nil {
 			view.Error = "The public mesh directory is temporarily unavailable."
 			renderPublicDiscovery(w, http.StatusBadGateway, view)
@@ -55,7 +65,7 @@ func (d *devicePortal) publicListingView() (publicDiscoveryView, bool) {
 		return publicDiscoveryView{}, false
 	}
 	return publicDiscoveryView{
-		Owner: true, Name: d.owner.Name, Token: d.token, Configured: d.publicDirectory != nil,
+		Owner: true, Name: d.owner.Name, Token: d.token, Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(),
 	}, true
 }
 
@@ -75,9 +85,28 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 		renderPublicDiscovery(w, http.StatusInternalServerError, view)
 		return
 	}
+	catalog, err := cluster.ReadCatalog(d.author(), desc)
+	if err != nil {
+		view.Error = "Could not read the local model catalog."
+		renderPublicDiscovery(w, http.StatusInternalServerError, view)
+		return
+	}
+	for _, model := range catalog.Body.Models {
+		view.Models = append(view.Models, model.Alias)
+	}
+	details, detailsErr := cluster.ReadPublicListingDetails(d.author())
+	if detailsErr != nil && !errors.Is(detailsErr, os.ErrNotExist) {
+		view.Error = "Could not read the saved listing details."
+		renderPublicDiscovery(w, http.StatusInternalServerError, view)
+		return
+	}
+	view.Details = details
 	item, err := d.publicDirectory.Get(r.Context(), desc.Body.ID)
 	if err == nil {
 		view.PublishedUntil = item.Body.ExpiresAt.Local().Format("02 Jan 2006, 15:04 MST")
+		if errors.Is(detailsErr, os.ErrNotExist) {
+			view.Details = item.Body.Details
+		}
 	} else if !errors.Is(err, meshregistry.ErrNotFound) {
 		view.Error = "Could not check the listing in the public directory."
 		renderPublicDiscovery(w, http.StatusBadGateway, view)
@@ -87,12 +116,12 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 }
 
 func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Request) {
-	view, ok := d.publicListingView()
+	_, ok := d.publicListingView()
 	if !ok || d.publicDirectory == nil {
 		http.NotFound(w, r)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if r.ParseForm() != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
 		http.Error(w, "Invalid discovery form", http.StatusForbidden)
 		return
@@ -102,15 +131,29 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Choose publish or withdraw", http.StatusBadRequest)
 		return
 	}
-	item, err := cluster.SignPublicListing(d.author(), time.Now(), action == "withdraw")
+	details := cluster.PublicListingDetails{
+		Description: r.PostForm.Get("description"), Tags: r.PostForm["tag"],
+		ModelTags: make(map[string]string),
+	}
+	for field := range r.PostForm {
+		alias, ok := strings.CutPrefix(field, "model-purpose:")
+		if tag := r.PostForm.Get(field); ok && tag != "" {
+			details.ModelTags[alias] = tag
+		}
+	}
+	item, err := cluster.SignPublicListing(d.author(), time.Now(), action == "withdraw", details)
 	if err != nil {
-		view.Error = "Could not prepare the listing. Check the cluster name and model aliases in the local catalog."
-		renderPublicDiscovery(w, http.StatusUnprocessableEntity, view)
+		http.Error(w, "Could not prepare the listing. Use a one-line description of up to 300 bytes and select purposes for current catalog models.", http.StatusUnprocessableEntity)
 		return
 	}
+	if action == "publish" {
+		if err := item.SaveDetails(d.author()); err != nil {
+			http.Error(w, "Could not save the listing details.", http.StatusInternalServerError)
+			return
+		}
+	}
 	if err := d.publicDirectory.Publish(r.Context(), item); err != nil {
-		view.Error = "The directory could not apply this change. Reload the page and try again."
-		renderPublicDiscovery(w, http.StatusBadGateway, view)
+		http.Error(w, "The directory could not apply this change. Open Public directory to try again.", http.StatusBadGateway)
 		return
 	}
 	http.Redirect(w, r, "/cluster/discovery", http.StatusSeeOther)

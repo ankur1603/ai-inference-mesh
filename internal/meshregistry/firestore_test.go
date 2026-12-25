@@ -41,7 +41,12 @@ func TestDirectoryFirestoreLifecycle(t *testing.T) {
 			}
 			rows := []map[string]any{{"readTime": now}}
 			if stored != nil && stored.Fields.VisibleUntil.Time.After(now) {
-				rows[0]["document"] = stored
+				raw := query["structuredQuery"]
+				if !bytes.Contains(raw, []byte("ARRAY_CONTAINS")) ||
+					(bytes.Contains(raw, []byte("Coding")) && len(stored.Fields.PurposeTags.Array.Values) == 1 &&
+						stored.Fields.PurposeTags.Array.Values[0]["stringValue"] == "Coding") {
+					rows[0]["document"] = stored
+				}
 			}
 			_ = json.NewEncoder(w).Encode(rows)
 		case r.URL.Path == "/documents/"+listingCollection+"/"+desc.Body.ID && r.Method == http.MethodGet:
@@ -82,19 +87,33 @@ func TestDirectoryFirestoreLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	listing, err := cluster.SignPublicListing(dir, now, false)
+	emptyDetails := cluster.PublicListingDetails{ModelTags: map[string]string{}, Tags: []string{}}
+	untagged, err := cluster.SignPublicListing(dir, now.Add(-time.Millisecond), false, emptyDetails)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Publish(ctx, untagged); err != nil {
+		t.Fatalf("publish untagged listing: %v", err)
+	}
+	listing, err := cluster.SignPublicListing(dir, now, false, cluster.PublicListingDetails{Tags: []string{"Coding"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := client.Publish(ctx, listing); err != nil {
 		t.Fatal(err)
 	}
-	got, err := client.List(ctx)
+	got, err := client.List(ctx, "")
 	if err != nil || len(got) != 1 || got[0].Body.Name != "Phone and Mac mesh" {
 		t.Fatalf("listing = %+v, %v", got, err)
 	}
+	if got, err := client.List(ctx, "Coding"); err != nil || len(got) != 1 {
+		t.Fatalf("coding listings = %+v, %v", got, err)
+	}
+	if got, err := client.List(ctx, "Translation"); err != nil || len(got) != 0 {
+		t.Fatalf("translation listings = %+v, %v", got, err)
+	}
 	tampered := listing
-	tampered.Body.Name = "Changed after signing"
+	tampered.Body.Details.Tags = []string{"Translation"}
 	if err := client.Publish(ctx, tampered); err == nil {
 		t.Fatal("accepted tampered listing")
 	}
@@ -114,7 +133,7 @@ func TestDirectoryFirestoreLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("directory accepted tampered listing: HTTP %d", resp.StatusCode)
 	}
-	withdraw, err := cluster.SignPublicListing(dir, now.Add(time.Millisecond), true)
+	withdraw, err := cluster.SignPublicListing(dir, now.Add(time.Millisecond), true, cluster.PublicListingDetails{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +149,7 @@ func TestDirectoryFirestoreLifecycle(t *testing.T) {
 	if _, err := client.Get(ctx, desc.Body.ID); err != ErrNotFound {
 		t.Fatalf("reading withdrawn listing: %v", err)
 	}
-	if got, err := client.List(ctx); err != nil || len(got) != 0 {
+	if got, err := client.List(ctx, ""); err != nil || len(got) != 0 {
 		t.Fatalf("listings after withdrawal = %+v, %v", got, err)
 	}
 	if err := listing.Verify(now.Add(cluster.PublicListingLifetime)); err == nil {
