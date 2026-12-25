@@ -67,12 +67,15 @@ func NewJobWithRuntime(dir string, raw []byte, id string, request Request, prefe
 	if preference != "" && !resources.valid() {
 		return nil, errors.New("invalid local worker settings")
 	}
-	if request.WeightsMiB == 0 {
-		return nil, errors.New("choose a model-weight budget to join as a worker")
-	}
 	invite, desc, err := cluster.ParseInvite(raw, strings.TrimSpace(id), time.Now())
 	if err != nil {
 		return nil, err
+	}
+	if invite.Body.RequesterOnly {
+		request.WeightsMiB, request.CPUThreads = 0, 0
+		preference = ""
+	} else if request.WeightsMiB == 0 {
+		return nil, errors.New("choose a model-weight budget to join as a worker")
 	}
 	if prior, err := cluster.ReadDescriptor(dir); err == nil {
 		if prior.Body.ID != desc.Body.ID {
@@ -179,6 +182,9 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if invite.Body.RequesterOnly != j.Invite.Body.RequesterOnly {
+		return errors.New("the updated invitation changes the membership role")
+	}
 	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) && !renewedAuthority(j.Invite.Body.CA, invite.Body.CA, now) {
 		return errors.New("invitation changes the enrolled cluster CA")
 	}
@@ -228,7 +234,15 @@ func (j *Job) Install(dir string) error {
 	if !roots.AppendCertsFromPEM(j.Invite.Body.CA) {
 		return errors.New("invalid cluster CA")
 	}
-	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
+	usages := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	if j.Invite.Body.RequesterOnly {
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err == nil {
+			return errors.New("requester approval unexpectedly allows serving")
+		}
+	} else {
+		usages = append(usages, x509.ExtKeyUsageServerAuth)
+	}
+	for _, usage := range usages {
 		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: j.Status.IP, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
 			return err
 		}
@@ -261,6 +275,9 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 		resources := j.Resources()
 		request.DiskMiB, request.WeightsMiB, request.CPUThreads = resources.DiskMiB, resources.WeightsMiB, resources.CPUThreads
 		input := map[string]any{"request": request, "claim": j.Claim}
+		if j.Invite.Body.RequesterOnly {
+			input["requester_invite"] = j.Invite
+		}
 		if len(j.Invite.Body.Bootstrap) > 0 && strings.HasPrefix(bearer, "wg1-") {
 			setup := wgservice.Setup{StateDir: dir, ClusterID: j.ClusterID}
 			proof, err := setup.SignEnrollment(enrollmentProof(bearer, j.Claim, request.CSR))
@@ -274,17 +291,33 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 			return err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(j.Invite.Body.Endpoint, "/")+Endpoint, bytes.NewReader(body))
-	if err != nil {
-		return err
+	endpoint := strings.TrimRight(j.Invite.Body.Endpoint, "/") + Endpoint
+	send := func(method, bearer string, body []byte) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Content-Type", "application/json")
+		return client.Do(req)
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
+	res, err := send(method, bearer, body)
 	if err != nil {
 		return errors.New("waiting for the cluster enrollment peer")
 	}
 	defer res.Body.Close()
+	if j.Invite.Body.RequesterOnly && method == http.MethodPost && res.StatusCode == http.StatusForbidden {
+		// The owner may have committed the claim before the first reply was lost.
+		// A claim lookup collects that existing approval even after link expiry.
+		prior, err := send(http.MethodGet, j.Claim, nil)
+		if err != nil {
+			return errors.New("waiting for the cluster enrollment peer")
+		}
+		defer prior.Body.Close()
+		if prior.StatusCode == http.StatusOK {
+			res = prior
+		}
+	}
 	if res.StatusCode == http.StatusNotFound && j.Submitted {
 		j.Submitted = false
 		return j.save(dir)

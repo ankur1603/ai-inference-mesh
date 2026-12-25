@@ -20,6 +20,9 @@ type WorkerSnapshot struct {
 }
 
 func (n *Node) SetWorkerOffer(offer placement.WorkerOffer) {
+	if n.requireWorker() != nil {
+		return
+	}
 	n.workerOffer.Store(&offer)
 }
 

@@ -62,6 +62,9 @@ func (n *Node) AdvertiseDownload(stage Stage, enqueue func() bool) (func(), erro
 }
 
 func (n *Node) advertiseCold(stage Stage, state StageCacheState, enqueue func() bool) (func(), error) {
+	if err := n.requireWorker(); err != nil {
+		return nil, err
+	}
 	key, err := coldStageKey(stage)
 	if err != nil {
 		return nil, err

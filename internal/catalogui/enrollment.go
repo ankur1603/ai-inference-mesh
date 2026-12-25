@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -177,7 +178,7 @@ func renderEnrollmentPage(w http.ResponseWriter, code int, page *template.Templa
 	_, _ = w.Write(body.Bytes())
 }
 
-func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, clusterPage string, devices MemberDevices) http.Handler {
+func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, clusterPage string, devices MemberDevices, author string) http.Handler {
 	mux := http.NewServeMux()
 	token := rand.Text()
 	viewFor := func(r *http.Request, message, notice string) membersView {
@@ -187,6 +188,10 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()
 		view.Tunnels = issuer.Tunnels(ctx, r.Method == http.MethodGet && r.URL.Path == "/members" && r.URL.Query().Get("check") == "wireguard")
+		view.ShowRequesterInvites = author != ""
+		if view.ShowRequesterInvites && !view.Tunnels.WireGuard {
+			view.RequesterInvites = issuer.RequesterInvites()
+		}
 		view.group(issuer.Entries(), time.Now())
 		view.checkDevices(r.Context(), devices)
 		return view
@@ -260,6 +265,32 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		}
 		choice := r.PostForm.Get("decision")
 		switch choice {
+		case "requester-invite":
+			if author == "" {
+				http.Error(w, "Requester invitations require the cluster owner", http.StatusForbidden)
+				return
+			}
+			data, err := issuer.CreateRequesterInvite(author, desc)
+			if err != nil {
+				page(w, r, http.StatusConflict, err.Error(), "")
+				return
+			}
+			view := viewFor(r, "", "")
+			view.RequesterLink = "meshworker://join#" + desc.Body.ID + "." + base64.RawURLEncoding.EncodeToString(data)
+			w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'; connect-src 'self'")
+			renderEnrollmentPage(w, http.StatusOK, membersPage, view)
+			return
+		case "revoke-requester-invite":
+			if author == "" {
+				http.Error(w, "Requester invitations require the cluster owner", http.StatusForbidden)
+				return
+			}
+			if err := issuer.RevokeRequesterInvite(r.PostForm.Get("id")); err != nil {
+				page(w, r, http.StatusConflict, err.Error(), "")
+				return
+			}
+			http.Redirect(w, r, "/members#requester-invites", http.StatusSeeOther)
+			return
 		case "tunnel-invite":
 			data, err := issuer.DeviceInvite(r.PostForm.Get("label"), r.PostForm.Get("address"))
 			if err != nil {

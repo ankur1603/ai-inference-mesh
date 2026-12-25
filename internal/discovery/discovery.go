@@ -170,11 +170,20 @@ func Open(ctx context.Context, config Config) (*Node, error) {
 	}
 	node := &Node{host: local, protocol: prefix + "/stage-address/1", whole: prefix + "/whole-model/1",
 		stageData: prefix + "/stage-data/1", ctx: ctx, cancel: cancel}
+	mode := dht.ModeServer
+	if err := node.requireWorker(); err != nil {
+		if config.ServeRelay {
+			cancel()
+			_ = local.Close()
+			return nil, err
+		}
+		mode = dht.ModeClient
+	}
 	node.seeds.Store(&seeds)
 	if config.RecoverOnNetworkChange {
 		node.recovery = newNetworkRecovery()
 	}
-	options := []dht.Option{dht.Mode(dht.ModeServer), dht.ProtocolPrefix(prefix),
+	options := []dht.Option{dht.Mode(mode), dht.ProtocolPrefix(prefix),
 		dht.BootstrapPeersFunc(func() []peer.AddrInfo { return *node.seeds.Load() })}
 	if protected, ok := local.(*memberHost); ok {
 		options = append(options, dht.RoutingTableFilter(func(_ any, id peer.ID) bool {
@@ -292,6 +301,16 @@ func (n *Node) HandlePeerFound(info peer.AddrInfo) {
 
 func (n *Node) ID() string { return n.host.ID().String() }
 
+// Addresses returns the node's listening multiaddresses with its peer ID.
+func (n *Node) Addresses() []string {
+	addrs := n.host.Addrs()
+	result := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		result = append(result, addr.String()+"/p2p/"+n.ID())
+	}
+	return result
+}
+
 func (n *Node) PutCatalog(ctx context.Context, key string, raw []byte) error {
 	return n.dht.PutValue(ctx, key, raw)
 }
@@ -408,6 +427,9 @@ func validEndpoint(address string) bool {
 
 // Publish periodically advertises one service endpoint for this peer's lifetime.
 func (n *Node) Publish(stage Stage, address string) error {
+	if err := n.requireWorker(); err != nil {
+		return err
+	}
 	key, err := stageKey(stage)
 	if err != nil {
 		return err
@@ -598,6 +620,15 @@ func (n *Node) queryPeer(ctx context.Context, provider peer.AddrInfo, query stri
 	ctx = network.WithAllowLimitedConn(ctx, "mesh provider resolution")
 	if err := n.host.Connect(ctx, provider); err != nil {
 		return "", false, err
+	}
+	if h, ok := n.host.(*memberHost); ok {
+		member, err := h.member(ctx, provider.ID)
+		if err != nil {
+			return "", false, err
+		}
+		if !member.canServe {
+			return "", false, errors.New("provider membership does not allow serving as a worker")
+		}
 	}
 	stream, err := n.host.NewStream(ctx, provider.ID, n.protocol)
 	if err != nil {

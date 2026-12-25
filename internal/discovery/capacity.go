@@ -27,6 +27,9 @@ func (n *Node) AdvertiseMiddleCapacity(ctx context.Context, offer func(context.C
 }
 
 func (n *Node) advertiseCapacity(ctx context.Context, kind string, offer func(context.Context) (placement.Offer, error)) {
+	if n.requireWorker() != nil {
+		return
+	}
 	key := n.capacityKey(kind)
 	n.capacity.Store(key.String(), offer)
 	go func() {

@@ -418,7 +418,7 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 		config.onIssuer(issuer)
 	}
 	log.Printf("%s enrollment at %s, cluster ID %s", mode, endpoint, desc.Body.ID)
-	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage, config.devices), func() {
+	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage, config.devices, author), func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {

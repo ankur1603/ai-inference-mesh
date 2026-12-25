@@ -17,6 +17,12 @@ import (
 type Membership struct {
 	Certificate func() ([]byte, error)
 	Verify      func(peer.ID, []byte) (time.Time, error)
+	CanServe    func([]byte) bool
+}
+
+type verifiedMember struct {
+	expires  time.Time
+	canServe bool
 }
 
 type memberHost struct {
@@ -24,11 +30,11 @@ type memberHost struct {
 	proof protocol.ID
 	trust Membership
 	mu    sync.Mutex
-	cache map[peer.ID]time.Time
+	cache map[peer.ID]verifiedMember
 }
 
 func protectHost(h host.Host, proof protocol.ID, m Membership) *memberHost {
-	protected := &memberHost{Host: h, proof: proof, trust: m, cache: make(map[peer.ID]time.Time)}
+	protected := &memberHost{Host: h, proof: proof, trust: m, cache: make(map[peer.ID]verifiedMember)}
 	h.SetStreamHandler(proof, func(stream network.Stream) {
 		defer stream.Close()
 		_ = stream.SetDeadline(time.Now().Add(3 * time.Second))
@@ -41,38 +47,60 @@ func protectHost(h host.Host, proof protocol.ID, m Membership) *memberHost {
 }
 
 func (h *memberHost) verify(ctx context.Context, id peer.ID) error {
+	_, err := h.member(ctx, id)
+	return err
+}
+
+func (h *memberHost) member(ctx context.Context, id peer.ID) (verifiedMember, error) {
 	h.mu.Lock()
-	expires := h.cache[id]
+	member := h.cache[id]
 	h.mu.Unlock()
-	if time.Now().Before(expires) {
-		return nil
+	if time.Now().Before(member.expires) {
+		return member, nil
 	}
 	ctx, cancel := context.WithTimeout(network.WithAllowLimitedConn(ctx, "mesh discovery membership"), 3*time.Second)
 	defer cancel()
 	stream, err := h.Host.NewStream(ctx, id, h.proof)
 	if err != nil {
-		return err
+		return verifiedMember{}, err
 	}
 	defer stream.Close()
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
 	raw, err := io.ReadAll(io.LimitReader(stream, 8193))
 	if err != nil {
-		return err
+		return verifiedMember{}, err
 	}
 	if len(raw) == 0 || len(raw) > 8192 {
-		return errors.New("invalid discovery membership certificate")
+		return verifiedMember{}, errors.New("invalid discovery membership certificate")
 	}
-	expires, err = h.trust.Verify(stream.Conn().RemotePeer(), raw)
+	expires, err := h.trust.Verify(stream.Conn().RemotePeer(), raw)
 	if err != nil {
-		return err
+		return verifiedMember{}, err
 	}
+	member = verifiedMember{expires: minTime(expires, time.Now().Add(30*time.Second)),
+		canServe: h.trust.CanServe == nil || h.trust.CanServe(raw)}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.cache) >= 1024 {
 		clear(h.cache)
 	}
-	h.cache[id] = minTime(expires, time.Now().Add(30*time.Second))
+	h.cache[id] = member
+	return member, nil
+}
+
+func (n *Node) requireWorker() error {
+	h, ok := n.host.(*memberHost)
+	if !ok || h.trust.CanServe == nil {
+		return nil
+	}
+	raw, err := h.trust.Certificate()
+	if err != nil {
+		return err
+	}
+	if !h.trust.CanServe(raw) {
+		return errors.New("membership does not allow serving as a worker")
+	}
 	return nil
 }
 

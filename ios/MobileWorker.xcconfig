@@ -1,0 +1,5 @@
+// Build both native libraries before using this configuration.
+#include "NativeStage.xcconfig"
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) MESH_STAGE_NATIVE MESH_ENROLLMENT_NATIVE
+SWIFT_INCLUDE_PATHS = $(inherited) "$(MESH_STAGE_LIBRARY)/include" "$(MESH_STAGE_LIBRARY)/enrollment"
+OTHER_LDFLAGS = $(inherited) "$(MESH_STAGE_LIBRARY)/libMeshStageNative.a" "$(MESH_STAGE_LIBRARY)/enrollment/libMeshEnrollment.a" -lc++ -lresolv -framework Accelerate

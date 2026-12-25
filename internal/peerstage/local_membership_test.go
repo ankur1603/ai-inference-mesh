@@ -20,7 +20,7 @@ func (noRemoteStreams) ServeStreams(network.StreamHandler) func() { return func(
 
 func TestPortalCanProbeItsOwnCache(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	creds := (Credentials{}).WithPeerStreams(noRemoteStreams{}, noRemoteStreams{}, "cluster")
+	creds := testQUICCredentials(t).WithPeerStreams(noRemoteStreams{}, noRemoteStreams{}, "cluster")
 	address := "p2p:12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"
 	ready := make(chan struct{})
 	result := make(chan error, 1)

@@ -19,24 +19,35 @@ import (
 )
 
 const MaxInviteBytes = 128 << 10
+const RequesterInviteLifetime = 10 * time.Minute
 const inviteDomain = "mlx-mesh-enrollment-v1"
 
 // Invite binds an enrollment endpoint and policy to a trusted cluster ID.
 type Invite struct {
 	Body struct {
-		Version    int                `json:"version"`
-		Descriptor []byte             `json:"descriptor"`
-		Endpoint   string             `json:"endpoint"`
-		CA         []byte             `json:"ca"`
-		Seeds      []string           `json:"seeds"`
-		Mode       string             `json:"mode"`
-		Token      string             `json:"token"`
-		Expires    time.Time          `json:"expires"`
-		WireGuard  bool               `json:"wireguard,omitempty"`
-		Directory  WireGuardDirectory `json:"wireguard_directory,omitzero"`
-		Bootstrap  json.RawMessage    `json:"wireguard_bootstrap,omitempty"`
+		Version       int                `json:"version"`
+		Descriptor    []byte             `json:"descriptor"`
+		Endpoint      string             `json:"endpoint"`
+		CA            []byte             `json:"ca"`
+		Seeds         []string           `json:"seeds"`
+		Mode          string             `json:"mode"`
+		Token         string             `json:"token"`
+		Expires       time.Time          `json:"expires"`
+		WireGuard     bool               `json:"wireguard,omitempty"`
+		Directory     WireGuardDirectory `json:"wireguard_directory,omitzero"`
+		Bootstrap     json.RawMessage    `json:"wireguard_bootstrap,omitempty"`
+		RequesterOnly bool               `json:"requester_only,omitempty"`
 	} `json:"invite"`
 	Signature []byte `json:"signature"`
+}
+
+// AsRequesterInvite creates a short-lived private LAN invitation for one requester.
+func (i Invite) AsRequesterInvite(author string, desc Descriptor, now time.Time) (Invite, error) {
+	i.Body.RequesterOnly = true
+	i.Body.Mode = "private"
+	i.Body.Token = "rq1-" + rand.Text()
+	i.Body.Expires = now.Add(RequesterInviteLifetime).UTC()
+	return i.sign(author, desc, now)
 }
 
 func NewInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires time.Time) (Invite, error) {
@@ -164,6 +175,10 @@ func (i Invite) validate(now time.Time) error {
 	}
 	if !now.Before(i.Body.Expires) {
 		return errors.New("invitation has expired")
+	}
+	if i.Body.RequesterOnly && (i.Body.Mode != "private" || i.Body.WireGuard ||
+		len(i.Body.Bootstrap) != 0 || i.Body.Expires.After(now.Add(RequesterInviteLifetime))) {
+		return errors.New("requester invitations require a short-lived private LAN grant")
 	}
 	endpoint, err := url.Parse(i.Body.Endpoint)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||

@@ -8,11 +8,25 @@
 
 /* Begin PBXBuildFile section */
 		12BD40BAF0EDC336B4D31C49 /* StageRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 813316348CE97F0438EB5348 /* StageRuntime.swift */; };
+		3B087A36BB2549778A06D012 /* StageIPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D011 /* StageIPC.swift */; };
+		3B087A36BB2549778A06D022 /* StageArtifact.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D021 /* StageArtifact.swift */; };
+		3B087A36BB2549778A06D032 /* StageServing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D031 /* StageServing.swift */; };
+		3B087A36BB2549778A06D042 /* StageAssignment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D041 /* StageAssignment.swift */; };
+		3B087A36BB2549778A06D052 /* MobileEnrollment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D051 /* MobileEnrollment.swift */; };
+		3B087A36BB2549778A06D062 /* MobileStageBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D061 /* MobileStageBridge.swift */; };
+		3B087A36BB2549778A06D072 /* BackgroundStageJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B087A36BB2549778A06D071 /* BackgroundStageJob.swift */; };
 		A79A5DDCCA9C0FA4DB581A4E /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4291A4971D10247A951F41F9 /* Foundation.framework */; };
 		ED0312BD17F169DE3CE80EE9 /* MeshWorker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C04B0422D7B1A1B6B3F314A /* MeshWorker.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		3B087A36BB2549778A06D011 /* StageIPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageIPC.swift; sourceTree = "<group>"; };
+		3B087A36BB2549778A06D021 /* StageArtifact.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageArtifact.swift; sourceTree = "<group>"; };
+		3B087A36BB2549778A06D031 /* StageServing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageServing.swift; sourceTree = "<group>"; };
+		3B087A36BB2549778A06D041 /* StageAssignment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageAssignment.swift; sourceTree = "<group>"; };
+		3B087A36BB2549778A06D051 /* MobileEnrollment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileEnrollment.swift; sourceTree = "<group>"; };
+		3B087A36BB2549778A06D061 /* MobileStageBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileStageBridge.swift; sourceTree = "<group>"; };
+		3B087A36BB2549778A06D071 /* BackgroundStageJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundStageJob.swift; sourceTree = "<group>"; };
 		4291A4971D10247A951F41F9 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		813316348CE97F0438EB5348 /* StageRuntime.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StageRuntime.swift; sourceTree = "<group>"; };
 		8C04B0422D7B1A1B6B3F314A /* MeshWorker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MeshWorker.swift; sourceTree = "<group>"; };
@@ -38,6 +52,13 @@
 				A7AAF372BD272634A0689C47 /* Frameworks */,
 				8C04B0422D7B1A1B6B3F314A /* MeshWorker.swift */,
 				813316348CE97F0438EB5348 /* StageRuntime.swift */,
+				3B087A36BB2549778A06D011 /* StageIPC.swift */,
+				3B087A36BB2549778A06D021 /* StageArtifact.swift */,
+				3B087A36BB2549778A06D041 /* StageAssignment.swift */,
+				3B087A36BB2549778A06D051 /* MobileEnrollment.swift */,
+				3B087A36BB2549778A06D061 /* MobileStageBridge.swift */,
+				3B087A36BB2549778A06D031 /* StageServing.swift */,
+				3B087A36BB2549778A06D071 /* BackgroundStageJob.swift */,
 			);
 			sourceTree = "<group>";
 		};
@@ -93,6 +114,12 @@
 			attributes = {
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					42014BD11DA65EFE825AAC58 = {
+						DevelopmentTeam = MW39KSZ7Z7;
+						ProvisioningStyle = Automatic;
+					};
+				};
 			};
 			buildConfigurationList = 97FB52548EA8CD5E8EFADBD7 /* Build configuration list for PBXProject "MeshWorker" */;
 			compatibilityVersion = "Xcode 3.2";
@@ -103,8 +130,6 @@
 				Base,
 			);
 			mainGroup = 29D1756A929BFA6FBFD1927D;
-			minimizedProjectReferenceProxies = 0;
-			preferredProjectObjectVersion = 77;
 			productRefGroup = D2E706BC896C4DEBC18569E3 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -131,6 +156,13 @@
 			files = (
 				ED0312BD17F169DE3CE80EE9 /* MeshWorker.swift in Sources */,
 				12BD40BAF0EDC336B4D31C49 /* StageRuntime.swift in Sources */,
+				3B087A36BB2549778A06D012 /* StageIPC.swift in Sources */,
+				3B087A36BB2549778A06D022 /* StageArtifact.swift in Sources */,
+				3B087A36BB2549778A06D042 /* StageAssignment.swift in Sources */,
+				3B087A36BB2549778A06D052 /* MobileEnrollment.swift in Sources */,
+				3B087A36BB2549778A06D062 /* MobileStageBridge.swift in Sources */,
+				3B087A36BB2549778A06D032 /* StageServing.swift in Sources */,
+				3B087A36BB2549778A06D072 /* BackgroundStageJob.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -146,6 +178,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "MeshWorker-Info.plist";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Mesh cluster owner and workers on your local network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
@@ -267,8 +301,7 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_OPTIMIZATION_LEVEL = "-Owholemodule";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
@@ -282,6 +315,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "MeshWorker-Info.plist";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to the Mesh cluster owner and workers on your local network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;

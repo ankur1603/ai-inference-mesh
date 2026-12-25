@@ -30,6 +30,19 @@ setInterval(() => {
   if (devices && refreshStatus && !document.hidden) refreshDevices();
 }, 15000);
 
+document.querySelector("#copy-requester-link")?.addEventListener("click", async () => {
+  const link = document.querySelector("#requester-join-link");
+  const status = document.querySelector("#requester-copy-status");
+  try {
+    await navigator.clipboard.writeText(link.value);
+    status.textContent = "Join link copied.";
+  } catch {
+    link.focus();
+    link.select();
+    status.textContent = "The link is selected. Copy it using your browser.";
+  }
+});
+
 const tunnelRows = document.querySelector("#tunnel-rows");
 if (tunnelRows) {
   const status = document.querySelector("#tunnel-refresh");

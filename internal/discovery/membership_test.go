@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ func TestDiscoveryProtocolsRequireMembership(t *testing.T) {
 				}
 				return time.Now().Add(time.Minute), nil
 			},
+			CanServe: func([]byte) bool { return false },
 		})
 	}
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
@@ -57,6 +59,17 @@ func TestDiscoveryProtocolsRequireMembership(t *testing.T) {
 	buf := make([]byte, 2)
 	if n, err := s.Read(buf); err != nil || n != 2 || string(buf) != "ok" {
 		t.Fatalf("member reply %q, %v", buf, err)
+	}
+	// A requester can use membership-protected discovery streams, but even
+	// its own provider handler must be ignored by other nodes.
+	node := &Node{host: a, protocol: "/mesh-tests/discovery"}
+	if err := node.Publish(Stage{}, "127.0.0.1:41000"); err == nil ||
+		!strings.Contains(err.Error(), "does not allow serving") {
+		t.Fatalf("requester advertisement did not fail at the role check: %v", err)
+	}
+	if _, _, err := node.queryPeer(ctx, peer.AddrInfo{ID: b.ID(), Addrs: b.Addrs()}, "forged-stage"); err == nil ||
+		!strings.Contains(err.Error(), "provider membership does not allow serving") {
+		t.Fatalf("requester was not rejected as a remote provider: %v", err)
 	}
 
 	outside, err := libp2p.New(libp2p.NoListenAddrs)
