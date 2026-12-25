@@ -36,6 +36,33 @@
           <label>What is this mesh for?
             <input type="text" name="description" maxlength="300" value="{{.Details.Description}}" placeholder="Code review and debugging for Go projects">
           </label>
+          <label>New member status
+            <select name="invite_requests">
+              <option value="">Not specified</option>
+              <option value="accepting"{{if eq .Details.InviteRequests "accepting"}} selected{{end}}>Accepting new members by invite</option>
+              <option value="paused"{{if eq .Details.InviteRequests "paused"}} selected{{end}}>New member requests paused</option>
+            </select>
+          </label>
+          <details>
+            <summary>Minimum worker resources</summary>
+            <p>These requirements are shown on the listing. The owner still manages invites.</p>
+            <label>Runtime
+              <select name="minimum_runtime">
+                <option value="">Any supported runtime</option>
+                <option value="mlx"{{if eq .Details.MinimumWorker.Runtime "mlx"}} selected{{end}}>MLX</option>
+                <option value="llama.cpp"{{if eq .Details.MinimumWorker.Runtime "llama.cpp"}} selected{{end}}>llama.cpp</option>
+              </select>
+            </label>
+            <label>Model weight memory (MiB)
+              <input type="number" name="minimum_weights" min="0" max="1048576"{{with .Details.MinimumWorker.WeightsMiB}} value="{{.}}"{{end}}>
+            </label>
+            <label>Disk space (MiB)
+              <input type="number" name="minimum_disk" min="0" max="1048576"{{with .Details.MinimumWorker.DiskMiB}} value="{{.}}"{{end}}>
+            </label>
+            <label>CPU threads
+              <input type="number" name="minimum_threads" min="0" max="65536"{{with .Details.MinimumWorker.CPUThreads}} value="{{.}}"{{end}}>
+            </label>
+          </details>
           <fieldset>
             <legend>Mesh purposes</legend>
             {{range .Tags}}
@@ -81,11 +108,23 @@
         <section class="action-card">
           <h2>{{.Body.Name}}</h2>
           {{if .Body.Details.Description}}<p>{{.Body.Details.Description}}</p>{{end}}
+          <p>{{if eq .Body.Details.InviteRequests "accepting"}}Accepting new members by invite{{else if eq .Body.Details.InviteRequests "paused"}}New member requests paused{{else}}Ask the owner about joining{{end}}</p>
           {{if .Body.PurposeTags}}
           <p>{{range .Body.PurposeTags}}<a class="pill" href="/discover?purpose={{.}}">{{.}}</a> {{end}}</p>
           {{end}}
           <details>
-            <summary>Models and cluster ID</summary>
+            <summary>Models, worker requirements, and cluster ID</summary>
+            {{with .Body.Details.MinimumWorker}}
+            {{if or .Runtime .WeightsMiB .DiskMiB .CPUThreads}}
+            <p>Minimum worker resources</p>
+            <ul>
+              {{with .Runtime}}<li>{{if eq . "mlx"}}MLX{{else}}{{.}}{{end}} runtime</li>{{end}}
+              {{with .WeightsMiB}}<li>{{.}} MiB model weight memory</li>{{end}}
+              {{with .DiskMiB}}<li>{{.}} MiB disk space</li>{{end}}
+              {{with .CPUThreads}}<li>{{.}} CPU threads</li>{{end}}
+            </ul>
+            {{else}}<p>Minimum worker resources have not been specified.</p>{{end}}
+            {{end}}
             <p>Catalog models</p>
             {{if .Body.Models}}<ul>{{range .Body.Models}}<li>{{.}}{{with index $mesh.Body.Details.ModelTags .}} <span class="pill">{{.}}</span>{{end}}</li>{{end}}</ul>{{else}}<p>No models listed.</p>{{end}}
             <p>Cluster ID <code style="overflow-wrap:anywhere">{{.Body.ClusterID}}</code></p>

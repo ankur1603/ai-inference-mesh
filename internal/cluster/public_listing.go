@@ -29,9 +29,19 @@ func ValidPublicPurpose(tag string) bool {
 }
 
 type PublicListingDetails struct {
-	Description string            `json:"description,omitempty"`
-	Tags        []string          `json:"tags,omitempty"`
-	ModelTags   map[string]string `json:"model_tags,omitempty"`
+	Description    string                   `json:"description,omitempty"`
+	Tags           []string                 `json:"tags,omitempty"`
+	ModelTags      map[string]string        `json:"model_tags,omitempty"`
+	InviteRequests string                   `json:"invite_requests,omitempty"`
+	MinimumWorker  PublicWorkerRequirements `json:"minimum_worker,omitzero"`
+}
+
+// PublicWorkerRequirements are the owner's published minimums for prospective workers.
+type PublicWorkerRequirements struct {
+	Runtime    string `json:"runtime,omitempty"`
+	WeightsMiB int64  `json:"weights_mib,omitempty"`
+	DiskMiB    int64  `json:"disk_mib,omitempty"`
+	CPUThreads int64  `json:"cpu_threads,omitempty"`
 }
 
 // PublicListingSettings is local owner state. The embedded fields keep previously
@@ -150,7 +160,8 @@ func (listing PublicListing) Verify(now time.Time) error {
 		return errors.New("invalid or expired public mesh listing")
 	}
 	if body.Withdrawn {
-		if body.Name != "" || len(body.Models) != 0 || body.Details.Description != "" || len(body.PurposeTags()) != 0 {
+		if body.Name != "" || len(body.Models) != 0 || body.Details.Description != "" || len(body.PurposeTags()) != 0 ||
+			body.Details.InviteRequests != "" || body.Details.MinimumWorker != (PublicWorkerRequirements{}) {
 			return errors.New("invalid public mesh withdrawal")
 		}
 	} else {
@@ -175,6 +186,17 @@ func (listing PublicListing) Verify(now time.Time) error {
 
 func (body PublicListingBody) validateDetails() error {
 	details := body.Details
+	if details.InviteRequests != "" && details.InviteRequests != "accepting" && details.InviteRequests != "paused" {
+		return errors.New("invalid invite request status")
+	}
+	worker := details.MinimumWorker
+	if worker.Runtime != "" && worker.Runtime != "mlx" && worker.Runtime != "llama.cpp" {
+		return errors.New("invalid minimum worker runtime")
+	}
+	if worker.WeightsMiB < 0 || worker.WeightsMiB > 1<<20 || worker.DiskMiB < 0 || worker.DiskMiB > 1<<20 ||
+		worker.CPUThreads < 0 || worker.CPUThreads > 1<<16 {
+		return errors.New("invalid minimum worker resources")
+	}
 	if details.Description != "" && !validListingText(details.Description, 300) {
 		return errors.New("use a short description of up to 300 bytes on one line")
 	}

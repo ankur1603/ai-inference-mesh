@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,12 +130,29 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 	}
 	details := cluster.PublicListingDetails{
 		Description: r.PostForm.Get("description"), Tags: r.PostForm["tag"],
-		ModelTags: make(map[string]string),
+		ModelTags: make(map[string]string), InviteRequests: r.PostForm.Get("invite_requests"),
 	}
 	for field := range r.PostForm {
 		alias, ok := strings.CutPrefix(field, "model-purpose:")
 		if tag := r.PostForm.Get(field); ok && tag != "" {
 			details.ModelTags[alias] = tag
+		}
+	}
+	if action == "publish" {
+		details.MinimumWorker.Runtime = r.PostForm.Get("minimum_runtime")
+		for field, target := range map[string]*int64{
+			"minimum_weights": &details.MinimumWorker.WeightsMiB,
+			"minimum_disk":    &details.MinimumWorker.DiskMiB,
+			"minimum_threads": &details.MinimumWorker.CPUThreads,
+		} {
+			if value := r.PostForm.Get(field); value != "" {
+				number, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					http.Error(w, "Use whole numbers for minimum worker resources.", http.StatusBadRequest)
+					return
+				}
+				*target = number
+			}
 		}
 	}
 	d.publicListingMu.Lock()
@@ -152,7 +170,7 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 	withdraw := action == "withdraw"
 	item, err := cluster.SignPublicListing(d.author(), time.Now(), withdraw, details)
 	if err != nil {
-		http.Error(w, "Could not prepare the listing. Check the cluster identity and use a one-line description of up to 300 bytes.", http.StatusUnprocessableEntity)
+		http.Error(w, "Could not prepare the listing. Check the cluster identity, description, tags, and worker requirements.", http.StatusUnprocessableEntity)
 		return
 	}
 	settings.Enabled, settings.WithdrawPending = !withdraw, withdraw

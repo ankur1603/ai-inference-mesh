@@ -28,7 +28,10 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	if _, err := cluster.AddWholeText(d.author(), "test-model", weights); err != nil {
 		t.Fatal(err)
 	}
-	details := cluster.PublicListingDetails{Description: "Review Go changes", ModelTags: map[string]string{"test-model": "Coding"}}
+	details := cluster.PublicListingDetails{
+		Description: "Review Go changes", ModelTags: map[string]string{"test-model": "Coding"},
+		InviteRequests: "accepting", MinimumWorker: cluster.PublicWorkerRequirements{Runtime: "mlx", WeightsMiB: 4096},
+	}
 	item, err := cluster.SignPublicListing(d.author(), time.Now(), false, details)
 	if err != nil {
 		t.Fatal(err)
@@ -45,7 +48,8 @@ func TestPublicDiscoveryPages(t *testing.T) {
 			http.NotFound(w, r)
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/listings/"+desc.Body.ID:
 			var listing cluster.PublicListing
-			if json.NewDecoder(r.Body).Decode(&listing) != nil || listing.Verify(time.Now()) != nil || listing.Body.Withdrawn || listing.Body.Details.ModelTags["test-model"] != "Coding" {
+			if json.NewDecoder(r.Body).Decode(&listing) != nil || listing.Verify(time.Now()) != nil || listing.Body.Withdrawn || listing.Body.Details.ModelTags["test-model"] != "Coding" ||
+				listing.Body.Details.InviteRequests != "paused" || listing.Body.Details.MinimumWorker.DiskMiB != 8192 {
 				t.Error("expected signed publication")
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -64,7 +68,9 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	req := func(method, path, token string) *httptest.ResponseRecorder {
 		var form url.Values
 		if method == http.MethodPost {
-			form = url.Values{"token": {token}, "action": {"publish"}, "tag": {"Research"}, "model-purpose:test-model": {"Coding"}}
+			form = url.Values{"token": {token}, "action": {"publish"}, "tag": {"Research"}, "model-purpose:test-model": {"Coding"},
+				"invite_requests": {"paused"}, "minimum_disk": {"8192"},
+			}
 		}
 		request := httptest.NewRequest(method, path, strings.NewReader(form.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -76,6 +82,8 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), "&lt;Example mesh&gt;") ||
 		!strings.Contains(result.Body.String(), "Import an invite") ||
 		!strings.Contains(result.Body.String(), "Review Go changes") ||
+		!strings.Contains(result.Body.String(), "Accepting new members by invite") ||
+		!strings.Contains(result.Body.String(), "4096 MiB model weight memory") ||
 		!strings.Contains(result.Body.String(), `/discover?purpose=Coding`) ||
 		!strings.Contains(result.Body.String(), `test-model <span class="pill">Coding`) {
 		t.Fatalf("unexpected discovery response %d: %s", result.Code, result.Body)
@@ -102,7 +110,8 @@ func TestPublicDiscoveryPages(t *testing.T) {
 		t.Fatalf("publication failed: %d, %s", result.Code, result.Body)
 	}
 	saved, err := cluster.ReadPublicListingSettings(d.author())
-	if err != nil || !saved.Enabled || saved.RenewedAt.IsZero() || saved.ModelTags["test-model"] != "Coding" {
+	if err != nil || !saved.Enabled || saved.RenewedAt.IsZero() || saved.ModelTags["test-model"] != "Coding" ||
+		saved.InviteRequests != "paused" || saved.MinimumWorker.DiskMiB != 8192 {
 		t.Fatalf("saved listing details: %+v, %v", saved, err)
 	}
 }
