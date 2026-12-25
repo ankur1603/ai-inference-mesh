@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
@@ -37,11 +38,11 @@ type publicJoinAttempt struct {
 }
 
 type publicJoinView struct {
-	Owner, Waiting, Retry, CanSubmit bool
-	ID, Name, Token, Error, State    string
-	Required                         cluster.PublicWorkerRequirements
-	Runtimes                         catalogui.RuntimeOptions
-	Requests                         []meshregistry.JoinRecord
+	Owner, Waiting, Retry, CanSubmit          bool
+	ID, Name, DeviceName, Token, Error, State string
+	Required                                  cluster.PublicWorkerRequirements
+	Runtimes                                  catalogui.RuntimeOptions
+	Requests                                  []meshregistry.JoinRecord
 }
 
 func (d *devicePortal) publicJoinRoutes(mux *http.ServeMux, join http.Handler) {
@@ -55,6 +56,15 @@ func (d *devicePortal) publicJoinRoutes(mux *http.ServeMux, join http.Handler) {
 	owner := d.admin.protect(http.HandlerFunc(d.servePublicJoinRequests))
 	mux.Handle("GET /cluster/public-joins", owner)
 	mux.Handle("POST /cluster/public-joins", owner)
+}
+
+func publicJoinDeviceName() string {
+	host, _ := os.Hostname()
+	name, _, _ := strings.Cut(strings.TrimSpace(host), ".")
+	if name != "" && len(name) <= 80 && strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
+		return name
+	}
+	return cluster.LoginName()
 }
 
 func (d *devicePortal) publicJoinRuntimes() catalogui.RuntimeOptions {
@@ -95,7 +105,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	id := r.URL.Query().Get("cluster")
-	view := publicJoinView{ID: id, Token: d.token, Runtimes: d.publicJoinRuntimes()}
+	view := publicJoinView{ID: id, DeviceName: publicJoinDeviceName(), Token: d.token, Runtimes: d.publicJoinRuntimes()}
 	path := filepath.Join(d.dir, "public-join-attempt.json")
 	var attempt publicJoinAttempt
 	if raw, err := os.ReadFile(path); err == nil {
@@ -203,6 +213,9 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		renderPublicJoin(w, http.StatusOK, view)
 		return
 	}
+	if name := strings.TrimSpace(r.PostForm.Get("name")); name != "" {
+		view.DeviceName = name
+	}
 	resources := cluster.PublicWorkerRequirements{Runtime: r.PostForm.Get("runtime")}
 	if err := publicJoinNumbers(r.PostForm, &resources, [3]string{"weights", "disk", "threads"}); err != nil {
 		view.Error = err.Error()
@@ -217,7 +230,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		renderPublicJoin(w, http.StatusBadRequest, view)
 		return
 	}
-	request, key, err := cluster.NewPublicJoinRequest(id, strings.TrimSpace(r.PostForm.Get("name")), resources, now)
+	request, key, err := cluster.NewPublicJoinRequest(id, view.DeviceName, resources, now)
 	if err != nil {
 		view.Error = err.Error()
 		renderPublicJoin(w, http.StatusBadRequest, view)

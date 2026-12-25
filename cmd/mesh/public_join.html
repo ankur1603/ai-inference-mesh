@@ -45,7 +45,7 @@
     {{else if .CanSubmit}}
       <form class="action-card stack" method="post" action="/discover/join?cluster={{.ID}}">
         <input type="hidden" name="token" value="{{.Token}}">
-        <label>Device name <input name="name" type="text" maxlength="80" required></label>
+        <label>Device name <input name="name" type="text" value="{{.DeviceName}}" maxlength="80" required></label>
         <label>Runtime
           <select name="runtime" required>
             <option value="">Choose a runtime</option>

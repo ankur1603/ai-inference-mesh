@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -92,12 +93,14 @@ func TestPublicJoinPortalConfirmsResourcesAndKeepsPendingRequest(t *testing.T) {
 	}
 	path := joinPageURL(id)
 	page = call(http.MethodGet, path, nil)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Send join request") {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Send join request") ||
+		!strings.Contains(page.Body.String(), `value="`+html.EscapeString(publicJoinDeviceName())+`"`) {
 		t.Fatal("join page omitted the resource confirmation form")
 	}
 	form := url.Values{"token": {d.token}, "name": {"Test worker"}, "runtime": {"mlx"}, "weights": {"128"}, "disk": {"1024"}, "threads": {"1"}}
-	if code := call(http.MethodPost, path, form).Code; code != http.StatusBadRequest {
-		t.Fatalf("below-minimum form status %d", code)
+	invalid := call(http.MethodPost, path, form)
+	if invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `value="Test worker"`) {
+		t.Fatalf("resource validation did not preserve the edited name (status %d)", invalid.Code)
 	}
 	form.Set("weights", "512")
 	if code := call(http.MethodPost, path, form).Code; code != http.StatusSeeOther {
@@ -105,7 +108,7 @@ func TestPublicJoinPortalConfirmsResourcesAndKeepsPendingRequest(t *testing.T) {
 	}
 	select {
 	case saved := <-submissions:
-		if saved.Resources.WeightsMiB != 512 || saved.Resources.Runtime != "mlx" {
+		if saved.Name != "Test worker" || saved.Resources.WeightsMiB != 512 || saved.Resources.Runtime != "mlx" {
 			t.Fatal("submitted resources differ from confirmed resources")
 		}
 	default:
