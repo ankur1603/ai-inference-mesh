@@ -70,6 +70,8 @@ type reservation struct {
 	WireKey                   string
 	GrantExpires              int64
 	Published                 bool
+	PublicJoin                *cluster.PublicJoinRequest `json:",omitempty"`
+	SealedInvite              []byte                     `json:",omitempty"`
 }
 type TunnelRow struct {
 	ID, Label, Address, Key, WireKey, State string
@@ -82,11 +84,12 @@ type TunnelView struct {
 	Rows                []TunnelRow
 }
 type bootstrapStore struct {
-	service string
-	key     ed25519.PrivateKey
-	records map[string]reservation
-	path    string
-	client  *http.Client
+	service   string
+	key       ed25519.PrivateKey
+	records   map[string]reservation
+	path      string
+	client    *http.Client
+	bindOwner func(context.Context, string, []byte) error
 }
 
 func (i *Issuer) loadBootstrap(dir, managed string) {
@@ -119,7 +122,7 @@ func (i *Issuer) loadBootstrap(dir, managed string) {
 	}
 	s := &bootstrapStore{service: service, key: raw, path: filepath.Join(dir, "wireguard-invites.json"), records: map[string]reservation{}, client: &http.Client{
 		Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}, bindOwner: wgservice.BindOwner}
 	if data, err := os.ReadFile(s.path); err == nil {
 		if json.Unmarshal(data, &s.records) != nil || s.records == nil {
 			return
@@ -158,6 +161,14 @@ func (s *bootstrapStore) save(id string, record reservation) error {
 func (i *Issuer) DeviceInvite(label, address string) ([]byte, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	return i.deviceInvite(label, address, nil)
+}
+
+var errAddressReserved = errors.New("a WireGuard invitation or grant already reserves this address")
+var errAddressAssigned = errors.New("this address is already assigned to a member")
+
+// deviceInvite requires the issuer lock.
+func (i *Issuer) deviceInvite(label, address string, join *cluster.PublicJoinRequest) ([]byte, error) {
 	now := i.now()
 	if err := i.rotateInvite(); err != nil {
 		return nil, err
@@ -172,7 +183,7 @@ func (i *Issuer) DeviceInvite(label, address string) ([]byte, error) {
 	}
 	for _, e := range i.entries {
 		if e.Status.State != Rejected && e.Status.IP == address && !e.pastRetention(now) {
-			return nil, errors.New("this address is already assigned to a member")
+			return nil, errAddressAssigned
 		}
 	}
 	s := i.bootstrap
@@ -191,7 +202,7 @@ func (i *Issuer) DeviceInvite(label, address string) ([]byte, error) {
 			}
 		}
 		if r.Ticket.Body.Address == address {
-			return nil, errors.New("a WireGuard invitation or grant already reserves this address")
+			return nil, errAddressReserved
 		}
 	}
 	if len(s.records) >= 64 {
@@ -222,6 +233,14 @@ func (i *Issuer) DeviceInvite(label, address string) ([]byte, error) {
 	raw, err := json.MarshalIndent(invite, "", "  ")
 	if err != nil {
 		return nil, err
+	}
+	if join != nil {
+		reply, err := join.SealInvite(raw)
+		if err != nil {
+			return nil, err
+		}
+		r.PublicJoin, r.SealedInvite = join, reply.Sealed
+		raw = r.SealedInvite
 	}
 	return raw, s.save(id, r)
 }
@@ -276,6 +295,12 @@ func (i *Issuer) Tunnels(ctx context.Context, probe bool) TunnelView {
 	sort.Slice(records, func(a, b int) bool { return records[a].Ticket.Body.Expires > records[b].Ticket.Body.Expires })
 	for _, r := range records {
 		row := TunnelRow{ID: r.Ticket.Body.ID, Label: r.Label, Address: r.Ticket.Body.Address, State: "Waiting for device", Cancelable: true}
+		if r.PublicJoin != nil && !r.Published {
+			row.State = "Approved public join · Waiting for WireGuard setup"
+			row.Cancelable = len(r.Peer) == 0
+			view.Rows = append(view.Rows, row)
+			continue
+		}
 		if len(r.Peer) > 0 {
 			row.State = "Approved"
 			row.Cancelable = false
@@ -349,7 +374,7 @@ func (i *Issuer) DecideTunnel(ctx context.Context, id, public, wire string, appr
 	if name := s.service; name != "" {
 		binding := signRecord(s.key, "peer-binding", ownerBinding{owner.Hostname(), r.Ticket.Body.Address, wire, time.Now().Add(5 * time.Minute).Unix()})
 		data, _ := json.Marshal(binding)
-		if err := wgservice.BindOwner(ctx, name, data); err != nil {
+		if err := s.bindOwner(ctx, name, data); err != nil {
 			return fmt.Errorf("update owner tunnel before grant delivery: %w", err)
 		}
 	}

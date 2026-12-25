@@ -35,6 +35,7 @@ type Request struct {
 	DiskMiB    int64  `json:"disk_mib"`
 	WeightsMiB int64  `json:"weights_mib"`
 	CPUThreads int    `json:"cpu_threads,omitempty"`
+	Runtime    string `json:"runtime,omitempty"`
 	CSR        []byte `json:"csr"`
 }
 
@@ -52,7 +53,7 @@ func (r WorkerResources) valid() bool {
 }
 
 func (r Request) resources() WorkerResources {
-	return WorkerResources{DiskMiB: r.DiskMiB, WeightsMiB: r.WeightsMiB, CPUThreads: r.CPUThreads}
+	return WorkerResources{Runtime: r.Runtime, DiskMiB: r.DiskMiB, WeightsMiB: r.WeightsMiB, CPUThreads: r.CPUThreads}
 }
 
 type Status struct {
@@ -340,6 +341,15 @@ func (i *Issuer) submit(w http.ResponseWriter, r *http.Request) {
 	if managed && (!bound || binding.Ticket.Body.Address != ip || !ed25519.Verify(binding.Peer, enrollmentProof(token, input.Claim, input.Request.CSR), input.Proof)) {
 		http.Error(w, "WireGuard enrollment proof rejected", http.StatusForbidden)
 		return
+	}
+	if managed && binding.PublicJoin != nil {
+		expected := binding.PublicJoin.Resources
+		if input.Request.Name != binding.PublicJoin.Name || input.Request.Runtime != expected.Runtime ||
+			input.Request.WeightsMiB != expected.WeightsMiB || input.Request.DiskMiB != expected.DiskMiB ||
+			int64(input.Request.CPUThreads) != expected.CPUThreads {
+			http.Error(w, "device resources differ from the approved public join request", http.StatusForbidden)
+			return
+		}
 	}
 	id := identity(input.Claim)
 	if existing, ok := i.entries[id]; ok {

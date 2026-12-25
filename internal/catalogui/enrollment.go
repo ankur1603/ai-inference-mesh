@@ -396,7 +396,7 @@ func EnrollmentJoinWithRuntimes(ctx context.Context, dir, clusterID string, laun
 		join.page(w, r, http.StatusOK, "")
 	})
 	mux.HandleFunc("POST /enroll", join.submit)
-	return mux, func() {
+	return &enrollmentJoinHandler{ServeMux: mux, join: join}, func() {
 		cancel()
 		<-done
 		join.mu.Lock()
@@ -406,6 +406,39 @@ func EnrollmentJoinWithRuntimes(ctx context.Context, dir, clusterID string, laun
 			<-tunnelDone
 		}
 	}, nil
+}
+
+type enrollmentJoinHandler struct {
+	*http.ServeMux
+	join *joining
+}
+
+func (h *enrollmentJoinHandler) ImportPublicInvite(raw []byte, request cluster.PublicJoinRequest) error {
+	j := h.join
+	r := request.Resources
+	if j.tunnel == nil {
+		return errors.New("install the Mesh WireGuard companion before joining")
+	}
+	if _, err := j.runtimes.preference(r.Runtime); err != nil {
+		return err
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.tunnelBusy || (j.job != nil && (j.job.Status.State == enrollment.Approved ||
+		(j.job.Status.State != enrollment.Rejected && time.Now().Before(j.job.Invite.Body.Expires)))) {
+		return errors.New("this device already has an enrollment request")
+	}
+	if j.clusterID != "" && request.ClusterID != j.clusterID {
+		return errors.New("this device is already configured for another cluster")
+	}
+	job, err := enrollment.NewPublicJoinJob(j.dir, raw, request, runtime.GOOS+"/"+runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	j.job, j.err, j.started = job, "", false
+	j.bootstrapReady, j.bootstrapNeedsRetry = false, false
+	j.bootstrapMessage, j.tunnelError, j.bootstrapNext = "", "", time.Time{}
+	return nil
 }
 
 func (j *joining) poll(ctx context.Context) {
@@ -559,6 +592,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	setup, available := j.tunnelSetup()
 	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
 	bootstrap := j.job != nil && len(j.job.Invite.Body.Bootstrap) != 0
+	publicJoin := j.job != nil && j.job.PublicJoin
 	bootstrapMessage, retry := j.bootstrapMessage, j.bootstrapNeedsRetry
 	j.mu.Unlock()
 
@@ -575,6 +609,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			case view.Tunnel.PublicKey == "":
 				view.Status = "Preparing this device"
 				view.NextStep = "Keep Mesh open while it creates this device’s signing key."
+			case bootstrapMessage != "" && publicJoin:
+				view.Status = "Approved · Waiting for WireGuard grant"
+				view.NextStep = "Keep Mesh open. Setup continues when the owner delivers the grant."
 			case bootstrapMessage != "":
 				view.Status = "Waiting for owner approval"
 				view.NextStep = "Ask the cluster owner to approve this device in Members and invites. Compare the signing key below."

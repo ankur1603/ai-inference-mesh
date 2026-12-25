@@ -44,7 +44,7 @@ func (c *Client) List(ctx context.Context, purpose string) ([]cluster.PublicList
 		query = "?purpose=" + url.QueryEscape(purpose)
 	}
 	var listings []cluster.PublicListing
-	if err := c.request(ctx, http.MethodGet, query, nil, &listings); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/v1/listings"+query, nil, &listings, maxListingBytes*PageLimit); err != nil {
 		return nil, err
 	}
 	now := time.Now()
@@ -65,7 +65,7 @@ func (c *Client) Get(ctx context.Context, id string) (cluster.PublicListing, err
 	if !validID(id) {
 		return item, ErrNotFound
 	}
-	if err := c.request(ctx, http.MethodGet, "/"+id, nil, &item); err != nil {
+	if err := c.request(ctx, http.MethodGet, "/v1/listings/"+id, nil, &item, maxListingBytes); err != nil {
 		return item, err
 	}
 	if item.Body.ClusterID != id || item.Body.Withdrawn || item.Verify(time.Now()) != nil {
@@ -82,11 +82,11 @@ func (c *Client) Publish(ctx context.Context, item cluster.PublicListing) error 
 	if err != nil {
 		return err
 	}
-	return c.request(ctx, http.MethodPut, "/"+item.Body.ClusterID, raw, nil)
+	return c.request(ctx, http.MethodPut, "/v1/listings/"+item.Body.ClusterID, raw, nil, maxListingBytes)
 }
 
-func (c *Client) request(ctx context.Context, method, path string, body []byte, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.base+"/v1/listings"+path, bytes.NewReader(body))
+func (c *Client) request(ctx context.Context, method, path string, body []byte, dst any, limit int64) error {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -100,10 +100,6 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusOK && dst != nil:
-		limit := int64(maxListingBytes)
-		if !strings.HasPrefix(path, "/") {
-			limit *= PageLimit
-		}
 		reader := &io.LimitedReader{R: resp.Body, N: limit + 1}
 		if err := decodeJSON(reader, dst); err != nil {
 			return err
@@ -114,7 +110,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		return nil
 	case resp.StatusCode == http.StatusNoContent && dst == nil:
 		return nil
-	case resp.StatusCode == http.StatusNotFound && method == http.MethodGet && strings.HasPrefix(path, "/"):
+	case resp.StatusCode == http.StatusNotFound:
 		return ErrNotFound
 	case resp.StatusCode == http.StatusConflict:
 		return ErrNewerListing

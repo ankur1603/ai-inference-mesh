@@ -48,6 +48,10 @@ type PublicWorkerRequirements struct {
 // saved descriptions and tags readable without automatically opting them in.
 type PublicListingSettings struct {
 	PublicListingDetails
+	DirectoryJoin   bool      `json:"directory_join,omitempty"`
+	JoinPolicyLive  bool      `json:"join_policy_live,omitempty"`
+	PublicJoinLimit int       `json:"public_join_limit,omitempty"`
+	PublicJoinPool  string    `json:"public_join_pool,omitempty"`
 	Enabled         bool      `json:"enabled,omitempty"`
 	WithdrawPending bool      `json:"withdraw_pending,omitempty"`
 	RenewedAt       time.Time `json:"renewed_at,omitzero"`

@@ -34,14 +34,15 @@ const localState = "enrollment.json"
 
 // Job is local enrollment state. The generated key never leaves the machine.
 type Job struct {
-	Invite    cluster.Invite   `json:"invite"`
-	ClusterID string           `json:"cluster_id"`
-	Name      string           `json:"cluster_name"`
-	Request   Request          `json:"request"`
-	Claim     string           `json:"claim"`
-	Status    Status           `json:"status"`
-	Submitted bool             `json:"submitted"`
-	Worker    *WorkerResources `json:"worker_resources,omitempty"`
+	Invite     cluster.Invite   `json:"invite"`
+	ClusterID  string           `json:"cluster_id"`
+	Name       string           `json:"cluster_name"`
+	Request    Request          `json:"request"`
+	Claim      string           `json:"claim"`
+	Status     Status           `json:"status"`
+	Submitted  bool             `json:"submitted"`
+	Worker     *WorkerResources `json:"worker_resources,omitempty"`
+	PublicJoin bool             `json:"public_join,omitempty"`
 }
 
 func ReadJob(dir string) (*Job, error) {
@@ -62,6 +63,18 @@ func NewJob(dir string, raw []byte, id string, request Request) (*Job, error) {
 
 // NewJobWithRuntime keeps the adapter preference in local state only.
 func NewJobWithRuntime(dir string, raw []byte, id string, request Request, preference string) (*Job, error) {
+	return newJobWithRuntime(dir, raw, id, request, preference, false)
+}
+
+func NewPublicJoinJob(dir string, raw []byte, request cluster.PublicJoinRequest, platform string) (*Job, error) {
+	r := request.Resources
+	return newJobWithRuntime(dir, raw, request.ClusterID, Request{
+		Name: request.Name, Platform: platform, Runtime: r.Runtime, DiskMiB: r.DiskMiB,
+		WeightsMiB: r.WeightsMiB, CPUThreads: int(r.CPUThreads),
+	}, r.Runtime, true)
+}
+
+func newJobWithRuntime(dir string, raw []byte, id string, request Request, preference string, publicJoin bool) (*Job, error) {
 	resources := request.resources()
 	resources.Runtime = preference
 	if preference != "" && !resources.valid() {
@@ -70,6 +83,9 @@ func NewJobWithRuntime(dir string, raw []byte, id string, request Request, prefe
 	invite, desc, err := cluster.ParseInvite(raw, strings.TrimSpace(id), time.Now())
 	if err != nil {
 		return nil, err
+	}
+	if publicJoin && (invite.Body.Mode != "public" || !invite.Body.WireGuard || len(invite.Body.Bootstrap) == 0) {
+		return nil, errors.New("public joining requires an approved WireGuard device invite")
 	}
 	if invite.Body.RequesterOnly {
 		request.WeightsMiB, request.CPUThreads = 0, 0
@@ -106,7 +122,7 @@ func NewJobWithRuntime(dir string, raw []byte, id string, request Request, prefe
 	if err := cluster.WritePrivate(filepath.Join(dir, PeerKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private})); err != nil {
 		return nil, err
 	}
-	job := &Job{Invite: invite, ClusterID: desc.Body.ID, Name: desc.Body.Name, Request: request, Claim: rand.Text()}
+	job := &Job{Invite: invite, ClusterID: desc.Body.ID, Name: desc.Body.Name, Request: request, Claim: rand.Text(), PublicJoin: publicJoin}
 	if preference != "" {
 		job.Worker = &resources
 	}

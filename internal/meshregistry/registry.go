@@ -88,6 +88,9 @@ func Handler(store Store) http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	if joins, ok := store.(JoinStore); ok {
+		registerJoinRoutes(mux, store, joins)
+	}
 	return mux
 }
 

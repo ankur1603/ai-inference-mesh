@@ -43,6 +43,16 @@
               <option value="paused"{{if eq .Details.InviteRequests "paused"}} selected{{end}}>New member requests paused</option>
             </select>
           </label>
+          {{if .ManagedTunnel}}
+          <label>Tunnel subnet for directory joins
+            <input type="text" name="public_join_pool" value="{{.PublicJoinPool}}" placeholder="10.77.0.0/24">
+          </label>
+          <p>Choose a WireGuard subnet that contains this owner. Leave it blank to use invites only.</p>
+          <label>Maximum approved public devices
+            <input type="number" name="public_join_limit" min="1" max="64" value="{{.PublicJoinLimit}}">
+          </label>
+          <p><a href="/cluster/public-joins">Review public join requests</a></p>
+          {{end}}
           <details>
             <summary>Minimum worker resources</summary>
             <p>These requirements are shown on the listing. The owner still manages invites.</p>
@@ -100,8 +110,9 @@
         </label>
         <button type="submit">Search</button>
       </form>
+      {{if .HasPublicJoin}}<p><a href="/discover/join">View your public join request</a></p>{{end}}
       {{if .Listings}}
-      <p>To join a listed mesh, get an invite from its owner and verify the cluster ID when you import it.</p>
+      <p>Open Join options where available, or import an invite from the owner.</p>
       {{if .CanImport}}<p><a class="button secondary" href="/enroll">Import an invite</a></p>{{end}}
       <div class="action-grid">
         {{range $mesh := .Listings}}
@@ -109,6 +120,7 @@
           <h2>{{.Body.Name}}</h2>
           {{if .Body.Details.Description}}<p>{{.Body.Details.Description}}</p>{{end}}
           <p>{{if eq .Body.Details.InviteRequests "accepting"}}Accepting new members by invite{{else if eq .Body.Details.InviteRequests "paused"}}New member requests paused{{else}}Ask the owner about joining{{end}}</p>
+          {{if and $.CanPublicJoin (eq .Body.Details.InviteRequests "accepting")}}<p><a class="button secondary" href="/discover/join?cluster={{.Body.ClusterID}}">Join options</a></p>{{end}}
           {{if .Body.PurposeTags}}
           <p>{{range .Body.PurposeTags}}<a class="pill" href="/discover?purpose={{.}}">{{.}}</a> {{end}}</p>
           {{end}}

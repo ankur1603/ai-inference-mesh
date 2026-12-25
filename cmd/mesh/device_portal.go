@@ -56,6 +56,9 @@ type ownerSettings struct {
 type devicePortal struct {
 	publicDirectory                     *meshregistry.Client
 	publicListingMu                     sync.Mutex
+	publicJoinMu                        sync.Mutex
+	publicJoinIssuer                    *enrollment.Issuer
+	canJoinPublic                       bool
 	publicListingWake                   chan struct{}
 	ownerCompanion, tunnelError         string
 	provisioning                        bool
@@ -268,6 +271,7 @@ func runDevicePortal(args []string) error {
 				return fmt.Errorf("open WireGuard companion: %w", err)
 			}
 		}
+		d.canJoinPublic = tunnel != nil
 		var closeJoin func()
 		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime, runtimeOptions: d.runtimeOptions,
 			advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost, tunnel: tunnel})
@@ -819,6 +823,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	return config.runAutomatic(ctx, execution, func(service context.Context, worker workerNode, workerCache func() map[string]string) (func(), error) {
 		store, node := worker.store, worker.node
 		var enrolled func() []enrollment.Entry
+		var publicJoinIssuer *enrollment.Issuer
 		editor, err := catalogui.New(author, store, node.CapacityOffers)
 		if err != nil {
 			return nil, err
@@ -841,6 +846,10 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 			}},
 			onIssuer: func(issuer *enrollment.Issuer) {
 				enrolled = issuer.Entries
+				if settings.Mode == "public" && settings.ManagedTunnel && d.publicDirectory != nil {
+					publicJoinIssuer = issuer
+					go issuer.RunPublicJoinGrants(service)
+				}
 				if config.metricsRoutes != nil {
 					mountPeerMetrics(config.metricsRoutes, node.ID(), issuer.Entries, func(ctx context.Context, peerID string) ([]byte, error) {
 						return node.ReadNodeMetrics(ctx, author, store.Descriptor, peerID)
@@ -857,7 +866,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 			return nil, err
 		}
 		d.mu.Lock()
-		d.members, d.starting = members, false
+		d.members, d.starting, d.publicJoinIssuer = members, false, publicJoinIssuer
 		d.wakePublicListing()
 		d.readPeerLogs = func(ctx context.Context, peerID string) ([]telemetry.NodeLogEntry, error) {
 			return node.ReadNodeLogs(ctx, author, store.Descriptor, peerID)
@@ -902,6 +911,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 			d.readPeerLogs = nil
 			d.stageHistory = nil
 			d.controlPeerServing = nil
+			d.publicJoinIssuer = nil
 			d.mu.Unlock()
 			closeIssuer()
 			detach()

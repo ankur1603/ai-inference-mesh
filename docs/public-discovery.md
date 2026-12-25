@@ -14,7 +14,17 @@ Set `MESH_PUBLIC_DIRECTORY_URL` in the Mesh portal process environment, or launc
 
 1. On the owner device, open the details for a cluster created in **Public** mode and choose **Public directory**. Write a short description, choose mesh purposes, and optionally set a primary purpose for each model. Set whether you are accepting new members by invite and publish any minimum worker resources. Choose **Publish listing** when ready. This enables automatic renewal. Choose **Update listing** to edit the details or **Withdraw listing** to turn discovery off.
 2. On another device, open **Clusters → Discover meshes**. Filter by a purpose such as Coding or Document Q&A. Meshes match if the owner tagged the mesh or one of its models with that purpose. Expand an entry to see its catalog aliases, model tags, worker requirements, and cluster ID. A search shows up to 100 recent matches.
-3. Get an invite from the owner, then import it and verify the cluster ID using the existing enrollment flow.
+3. Choose **Join options** to check whether the mesh allows a join request. Meshes that use invite-only enrollment continue to accept invites through **Import an invite**.
+
+## Join from discovery
+
+The desktop owner must run a public cluster with managed WireGuard and deploy a directory that supports public joins. In **Public directory**, mark the mesh as accepting new members, set a private WireGuard subnet that contains the owner address, and choose the maximum number of approved public devices. The default limit is eight. Leave the subnet empty to use invitations only. Choose **New member requests paused** to stop accepting or approving new requests.
+
+1. On a desktop with the Mesh WireGuard companion, choose **Join options** on a listing. Confirm the device name, runtime, and memory, disk, and CPU contribution. The directory checks the listed minimums before queuing the request.
+2. In **Public directory → Review public join requests**, the owner approves or declines. Approval rechecks the current requirements and atomically reserves an available tunnel IP. Existing member and invitation addresses are skipped. If the pool or device limit is full, the request stays pending.
+3. The applicant's portal receives an encrypted single-device invitation and continues the normal WireGuard and membership setup. An operating-system administrator prompt can still be required. The owner service automatically delivers the WireGuard grant for the previously approved request.
+
+The directory holds pending requests for 30 minutes. Its database stores an encrypted invitation that only the requesting installation can open. The owner signs changes to the join policy separately from the listing, allowing older discovery clients to continue browsing. A joined worker can also request inference through its local Mesh proxy.
 
 ## Renewal and expiry
 
@@ -24,4 +34,4 @@ If the owner is offline or asleep for more than 24 hours after the latest public
 
 Withdrawing or changing the cluster to private disables renewal. Mesh retries the withdrawal when it can reach the directory. The previous listing expires on its own if the directory remains unreachable. An owner's locally saved description and tags remain available for a later publish.
 
-Invites, enrollment tokens, device credentials, seed addresses and WireGuard settings stay out of the directory. The owner signs the listing and its withdrawal. The directory and browsing client check the signature and expiry. The first version uses invite-based joining. The new member status and worker requirements are informational. Admission policy, automatic resource checks, and enrollment from a directory entry are tracked in [issue #19](https://github.com/ankur1603/ai-inference-mesh/issues/19).
+Public listings never contain invites, enrollment tokens, device credentials, seed addresses, or WireGuard settings. Approved joins carry those details only inside the encrypted invitation. The owner signs the listing and its withdrawal. The directory and browsing client check the signature and expiry. The directory checks the resources a device declares. Mesh still uses worker runtime capabilities and stage readiness when routing inference. Public enrollment on mobile clients and private onboarding are tracked separately in [issue #19](https://github.com/ankur1603/ai-inference-mesh/issues/19).

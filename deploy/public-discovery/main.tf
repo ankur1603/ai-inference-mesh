@@ -49,6 +49,16 @@ resource "google_firestore_field" "expiry" {
   ttl_config {}
 }
 
+resource "google_firestore_field" "join_expiry" {
+  for_each = toset(["mesh_public_join_requests_v1", "mesh_public_join_policy_v1"])
+
+  database   = google_firestore_database.discovery.name
+  collection = each.value
+  field      = "expires_at"
+
+  ttl_config {}
+}
+
 resource "google_firestore_index" "purpose" {
   database    = google_firestore_database.discovery.name
   collection  = local.collection
@@ -135,6 +145,7 @@ resource "google_cloud_run_v2_service" "discovery" {
 
   depends_on = [
     google_firestore_field.expiry,
+    google_firestore_field.join_expiry,
     google_firestore_index.purpose,
     google_project_iam_member.database,
     google_project_service.discovery["run.googleapis.com"],

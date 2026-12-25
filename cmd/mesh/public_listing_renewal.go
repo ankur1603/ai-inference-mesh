@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/meshregistry"
 )
 
 const (
@@ -79,6 +81,15 @@ func (d *devicePortal) reconcilePublicListing(ctx context.Context, now time.Time
 		}
 	}
 	withdraw := settings.WithdrawPending
+	if settings.Enabled && public {
+		d.mu.Lock()
+		advertiseJoin := d.owner != nil && d.owner.ManagedTunnel && settings.PublicJoinPool != "" && settings.InviteRequests == "accepting"
+		d.mu.Unlock()
+		if advertiseJoin != settings.DirectoryJoin {
+			settings.DirectoryJoin = advertiseJoin
+			settings.RenewedAt = time.Time{}
+		}
+	}
 	if !withdraw && (!settings.Enabled || !running ||
 		now.Before(settings.RenewedAt.Add(publicListingRenewInterval))) {
 		return nil
@@ -93,9 +104,29 @@ func (d *devicePortal) reconcilePublicListing(ctx context.Context, now time.Time
 // sendPublicListing requires publicListingMu so a renewal cannot race a withdrawal.
 // The desired state is written before the network call. A failed call is retried.
 func (d *devicePortal) sendPublicListing(ctx context.Context, settings cluster.PublicListingSettings, item cluster.PublicListing) error {
+	join := settings.Enabled && settings.DirectoryJoin && !item.Body.Withdrawn
+	if !join && settings.JoinPolicyLive {
+		if err := d.publishJoinPolicy(ctx, false); err != nil && !errors.Is(err, meshregistry.ErrNotFound) {
+			return err
+		}
+	}
 	if err := d.publicDirectory.Publish(ctx, item); err != nil {
 		return err
 	}
+	if join {
+		// Record a possibly active policy before sending, so a lost reply cannot
+		// leave directory joining enabled after the owner changes their mind.
+		if !settings.JoinPolicyLive {
+			settings.JoinPolicyLive = true
+			if err := cluster.WritePublicListingSettings(d.author(), settings); err != nil {
+				return err
+			}
+		}
+		if err := d.publishJoinPolicy(ctx, true); err != nil {
+			return err
+		}
+	}
+	settings.JoinPolicyLive = join
 	if item.Body.Withdrawn {
 		settings.WithdrawPending = false
 		settings.RenewedAt = time.Time{}
@@ -103,4 +134,12 @@ func (d *devicePortal) sendPublicListing(ctx context.Context, settings cluster.P
 		settings.RenewedAt = item.Body.IssuedAt
 	}
 	return cluster.WritePublicListingSettings(d.author(), settings)
+}
+
+func (d *devicePortal) publishJoinPolicy(ctx context.Context, accepting bool) error {
+	cmd, err := cluster.SignPublicJoinCommand(d.author(), "policy", "", cluster.PublicJoinReply{}, accepting, time.Now())
+	if err != nil {
+		return err
+	}
+	return d.publicDirectory.OwnerJoinDecision(ctx, cmd)
 }

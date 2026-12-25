@@ -1,6 +1,6 @@
 # Public discovery for a tenant
 
-This Terraform configuration creates a named Firestore database, Artifact Registry repository, runtime service account, and Cloud Run service for each tenant. Firestore creates the `public_mesh_listings_v1` collection on its first write. Terraform configures the collection's expiration policy and search index before Cloud Run comes up.
+This Terraform configuration creates a named Firestore database, Artifact Registry repository, runtime service account, and Cloud Run service for each tenant. Firestore creates the `public_mesh_listings_v1` collection on its first write. Terraform configures the listing expiration policy and search index before Cloud Run comes up. It also configures expiry policies for directory join requests and signed owner join policies.
 
 Use a separate Terraform state and a unique tenant label for each deployment. The runtime identity can access only that tenant's database. The Cloud Run URL is public so Mesh devices can browse it before joining. Listing updates require a valid cluster signature. The signing key remains on the Mesh owner device.
 

@@ -7,6 +7,8 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/meshregistry"
 )
 
@@ -24,6 +27,9 @@ var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("
 
 type publicDiscoveryView struct {
 	Owner, Configured, CanImport, AtLimit, Enabled, WithdrawPending, Running bool
+	CanPublicJoin, HasPublicJoin, ManagedTunnel                              bool
+	PublicJoinPool                                                           string
+	PublicJoinLimit                                                          int
 	Name, Token, Error, PublishedUntil, Purpose                              string
 	Tags, Models                                                             []string
 	Details                                                                  cluster.PublicListingDetails
@@ -41,6 +47,12 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	view.CanImport = d.owner == nil
 	d.mu.Unlock()
+	if view.CanImport && d.canJoinPublic {
+		joined, _ := d.hasJoin()
+		view.CanPublicJoin = !joined
+		_, err := os.Stat(filepath.Join(d.dir, "public-join-attempt.json"))
+		view.HasPublicJoin = view.CanPublicJoin && err == nil
+	}
 	if d.publicDirectory != nil {
 		if view.Purpose != "" && !cluster.ValidPublicPurpose(view.Purpose) {
 			view.Error = "Choose a purpose from the list."
@@ -66,7 +78,8 @@ func (d *devicePortal) publicListingView() (publicDiscoveryView, bool) {
 		return publicDiscoveryView{}, false
 	}
 	return publicDiscoveryView{
-		Owner: true, Name: d.owner.Name, Token: d.token, Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(),
+		Owner: true, Name: d.owner.Name, Token: d.token, Configured: d.publicDirectory != nil,
+		Tags: cluster.PublicPurposeTags(), ManagedTunnel: d.owner.ManagedTunnel,
 	}, true
 }
 
@@ -101,6 +114,10 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 		renderPublicDiscovery(w, http.StatusInternalServerError, view)
 		return
 	}
+	view.PublicJoinPool, view.PublicJoinLimit = settings.PublicJoinPool, settings.PublicJoinLimit
+	if view.PublicJoinLimit == 0 {
+		view.PublicJoinLimit = enrollment.DefaultPublicJoinLimit
+	}
 	view.Details, view.Enabled, view.WithdrawPending = settings.PublicListingDetails, settings.Enabled, settings.WithdrawPending
 	_, _, view.Running = d.publicListingEligibility()
 	item, err := d.publicDirectory.Get(r.Context(), desc.Body.ID)
@@ -113,7 +130,7 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 }
 
 func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Request) {
-	_, ok := d.publicListingView()
+	view, ok := d.publicListingView()
 	if !ok || d.publicDirectory == nil {
 		http.NotFound(w, r)
 		return
@@ -168,6 +185,29 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	withdraw := action == "withdraw"
+	if !withdraw {
+		pool := strings.TrimSpace(r.PostForm.Get("public_join_pool"))
+		if pool != "" {
+			d.mu.Lock()
+			ownerIP := d.owner.IP
+			d.mu.Unlock()
+			if _, err := enrollment.ParsePublicJoinPool(pool, ownerIP); !view.ManagedTunnel || err != nil {
+				http.Error(w, "Directory joining requires managed WireGuard and a valid tunnel subnet containing the owner address.", http.StatusBadRequest)
+				return
+			}
+		}
+		limit := enrollment.DefaultPublicJoinLimit
+		if input := r.PostForm.Get("public_join_limit"); input != "" && pool != "" {
+			number, err := strconv.Atoi(input)
+			if err != nil || number < 1 || number > enrollment.MaxPublicJoinLimit {
+				http.Error(w, "Choose a public join limit between 1 and 64.", http.StatusBadRequest)
+				return
+			}
+			limit = number
+		}
+		settings.PublicJoinPool, settings.PublicJoinLimit = pool, limit
+		settings.DirectoryJoin = view.ManagedTunnel && pool != "" && details.InviteRequests == "accepting"
+	}
 	item, err := cluster.SignPublicListing(d.author(), time.Now(), withdraw, details)
 	if err != nil {
 		http.Error(w, "Could not prepare the listing. Check the cluster identity, description, tags, and worker requirements.", http.StatusUnprocessableEntity)

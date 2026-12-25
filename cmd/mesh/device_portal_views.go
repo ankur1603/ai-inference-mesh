@@ -14,6 +14,7 @@ import (
 func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	d.publicDiscoveryRoutes(mux)
+	d.publicJoinRoutes(mux, join)
 	mux.Handle("/", &d.pages)
 	mux.HandleFunc("GET /catalog/status", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
