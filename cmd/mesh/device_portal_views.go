@@ -13,6 +13,7 @@ import (
 
 func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	d.publicDiscoveryRoutes(mux)
 	mux.Handle("/", &d.pages)
 	mux.HandleFunc("GET /catalog/status", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
@@ -60,6 +61,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
 	view := d.clusterView(r.Host)
+	view.Discover = true
 	if d.managedUnavailable {
 		view.ManagedError = "The saved-cluster service could not start. Check the Mesh portal log."
 	}
@@ -95,6 +97,7 @@ func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	view.Details = true
+	_, view.PublicListing = d.publicListingView()
 	renderMeshHome(w, view)
 }
 

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{if .Owner}}Public directory{{else}}Discover meshes{{end}} · AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+  {{template "device-shell"}}
+  <main id="main" class="mesh-home">
+    <nav class="breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Clusters</a><span aria-hidden="true">/</span>
+      {{if .Owner}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}
+      <span aria-current="page">{{if .Owner}}Public directory{{else}}Discover meshes{{end}}</span>
+    </nav>
+    <header class="heading">
+      <h1>{{if .Owner}}Public directory{{else}}Discover meshes{{end}}</h1>
+    </header>
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if not .Configured}}
+    <p>A public mesh directory URL has not been configured on this device.</p>
+    {{else if .Owner}}
+      <section class="action-card">
+        <h2>{{.Name}}</h2>
+        <p>Publish this mesh’s name, cluster ID and catalog model names for 24 hours. People still need an invite to join.</p>
+        {{if .PublishedUntil}}<p role="status">Listed until {{.PublishedUntil}}</p>{{else if not .Error}}<p role="status">Unlisted</p>{{end}}
+        <form class="actions" method="post" action="/cluster/discovery">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <button name="action" value="publish">{{if .PublishedUntil}}Refresh listing{{else}}Publish listing{{end}}</button>
+          {{if .PublishedUntil}}<button class="secondary" name="action" value="withdraw">Withdraw listing</button>{{end}}
+        </form>
+      </section>
+    {{else if .Listings}}
+      <p>To join a listed mesh, get an invite from its owner and verify the cluster ID when you import it.</p>
+      {{if .CanImport}}<p><a class="button secondary" href="/enroll">Import an invite</a></p>{{end}}
+      <div class="action-grid">
+        {{range .Listings}}
+        <section class="action-card">
+          <h2>{{.Body.Name}}</h2>
+          <details>
+            <summary>Models and cluster ID</summary>
+            <p>Catalog models</p>
+            {{if .Body.Models}}<ul>{{range .Body.Models}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>No models listed.</p>{{end}}
+            <p>Cluster ID <code style="overflow-wrap:anywhere">{{.Body.ClusterID}}</code></p>
+          </details>
+        </section>
+        {{end}}
+      </div>
+      {{if .AtLimit}}<p>Showing up to 100 recent listings.</p>{{end}}
+    {{else if not .Error}}
+      <p>No public meshes are listed.</p>
+    {{end}}
+  </main>
+</body>
+</html>

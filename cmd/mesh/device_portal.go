@@ -28,6 +28,7 @@ import (
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/meshregistry"
 	"ai-inference-mesh/internal/telemetry"
 	"ai-inference-mesh/internal/wgservice"
 )
@@ -53,6 +54,7 @@ type ownerSettings struct {
 }
 
 type devicePortal struct {
+	publicDirectory                     *meshregistry.Client
 	ownerCompanion, tunnelError         string
 	provisioning                        bool
 	ctx                                 context.Context
@@ -86,6 +88,7 @@ func runDevicePortal(args []string) error {
 	dir := flags.String("dir", "", "local Mesh state directory (defaults to device under MESH_DATA_DIR or the platform data directory)")
 	listen := flags.String("listen", "127.0.0.1:8086", "local Mesh app address (automatic fallback unless explicitly set)")
 	openBrowser := flags.Bool("open-browser", false, "open the dashboard in the default browser on Windows")
+	publicDirectoryURL := flags.String("public-directory", os.Getenv("MESH_PUBLIC_DIRECTORY_URL"), "HTTPS URL of the public mesh directory")
 	printPort := flags.Bool("print-port", false, "print the bound local portal port to stdout")
 	metrics := flags.String("metrics-listen", "", "optional loopback listener for local Prometheus metrics")
 	metricsHost := flags.String("metrics-host", "", "optional additional hostname accepted by the loopback metrics listener")
@@ -112,6 +115,14 @@ func runDevicePortal(args []string) error {
 	if flags.NArg() != 0 || *dhtPort < 1 || *dhtPort > 65535 ||
 		*enrollPort < 1 || *enrollPort > 65535 || *dhtPort == *enrollPort || *peerPort < 0 || *peerPort > 65535 {
 		return errors.New("provide valid distinct discovery and enrollment ports and a valid QUIC port")
+	}
+	var publicDirectory *meshregistry.Client
+	if strings.TrimSpace(*publicDirectoryURL) != "" {
+		configured, err := meshregistry.NewClient(*publicDirectoryURL)
+		if err != nil {
+			return fmt.Errorf("public mesh directory: %w", err)
+		}
+		publicDirectory = configured
 	}
 	var containerQUIC string
 	var containerPort int
@@ -197,7 +208,7 @@ func runDevicePortal(args []string) error {
 	if *mlxScript != "" {
 		rt.Script = *mlxScript
 	}
-	d := &devicePortal{ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
+	d := &devicePortal{publicDirectory: publicDirectory, ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 	d.runtimeOptions = runtimeOptions(ctx, rt)

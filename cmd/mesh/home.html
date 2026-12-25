@@ -24,6 +24,7 @@
       {{if and (not .Details) (not .JoiningWorker)}}
       <div class="actions">
         {{if .CreateURL}}<a class="button" href="{{.CreateURL}}">Create cluster</a>{{end}}
+        {{if .Discover}}<a class="button secondary" href="/discover">Discover meshes</a>{{end}}
         {{if .JoinURL}}<a class="button secondary" href="{{.JoinURL}}">Join cluster</a>{{end}}
       </div>
       {{end}}
@@ -67,6 +68,7 @@
     {{else}}
       <div class="stack">
       {{if .Control.Path}}<div class="actions">{{template "cluster-control" .Control}}</div>{{end}}
+      {{if .PublicListing}}<div class="actions"><a class="button secondary" href="/cluster/discovery">Public directory</a></div>{{end}}
       {{if .WireGuardIP}}<p>WireGuard address <code>{{.WireGuardIP}}</code></p>{{end}}
       {{if .Tools.Coverage}}
       <div class="action-grid">

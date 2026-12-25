@@ -12,5 +12,7 @@
 !docker/
 !docker/worker/
 !docker/worker/Dockerfile
+!docker/mesh-directory/
+!docker/mesh-directory/Dockerfile
 **/__pycache__/
 **/.DS_Store
