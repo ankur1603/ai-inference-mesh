@@ -10,8 +10,16 @@ Set `MESH_PUBLIC_DIRECTORY_URL` in the Mesh portal process environment, or launc
 
 ## Publish and discover
 
-1. On the owner device, open the details for a cluster created in **Public** mode and choose **Public directory**. Write a short description, choose mesh purposes, and optionally set a primary purpose for each model. Choose **Publish listing** when ready. The listing stays visible for 24 hours after the last publish or refresh. Choose **Refresh listing** to update its public details and start another 24-hour period, or **Withdraw listing** to remove it immediately. Expiry removes the directory entry. It does not change the cluster, existing memberships, or model serving. The owner’s saved description and tags are available at the next publish.
+1. On the owner device, open the details for a cluster created in **Public** mode and choose **Public directory**. Write a short description, choose mesh purposes, and optionally set a primary purpose for each model. Choose **Publish listing** when ready. This enables automatic renewal. Choose **Update listing** to edit the details or **Withdraw listing** to turn discovery off.
 2. On another device, open **Clusters → Discover meshes**. Filter by a purpose such as Coding or Document Q&A. Meshes match if the owner tagged the mesh or one of its models with that purpose. Expand an entry to see its catalog aliases, model tags, and cluster ID. A search shows up to 100 recent matches.
 3. Get an invite from the owner, then import it and verify the cluster ID using the existing enrollment flow.
+
+## Renewal and expiry
+
+Publishing saves the owner's opt-in on the device. While the owner service is running a public cluster, Mesh renews the signed listing every 12 hours. Each successful renewal extends its expiry to 24 hours. Mesh checks when the owner service starts and retries failed updates with backoff. A model's readiness does not affect renewal.
+
+If the owner is offline or asleep for more than 24 hours after the latest publication, the entry expires. Mesh publishes it again when the owner service and directory are reachable, provided discovery is still enabled. Expiry only removes the directory entry. Existing memberships and model serving are independent.
+
+Withdrawing or changing the cluster to private disables renewal. Mesh retries the withdrawal when it can reach the directory. The previous listing expires on its own if the directory remains unreachable. An owner's locally saved description and tags remain available for a later publish.
 
 Invites, enrollment tokens, device credentials, seed addresses and WireGuard settings stay out of the directory. The owner signs the listing and its withdrawal. The directory and browsing client check the signature and expiry. The first version uses invite-based joining. Public admission rules, resource-based join checks and enrollment from a directory entry are tracked in #19.

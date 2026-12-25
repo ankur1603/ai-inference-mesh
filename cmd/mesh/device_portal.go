@@ -55,6 +55,8 @@ type ownerSettings struct {
 
 type devicePortal struct {
 	publicDirectory                     *meshregistry.Client
+	publicListingMu                     sync.Mutex
+	publicListingWake                   chan struct{}
 	ownerCompanion, tunnelError         string
 	provisioning                        bool
 	ctx                                 context.Context
@@ -208,7 +210,7 @@ func runDevicePortal(args []string) error {
 	if *mlxScript != "" {
 		rt.Script = *mlxScript
 	}
-	d := &devicePortal{publicDirectory: publicDirectory, ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
+	d := &devicePortal{publicDirectory: publicDirectory, publicListingWake: make(chan struct{}, 1), ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 	d.runtimeOptions = runtimeOptions(ctx, rt)
@@ -225,8 +227,14 @@ func runDevicePortal(args []string) error {
 	}
 	go d.retryOwnerTunnel()
 	go d.renewOwner()
+	listingDone := make(chan struct{})
+	go func() {
+		defer close(listingDone)
+		d.maintainPublicListing()
+	}()
 	defer func() {
 		stop()
+		<-listingDone
 		d.mu.Lock()
 		done := d.done
 		d.mu.Unlock()
@@ -850,6 +858,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 		d.mu.Lock()
 		d.members, d.starting = members, false
+		d.wakePublicListing()
 		d.readPeerLogs = func(ctx context.Context, peerID string) ([]telemetry.NodeLogEntry, error) {
 			return node.ReadNodeLogs(ctx, author, store.Descriptor, peerID)
 		}

@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -33,18 +34,30 @@ type PublicListingDetails struct {
 	ModelTags   map[string]string `json:"model_tags,omitempty"`
 }
 
-func ReadPublicListingDetails(dir string) (PublicListingDetails, error) {
-	var details PublicListingDetails
-	raw, err := readRecord(filepath.Join(dir, publicListingDetailsFile))
-	if err != nil {
-		return details, err
-	}
-	err = json.Unmarshal(raw, &details)
-	return details, err
+// PublicListingSettings is local owner state. The embedded fields keep previously
+// saved descriptions and tags readable without automatically opting them in.
+type PublicListingSettings struct {
+	PublicListingDetails
+	Enabled         bool      `json:"enabled,omitempty"`
+	WithdrawPending bool      `json:"withdraw_pending,omitempty"`
+	RenewedAt       time.Time `json:"renewed_at,omitzero"`
 }
 
-func (listing PublicListing) SaveDetails(dir string) error {
-	raw, err := encode(listing.Body.Details)
+func ReadPublicListingSettings(dir string) (PublicListingSettings, error) {
+	var settings PublicListingSettings
+	raw, err := readRecord(filepath.Join(dir, publicListingDetailsFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return settings, nil
+	}
+	if err != nil {
+		return settings, err
+	}
+	err = json.Unmarshal(raw, &settings)
+	return settings, err
+}
+
+func WritePublicListingSettings(dir string, settings PublicListingSettings) error {
+	raw, err := encode(settings)
 	if err != nil {
 		return err
 	}
@@ -108,8 +121,16 @@ func SignPublicListing(dir string, now time.Time, withdraw bool, details PublicL
 		if len(details.Tags) == 0 {
 			details.Tags = nil
 		}
-		if len(details.ModelTags) == 0 {
-			details.ModelTags = nil
+		// Catalog changes can remove an alias while its purpose is still in local settings.
+		modelTags := make(map[string]string)
+		for _, alias := range body.Models {
+			if tag, ok := details.ModelTags[alias]; ok {
+				modelTags[alias] = tag
+			}
+		}
+		details.ModelTags = nil
+		if len(modelTags) != 0 {
+			details.ModelTags = modelTags
 		}
 		body.Details = details
 	}

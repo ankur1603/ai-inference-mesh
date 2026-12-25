@@ -5,8 +5,8 @@ import (
 	_ "embed"
 	"errors"
 	"html/template"
+	"log"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -22,11 +22,11 @@ var publicDiscoveryHTML string
 var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
-	Owner, Configured, CanImport, AtLimit       bool
-	Name, Token, Error, PublishedUntil, Purpose string
-	Tags, Models                                []string
-	Details                                     cluster.PublicListingDetails
-	Listings                                    []cluster.PublicListing
+	Owner, Configured, CanImport, AtLimit, Enabled, WithdrawPending, Running bool
+	Name, Token, Error, PublishedUntil, Purpose                              string
+	Tags, Models                                                             []string
+	Details                                                                  cluster.PublicListingDetails
+	Listings                                                                 []cluster.PublicListing
 }
 
 func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
@@ -94,23 +94,19 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 	for _, model := range catalog.Body.Models {
 		view.Models = append(view.Models, model.Alias)
 	}
-	details, detailsErr := cluster.ReadPublicListingDetails(d.author())
-	if detailsErr != nil && !errors.Is(detailsErr, os.ErrNotExist) {
+	settings, err := cluster.ReadPublicListingSettings(d.author())
+	if err != nil {
 		view.Error = "Could not read the saved listing details."
 		renderPublicDiscovery(w, http.StatusInternalServerError, view)
 		return
 	}
-	view.Details = details
+	view.Details, view.Enabled, view.WithdrawPending = settings.PublicListingDetails, settings.Enabled, settings.WithdrawPending
+	_, _, view.Running = d.publicListingEligibility()
 	item, err := d.publicDirectory.Get(r.Context(), desc.Body.ID)
 	if err == nil {
 		view.PublishedUntil = item.Body.ExpiresAt.Local().Format("02 Jan 2006, 15:04 MST")
-		if errors.Is(detailsErr, os.ErrNotExist) {
-			view.Details = item.Body.Details
-		}
 	} else if !errors.Is(err, meshregistry.ErrNotFound) {
-		view.Error = "Could not check the listing in the public directory."
-		renderPublicDiscovery(w, http.StatusBadGateway, view)
-		return
+		view.Error = "Could not check whether the listing is visible in the public directory."
 	}
 	renderPublicDiscovery(w, http.StatusOK, view)
 }
@@ -141,20 +137,38 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 			details.ModelTags[alias] = tag
 		}
 	}
-	item, err := cluster.SignPublicListing(d.author(), time.Now(), action == "withdraw", details)
+	d.publicListingMu.Lock()
+	defer d.publicListingMu.Unlock()
+	_, public, running := d.publicListingEligibility()
+	if !public {
+		http.NotFound(w, r)
+		return
+	}
+	settings, err := cluster.ReadPublicListingSettings(d.author())
 	if err != nil {
-		http.Error(w, "Could not prepare the listing. Use a one-line description of up to 300 bytes and select purposes for current catalog models.", http.StatusUnprocessableEntity)
+		http.Error(w, "Could not read the saved listing settings.", http.StatusInternalServerError)
 		return
 	}
-	if action == "publish" {
-		if err := item.SaveDetails(d.author()); err != nil {
-			http.Error(w, "Could not save the listing details.", http.StatusInternalServerError)
-			return
+	withdraw := action == "withdraw"
+	item, err := cluster.SignPublicListing(d.author(), time.Now(), withdraw, details)
+	if err != nil {
+		http.Error(w, "Could not prepare the listing. Check the cluster identity and use a one-line description of up to 300 bytes.", http.StatusUnprocessableEntity)
+		return
+	}
+	settings.Enabled, settings.WithdrawPending = !withdraw, withdraw
+	settings.RenewedAt = time.Time{}
+	if !withdraw {
+		settings.PublicListingDetails = item.Body.Details
+	}
+	if err := cluster.WritePublicListingSettings(d.author(), settings); err != nil {
+		http.Error(w, "Could not save the listing settings.", http.StatusInternalServerError)
+		return
+	}
+	if withdraw || running {
+		if err := d.sendPublicListing(r.Context(), settings, item); err != nil {
+			log.Printf("public mesh listing: %v", err)
+			d.wakePublicListing()
 		}
-	}
-	if err := d.publicDirectory.Publish(r.Context(), item); err != nil {
-		http.Error(w, "The directory could not apply this change. Open Public directory to try again.", http.StatusBadGateway)
-		return
 	}
 	http.Redirect(w, r, "/cluster/discovery", http.StatusSeeOther)
 }

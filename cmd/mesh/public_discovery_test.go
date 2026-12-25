@@ -89,6 +89,7 @@ func TestPublicDiscoveryPages(t *testing.T) {
 		t.Fatalf("private owner could access publication endpoint: %d", result.Code)
 	}
 	d.owner.Mode = "public"
+	d.members = http.NotFoundHandler()
 	if result := req(http.MethodGet, "/cluster/discovery", ""); result.Code != http.StatusOK ||
 		!strings.Contains(result.Body.String(), "Publish listing") ||
 		!strings.Contains(result.Body.String(), "model-purpose:test-model") {
@@ -100,8 +101,8 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	if result := req(http.MethodPost, "/cluster/discovery", d.token); result.Code != http.StatusSeeOther {
 		t.Fatalf("publication failed: %d, %s", result.Code, result.Body)
 	}
-	saved, err := cluster.ReadPublicListingDetails(d.author())
-	if err != nil || saved.ModelTags["test-model"] != "Coding" {
+	saved, err := cluster.ReadPublicListingSettings(d.author())
+	if err != nil || !saved.Enabled || saved.RenewedAt.IsZero() || saved.ModelTags["test-model"] != "Coding" {
 		t.Fatalf("saved listing details: %+v, %v", saved, err)
 	}
 }

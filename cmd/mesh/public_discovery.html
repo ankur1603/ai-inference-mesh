@@ -22,8 +22,15 @@
     {{else if .Owner}}
       <section class="action-card">
         <h2>{{.Name}}</h2>
-        <p>List this mesh for 24 hours. Refresh the listing to extend it. People still need an invite to join.</p>
+        <p>Mesh renews this listing every 12 hours while the cluster is running and the directory is reachable. People still need an invite to join.</p>
         {{if .PublishedUntil}}<p role="status">Listed until {{.PublishedUntil}}</p>{{else if not .Error}}<p role="status">Unlisted</p>{{end}}
+        {{if .WithdrawPending}}
+          <p role="status">Automatic renewal is off. Mesh will withdraw the listing when the directory is reachable.</p>
+        {{else if .Enabled}}
+          {{if not .Running}}<p role="status">Renewal is paused until the cluster starts.</p>
+          {{else if not .PublishedUntil}}<p role="status">Automatic renewal is enabled. Mesh will publish when the directory is reachable.</p>
+          {{else}}<p role="status">Automatic renewal is enabled.</p>{{end}}
+        {{end}}
         <form class="stack" method="post" action="/cluster/discovery">
           <input type="hidden" name="token" value="{{.Token}}">
           <label>What is this mesh for?
@@ -51,8 +58,8 @@
           </details>
           {{end}}
           <div class="actions">
-            <button name="action" value="publish">{{if .PublishedUntil}}Refresh listing{{else}}Publish listing{{end}}</button>
-            {{if .PublishedUntil}}<button class="secondary" name="action" value="withdraw">Withdraw listing</button>{{end}}
+            <button name="action" value="publish">{{if .Enabled}}Update listing{{else}}Publish listing{{end}}</button>
+            {{if or .Enabled .PublishedUntil}}<button class="secondary" name="action" value="withdraw">Withdraw listing</button>{{end}}
           </div>
         </form>
       </section>
