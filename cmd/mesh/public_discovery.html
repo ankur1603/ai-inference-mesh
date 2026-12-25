@@ -112,7 +112,7 @@
       </form>
       {{if .HasPublicJoin}}<p><a href="/discover/join">View your public join request</a></p>{{end}}
       {{if .Listings}}
-      <p>Open Join options where available, or import an invite from the owner.</p>
+      <p>Choose Join mesh to check the mesh’s enrollment requirements, or import an invite from the owner.</p>
       {{if .CanImport}}<p><a class="button secondary" href="/enroll">Import an invite</a></p>{{end}}
       <div class="action-grid">
         {{range $mesh := .Listings}}
@@ -120,7 +120,7 @@
           <h2>{{.Body.Name}}</h2>
           {{if .Body.Details.Description}}<p>{{.Body.Details.Description}}</p>{{end}}
           <p>{{if eq .Body.Details.InviteRequests "accepting"}}Accepting new members by invite{{else if eq .Body.Details.InviteRequests "paused"}}New member requests paused{{else}}Ask the owner about joining{{end}}</p>
-          {{if and $.CanPublicJoin (eq .Body.Details.InviteRequests "accepting")}}<p><a class="button secondary" href="/discover/join?cluster={{.Body.ClusterID}}">Join options</a></p>{{end}}
+          {{if and $.CanPublicJoin (eq .Body.Details.InviteRequests "accepting")}}<p><a class="button secondary" href="/discover/join?cluster={{.Body.ClusterID}}">Join mesh</a></p>{{end}}
           {{if .Body.PurposeTags}}
           <p>{{range .Body.PurposeTags}}<a class="pill" href="/discover?purpose={{.}}">{{.}}</a> {{end}}</p>
           {{end}}

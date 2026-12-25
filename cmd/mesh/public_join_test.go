@@ -86,7 +86,8 @@ func TestPublicJoinPortalConfirmsResourcesAndKeepsPendingRequest(t *testing.T) {
 	}
 
 	page := call(http.MethodGet, "/discover", nil)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), joinPageURL(id)) {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), joinPageURL(id)) ||
+		!strings.Contains(page.Body.String(), ">Join mesh</a>") {
 		t.Fatal("discover page omitted the join route")
 	}
 	path := joinPageURL(id)

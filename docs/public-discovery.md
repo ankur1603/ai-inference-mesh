@@ -14,13 +14,13 @@ Set `MESH_PUBLIC_DIRECTORY_URL` in the Mesh portal process environment, or launc
 
 1. On the owner device, open the details for a cluster created in **Public** mode and choose **Public directory**. Write a short description, choose mesh purposes, and optionally set a primary purpose for each model. Set whether you are accepting new members by invite and publish any minimum worker resources. Choose **Publish listing** when ready. This enables automatic renewal. Choose **Update listing** to edit the details or **Withdraw listing** to turn discovery off.
 2. On another device, open **Clusters → Discover meshes**. Filter by a purpose such as Coding or Document Q&A. Meshes match if the owner tagged the mesh or one of its models with that purpose. Expand an entry to see its catalog aliases, model tags, worker requirements, and cluster ID. A search shows up to 100 recent matches.
-3. Choose **Join options** to check whether the mesh allows a join request. Meshes that use invite-only enrollment continue to accept invites through **Import an invite**.
+3. Choose **Join mesh** to check whether the mesh allows a join request. Meshes that use invite-only enrollment continue to accept invites through **Import an invite**.
 
 ## Join from discovery
 
 The desktop owner must run a public cluster with managed WireGuard and deploy a directory that supports public joins. In **Public directory**, mark the mesh as accepting new members, set a private WireGuard subnet that contains the owner address, and choose the maximum number of approved public devices. The default limit is eight. Leave the subnet empty to use invitations only. Choose **New member requests paused** to stop accepting or approving new requests.
 
-1. On a desktop with the Mesh WireGuard companion, choose **Join options** on a listing. Confirm the device name, runtime, and memory, disk, and CPU contribution. The directory checks the listed minimums before queuing the request.
+1. On a desktop with the Mesh WireGuard companion, choose **Join mesh** on a listing. Confirm the device name, runtime, and memory, disk, and CPU contribution. The directory checks the listed minimums before queuing the request.
 2. In **Public directory → Review public join requests**, the owner approves or declines. Approval rechecks the current requirements and atomically reserves an available tunnel IP. Existing member and invitation addresses are skipped. If the pool or device limit is full, the request stays pending.
 3. The applicant's portal receives an encrypted single-device invitation and continues the normal WireGuard and membership setup. An operating-system administrator prompt can still be required. The owner service automatically delivers the WireGuard grant for the previously approved request.
 

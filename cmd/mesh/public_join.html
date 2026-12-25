@@ -65,7 +65,7 @@
         </label>
         <button name="action" value="send">Send join request</button>
       </form>
-    {{else if not .Error}}
+    {{else if and (not .Error) (not .State)}}
       <p>Directory joining is unavailable for this mesh or device. Ask the owner about an invite.</p>
     {{end}}
   </main>

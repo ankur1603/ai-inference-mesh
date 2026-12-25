@@ -189,6 +189,16 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 	}
 	enabled, policyErr := d.publicDirectory.JoinEnabled(r.Context(), id)
 	view.CanSubmit = policyErr == nil && enabled && details.InviteRequests == "accepting" && len(view.Runtimes) > 0
+	switch {
+	case details.InviteRequests == "paused":
+		view.State = "The owner has paused new member requests."
+	case errors.Is(policyErr, meshregistry.ErrNotFound) || (policyErr == nil && !enabled):
+		view.State = "This mesh uses invite-based enrollment. Ask the owner for an invite."
+	case policyErr != nil:
+		view.Error = "The directory could not check this mesh’s join settings. Try again."
+	case len(view.Runtimes) == 0:
+		view.State = "This device does not have a runtime that meets the mesh’s requirements."
+	}
 	if !view.CanSubmit || r.Method != http.MethodPost {
 		renderPublicJoin(w, http.StatusOK, view)
 		return
