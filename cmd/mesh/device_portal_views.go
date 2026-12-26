@@ -67,6 +67,11 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
 	view := d.clusterView(r.Host)
+	if view.Status && r.URL.Query().Get("dashboard") == "1" {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/catalog/status", http.StatusSeeOther)
+		return
+	}
 	view.Discover = true
 	if d.managedUnavailable {
 		view.ManagedError = "The saved-cluster service could not start. Check the Mesh portal log."

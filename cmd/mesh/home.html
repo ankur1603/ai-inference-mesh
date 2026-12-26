@@ -49,7 +49,10 @@
             {{if .Role}}<span class="muted">{{.Role}}</span>{{end}}
           </div>
           {{template "cluster-state" .}}
-          <div class="actions">{{template "cluster-control" .Control}}</div>
+          <div class="actions">
+            {{if .Status}}{{template "cluster-status-link" .Tools.Coverage}}{{end}}
+            {{template "cluster-control" .Control}}
+          </div>
           {{if .Status}}{{template "cluster-access" .Tools}}{{end}}
         </li>
         {{end}}
@@ -57,7 +60,10 @@
         <li class="cluster-row">
           <div class="cluster-row-name"><a href="{{.URL}}">{{.Name}}</a><span class="muted">{{.Role}}</span></div>
           <span class="pill{{if .Online}} online{{end}}" role="status">{{.Status}}</span>
-          <div class="actions">{{template "cluster-control" .Control}}</div>
+          <div class="actions">
+            {{if .Online}}{{template "cluster-status-link" .Tools.Coverage}}{{end}}
+            {{template "cluster-control" .Control}}
+          </div>
           {{if .Online}}{{template "cluster-access" .Tools}}{{end}}
         </li>
         {{end}}
@@ -67,8 +73,13 @@
       {{end}}
     {{else}}
       <div class="stack">
-      {{if .Control.Path}}<div class="actions">{{template "cluster-control" .Control}}</div>{{end}}
-      {{if .PublicListing}}<div class="actions"><a class="button secondary" href="/cluster/discovery">Public directory</a></div>{{end}}
+      {{if or .Tools.Coverage .Control.Path .PublicListing}}
+      <div class="actions">
+        {{template "cluster-status-link" .Tools.Coverage}}
+        {{template "cluster-control" .Control}}
+        {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
+      </div>
+      {{end}}
       {{if .WireGuardIP}}<p>WireGuard address <code>{{.WireGuardIP}}</code></p>{{end}}
       {{if .Tools.Coverage}}
       <div class="action-grid">
@@ -92,7 +103,7 @@
         <section class="action-card">
           <h2>Test chat</h2>
           <p>Send a message to a model with a complete serving route.</p>
-          <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}?view=chat">Open chat</a>{{if .Tools.Catalog}}<a href="{{.Tools.Coverage}}">Cluster status</a>{{end}}</div>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}?view=chat">Open chat</a></div>
         </section>
       </div>
       {{end}}
@@ -168,13 +179,15 @@
   </main>
 </body>
 </html>
+{{define "cluster-status-link"}}
+  {{if .}}<a class="button" href="{{.}}">Cluster status</a>{{end}}
+{{end}}
 {{define "cluster-access"}}
   {{if .API}}
   <div class="cluster-access">
     <div class="cluster-access-main">
       <div class="cluster-api"><span>OpenAI API base URL</span><code>{{.API}}</code></div>
       <div class="actions cluster-access-links">
-        {{if .Coverage}}<a class="button" href="{{.Coverage}}">Open overview</a>{{end}}
         <a href="{{.API}}/models">View model list</a>
         {{if .Grafana}}<a href="{{.Grafana}}">Open Grafana</a>{{end}}
       </div>

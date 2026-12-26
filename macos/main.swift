@@ -505,7 +505,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openPortal() {
-        if let portal, child?.isRunning == true { NSWorkspace.shared.open(portal) }
+        if let portal, child?.isRunning == true,
+           let dashboard = URL(string: "/?dashboard=1", relativeTo: portal)?.absoluteURL {
+            NSWorkspace.shared.open(dashboard)
+        }
     }
     @objc private func showLogs() {
         let path = oldAgent ? home.appendingPathComponent("Library/Application Support/AI Inference Mesh/device/lan-login.log") : log
