@@ -106,7 +106,69 @@ func TestBenchmarkToolReplies(t *testing.T) {
 			}
 			sse := exchange(t, definitions+`,"stream":true`, replies[tc.fixture], "stop", 200)
 			if !strings.Contains(sse, `"finish_reason":"tool_calls"`) || !strings.Contains(sse, `"index":0`) ||
-				strings.Contains(sse, `"content"`) || strings.Count(sse, `"type":"function"`) != tc.count {
+				strings.Contains(sse, `\u003ctool_call`) || strings.Count(sse, `"type":"function"`) != tc.count {
+				t.Fatal(sse)
+			}
+		})
+	}
+}
+
+func TestToolTurnStreamsProseBeforeFinish(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, finish string
+		tagged               bool
+	}{
+		{"ordinary text", " Then explain the result.", "stop", true},
+		{"split tool marker", "\n" + testCall, "tool_calls", false},
+		{"literal fenced example", "\n" + "```xml\n" + testCall + "\n```", "stop", true},
+		{"tool marker in a text-only answer", "\n" + testCall, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prose = "I'll inspect the fixture."
+			out := httptest.NewRecorder()
+			attempts := 0
+			api := New("test-model", generatorFunc(func(_ context.Context, _ inference.Request, emit func(inference.Event) error) error {
+				attempts++
+				if tc.tagged {
+					for _, piece := range []string{"  <mesh_", "answer>\n"} {
+						if err := emit(inference.Event{Text: piece}); err != nil {
+							return err
+						}
+						if out.Flushed {
+							t.Fatal("private answer marker was streamed")
+						}
+					}
+				}
+				if err := emit(inference.Event{Text: prose}); err != nil {
+					return err
+				}
+				if out.Flushed != tc.tagged {
+					t.Fatalf("unexpected flush state for tagged=%v", tc.tagged)
+				}
+				for _, ch := range tc.suffix {
+					if err := emit(inference.Event{Text: string(ch)}); err != nil {
+						return err
+					}
+				}
+				return emit(inference.Event{FinishReason: "stop", PromptTokens: 10, CompletionTokens: 20})
+			}))
+			body := `{"model":"test-model","messages":[{"role":"user","content":"read"}],"stream":true,` + toolDefinition + `}`
+			req := httptest.NewRequest("POST", "http://localhost/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			api.ServeHTTP(out, req)
+			sse := out.Body.String()
+			if attempts != 1 || strings.Contains(sse, "mesh_answer") ||
+				strings.Contains(sse, prose) != tc.tagged {
+				t.Fatalf("attempts=%d: %s", attempts, sse)
+			}
+			if tc.finish == "" {
+				if !strings.Contains(sse, `"code":"generation_failed"`) || strings.Contains(sse, "[DONE]") {
+					t.Fatal(sse)
+				}
+			} else if !strings.Contains(sse, `"finish_reason":"`+tc.finish+`"`) || !strings.Contains(sse, "[DONE]") {
+				t.Fatal(sse)
+			}
+			if tc.finish != "stop" && strings.Contains(sse, `\u003ctool_call`) {
 				t.Fatal(sse)
 			}
 		})
@@ -241,9 +303,22 @@ func TestHarnessClients(t *testing.T) {
 		last := r.Messages[len(r.Messages)-1].Content
 		answer := "I'll inspect the fixture.\n\n" + testCall
 		if strings.Contains(last, "<tool_response>") && strings.Contains(last, "fixture_753") {
-			answer = "fixture_753"
+			if strings.Contains(r.Messages[0].Content, answerMarker) {
+				if err := emit(inference.Event{Text: openAnswer + "fixture_"}); err != nil {
+					return err
+				}
+				answer = "753"
+			} else {
+				answer = "fixture_753"
+			}
 		} else if !strings.Contains(r.Messages[0].Content, `called "glob"`) {
 			answer = strings.Replace(testCall, "read_fixture", "glob", 1)
+		} else {
+			prose, call, _ := strings.Cut(answer, openCall)
+			if err := emit(inference.Event{Text: prose}); err != nil {
+				return err
+			}
+			answer = openCall + call
 		}
 		return emit(inference.Event{Text: answer, FinishReason: "stop", PromptTokens: 10, CompletionTokens: 3})
 	})))

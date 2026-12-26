@@ -198,7 +198,7 @@ func (api *API) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	telemetry.SetModel(r.Context(), request.Model)
-	plan := &chatPlan{backend: generator}
+	plan := &chatPlan{backend: generator, streamText: request.Stream}
 	generation, err := request.generation(plan)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid_request", err.Error())

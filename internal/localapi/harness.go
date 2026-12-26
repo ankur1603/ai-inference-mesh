@@ -106,6 +106,7 @@ type chatPlan struct {
 	required, single, object bool
 	schema                   *jsonschema.Schema
 	calls                    []toolCall
+	streamText               bool
 }
 
 func (p *chatPlan) prepare(r chatRequest) ([]inference.Message, error) {
@@ -216,11 +217,16 @@ func (p *chatPlan) instructions(r chatRequest) (string, error) {
 			return "", errors.New("unsupported response_format")
 		}
 	}
+	if p.canStreamAnswer() {
+		prompt += "\nWhen giving a text-only answer, begin with " + answerMarker + " followed by a newline, then write the answer without a closing tag. Never use this marker on a turn that calls a tool."
+	}
 	return prompt, nil
 }
 
 const openCall = "<tool_call>"
 const closeCall = "</tool_call>"
+const answerMarker = "<mesh_answer>"
+const openAnswer = answerMarker + "\n"
 
 type invocation struct {
 	Name      string          `json:"name"`
@@ -365,11 +371,18 @@ func (p *chatPlan) Generate(ctx context.Context, r inference.Request, emit func(
 	return err
 }
 
-// Tool-enabled turns can end in a call even when they start with prose. Hold
-// the turn until we can distinguish a complete call suffix from ordinary text.
+func (p *chatPlan) canStreamAnswer() bool {
+	return p.streamText && len(p.allowed) > 0 && !p.required && p.schema == nil && !p.object
+}
+
+// Stream explicitly text-only answers. Older models may emit untagged prose
+// before a call, so keep those turns buffered for clients that stop on text.
 func (p *chatPlan) generateTurn(ctx context.Context, r inference.Request, emit func(inference.Event) error) error {
 	structured := p.schema != nil || p.object
 	var buf strings.Builder
+	canStream := p.canStreamAnswer()
+	answerStart, sent := 0, 0
+	hold := false
 	done := false
 	err := p.backend.Generate(ctx, r, func(e inference.Event) error {
 		if done {
@@ -380,10 +393,37 @@ func (p *chatPlan) generateTurn(ctx context.Context, r inference.Request, emit f
 		if buf.Len() > 2<<20 {
 			return errInvalidOutput
 		}
+		answer := buf.String()
+		if canStream && answerStart == 0 {
+			start := strings.TrimLeftFunc(answer, unicode.IsSpace)
+			if strings.HasPrefix(start, openAnswer) {
+				answerStart = len(answer) - len(start) + len(openAnswer)
+				sent = answerStart
+			} else if !strings.HasPrefix(openAnswer, start) {
+				canStream = false
+			}
+		}
+		if answerStart != 0 {
+			if done {
+				if callSuffixStart(answer[answerStart:]) >= 0 {
+					return errInvalidOutput
+				}
+				e.Text = answer[sent:]
+				return emit(e)
+			}
+			if !hold {
+				var text string
+				text, hold = toolTextPrefix(answer[sent:])
+				if text != "" {
+					sent += len(text)
+					return emit(inference.Event{Text: text})
+				}
+			}
+			return nil
+		}
 		if !done {
 			return nil
 		}
-		answer := buf.String()
 		start := callSuffixStart(answer)
 		if len(p.allowed) > 0 && start >= 0 {
 			prefix := strings.TrimRightFunc(answer[:start], unicode.IsSpace)
@@ -403,14 +443,13 @@ func (p *chatPlan) generateTurn(ctx context.Context, r inference.Request, emit f
 				return err
 			}
 			p.calls = calls
-			// Some clients treat streamed assistant text as a completed
-			// answer even if the same turn also contains tool calls.
+			// Some clients finalize a streamed text result before later calls.
 			e.Text, e.FinishReason = "", "tool_calls"
 		} else {
 			if p.required || structured && (e.FinishReason != "stop" || !validJSON(strings.TrimSpace(answer), p.object, p.schema)) {
 				return errInvalidOutput
 			}
-			e.Text = buf.String()
+			e.Text = answer
 		}
 		return emit(e)
 	})

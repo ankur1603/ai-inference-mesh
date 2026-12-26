@@ -24,6 +24,20 @@ func (e *toolRetryError) Error() string {
 
 func (e *toolRetryError) Unwrap() error { return e.cause }
 
+// A full opener can begin a call suffix, and a partial opener can span chunks.
+// The final parser handles examples and Markdown fences in the buffered suffix.
+func toolTextPrefix(text string) (safe string, hold bool) {
+	if start := strings.Index(text, openCall); start >= 0 {
+		return text[:start], true
+	}
+	for size := min(len(text), len(openCall)-1); size > 0; size-- {
+		if strings.HasSuffix(text, openCall[:size]) {
+			return text[:len(text)-size], false
+		}
+	}
+	return text, false
+}
+
 // A call begins on its own line outside Markdown code fences. Inline tags,
 // quoted lines, and indented code are ordinary assistant text.
 func callSuffixStart(answer string) int {
