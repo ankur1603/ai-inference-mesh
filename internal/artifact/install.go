@@ -75,6 +75,14 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 	})
 }
 
+type verifiedCacheOnlyKey struct{}
+
+// WithVerifiedCacheOnly allows reuse of a validated cache entry, without
+// downloading, evicting, or replacing the entry on a miss.
+func WithVerifiedCacheOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, verifiedCacheOnlyKey{}, true)
+}
+
 func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget, payload int64, resumable bool, policy []CachePolicy,
 	verify func(string) error, prepare func(string, int64) error) (string, error) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
@@ -87,6 +95,19 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	defer lock.Close()
 	if err := filelock.Acquire(ctx, lock); err != nil {
 		return "", err
+	}
+	if ctx.Value(verifiedCacheOnlyKey{}) == true {
+		if needed > budget {
+			return "", errors.New("stage exceeds the artifact cache disk budget")
+		}
+		telemetry.Placement(ctx, telemetry.PlacementVerifying)
+		target := filepath.Join(cache, key+"-"+stageDir(rank))
+		if err := verify(target); err != nil {
+			return "", fmt.Errorf("verified stage cache required: %w", err)
+		}
+		telemetry.ArtifactStart(ctx, 0)
+		telemetry.Event(ctx, "placement.cache_hit", telemetry.Int("rank", rank))
+		return target, nil
 	}
 	entries, err := os.ReadDir(cache)
 	if err != nil {

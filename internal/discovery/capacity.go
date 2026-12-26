@@ -53,20 +53,34 @@ func (n *Node) advertiseCapacity(ctx context.Context, kind string, offer func(co
 	}()
 }
 
+type CapacityProvider struct {
+	Peer  string
+	Offer placement.Offer
+}
+
 func (n *Node) CapacityOffers(ctx context.Context) []placement.Offer {
-	var offers []placement.Offer
+	providers := n.CapacityProviders(ctx)
+	offers := make([]placement.Offer, 0, len(providers))
+	for _, provider := range providers {
+		offers = append(offers, provider.Offer)
+	}
+	return offers
+}
+
+func (n *Node) CapacityProviders(ctx context.Context) []CapacityProvider {
+	var offers []CapacityProvider
 	for _, kind := range []string{"1", "middle-1"} {
 		key := n.capacityKey(kind)
 		valid := func(o placement.Offer) bool { return o.Valid() && o.MiddleOnly() == (kind == "middle-1") }
 		if value, ok := n.capacity.Load(key.String()); ok {
 			if offer, err := value.(func(context.Context) (placement.Offer, error))(ctx); err == nil && valid(offer) {
-				offers = append(offers, offer)
+				offers = append(offers, CapacityProvider{Peer: n.ID(), Offer: offer})
 			}
 		}
 		for _, response := range n.providerResponses(ctx, key, 64) {
 			var offer placement.Offer
 			if json.Unmarshal([]byte(response.value), &offer) == nil && valid(offer) {
-				offers = append(offers, offer)
+				offers = append(offers, CapacityProvider{Peer: response.id.String(), Offer: offer})
 			}
 		}
 	}

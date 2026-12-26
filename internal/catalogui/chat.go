@@ -27,6 +27,7 @@ func Pages(editor, status http.Handler, config AccessConfig) http.Handler {
 	mux := http.NewServeMux()
 	if editor != nil {
 		mux.Handle("/catalog", editor)
+		mux.Handle("GET /catalog/placement", editor)
 	}
 	mux.Handle("GET /catalog/status", status)
 	mux.HandleFunc("GET /catalog/app.css", ServeAppCSS)

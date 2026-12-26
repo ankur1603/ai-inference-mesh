@@ -54,31 +54,49 @@ type idleResult struct {
 	allow bool
 }
 
-type stageSupervisor struct {
-	worker  stageWorker
-	plan    provisioner
-	control *stageControl
-	host    *placement.Host
-	limit   int
-	budget  int64
-	used    atomic.Int64
-	idle    time.Duration
-	active  map[discovery.Stage]*managedStage
-	cold    map[discovery.Stage]func()
-	evicted map[discovery.Stage]func()
-	retry   map[discovery.Stage]time.Time
-	wanted  map[discovery.Stage]time.Time
-	wakes   chan discovery.Stage
+type stageWake struct {
+	stage     discovery.Stage
+	cacheOnly bool
+}
 
-	selecting     context.CancelFunc
-	selection     chan stageSelection
-	events        chan stageEvent
-	idleCheck     chan idleResult
-	checking      bool
-	offer         placement.WorkerOffer
-	nextTry       time.Time
-	lastCacheTrim time.Time
-	workers       sync.WaitGroup
+type stageHandoffRequest struct {
+	ctx     context.Context
+	handoff cluster.StageHandoff
+	result  chan error
+}
+
+type stageSupervisor struct {
+	worker     stageWorker
+	plan       provisioner
+	control    *stageControl
+	host       *placement.Host
+	limit      int
+	budget     int64
+	used       atomic.Int64
+	freeStages atomic.Int64
+	freeCache  atomic.Int64
+	idle       time.Duration
+	active     map[discovery.Stage]*managedStage
+	cold       map[discovery.Stage]func()
+	evicted    map[discovery.Stage]func()
+	retry      map[discovery.Stage]time.Time
+	wanted     map[discovery.Stage]time.Time
+	cacheOnly  map[discovery.Stage]bool
+	handedOff  map[discovery.Stage]bool
+	wakes      chan stageWake
+	handoffs   chan stageHandoffRequest
+
+	selecting      context.CancelFunc
+	selection      chan stageSelection
+	events         chan stageEvent
+	idleCheck      chan idleResult
+	checking       bool
+	offer          placement.WorkerOffer
+	nextTry        time.Time
+	lastCacheTrim  time.Time
+	lastCacheOffer time.Time
+	lastColdScan   time.Time
+	workers        sync.WaitGroup
 }
 
 func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stageControl, limit int, offer placement.WorkerOffer) error {
@@ -98,8 +116,10 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
 		active: make(map[discovery.Stage]*managedStage), cold: make(map[discovery.Stage]func()),
 		evicted: make(map[discovery.Stage]func()), retry: make(map[discovery.Stage]time.Time),
-		wanted: make(map[discovery.Stage]time.Time), wakes: make(chan discovery.Stage, 32),
+		wanted: make(map[discovery.Stage]time.Time), cacheOnly: make(map[discovery.Stage]bool), handedOff: make(map[discovery.Stage]bool),
+		wakes: make(chan stageWake, 32), handoffs: make(chan stageHandoffRequest),
 		selection: make(chan stageSelection), events: make(chan stageEvent), idleCheck: make(chan idleResult), offer: offer}
+	s.freeCache.Store(-1)
 	if w.backend == "mlx" || p.middleOnly {
 		w.advertiseRuntime(ctx, p, func(ctx context.Context) (placement.Offer, error) {
 			remaining := max(0, s.budget-s.used.Load())
@@ -113,7 +133,11 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 				slots = limit
 			}
 			offer.DualEndpoint = w.backend == "mlx" && slots >= 2 && s.used.Load() == 0
-
+			if spare := s.freeCache.Load(); w.backend == "mlx" && spare >= 0 {
+				offer.Fleet = &placement.FleetCapacity{
+					MemoryBytes: offer.Memory, CacheBytes: min(offer.Disk, spare), Sessions: s.freeStages.Load(),
+				}
+			}
 			return offer, err
 		})
 	}
@@ -121,10 +145,34 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 }
 
 func (s *stageSupervisor) run(ctx context.Context) error {
+	stopHandoffs := s.plan.node.ServeStageHandoffs(s.plan.store.Descriptor, func(request context.Context, handoff cluster.StageHandoff) error {
+		work := stageHandoffRequest{request, handoff, make(chan error, 1)}
+		select {
+		case s.handoffs <- work:
+		case <-request.Done():
+			return request.Err()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		select {
+		case err := <-work.result:
+			return err
+		case <-request.Done():
+			return request.Err()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	defer stopHandoffs()
 	timer := time.NewTicker(workerReconcileInterval)
 	defer timer.Stop()
 	defer s.workers.Wait()
 	defer func() {
+		for _, stage := range s.active {
+			if stage.idleLock != nil {
+				stage.idleLock.Release()
+			}
+		}
 		for _, stop := range s.cold {
 			if stop != nil {
 				stop()
@@ -147,16 +195,31 @@ func (s *stageSupervisor) run(ctx context.Context) error {
 			s.nextTry = time.Time{}
 		case <-s.control.change:
 			s.nextTry = time.Time{}
-		case id := <-s.wakes:
+		case wake := <-s.wakes:
+			id := wake.stage
 			_, cold := s.cold[id]
 			_, evicted := s.evicted[id]
 			if (cold || evicted) && !s.control.snapshot().Paused {
+				if !wake.cacheOnly && s.cacheOnly[id] {
+					delete(s.cacheOnly, id)
+					s.nextTry = time.Time{}
+					if s.selecting != nil {
+						s.selecting()
+					}
+				}
 				if _, seen := s.wanted[id]; !seen {
 					s.wanted[id] = time.Now().Add(2 * time.Minute)
+					s.cacheOnly[id] = wake.cacheOnly
 					delete(s.retry, id)
 					s.nextTry = time.Time{}
 				}
 			}
+		case work := <-s.handoffs:
+			check, cancel := context.WithTimeout(work.ctx, 12*time.Second)
+			stop := context.AfterFunc(ctx, cancel)
+			work.result <- s.handoffStage(check, ctx, work.handoff)
+			stop()
+			cancel()
 		case selected := <-s.selection:
 			cancel := s.selecting
 			s.selecting = nil
@@ -193,10 +256,28 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 		}
 		if stage.draining && !stage.cooling {
 			delete(s.wanted, id)
+			delete(s.cacheOnly, id)
 		}
 	}
 	s.enforceStageLimit(ctx)
 	s.trimCacheIfNeeded()
+	if time.Since(s.lastCacheOffer) >= 30*time.Second {
+		s.lastCacheOffer = time.Now()
+		used, _, _, err := artifact.StageCacheDisk(s.plan.cache)
+		if err != nil {
+			s.freeCache.Store(-1)
+		} else {
+			s.freeCache.Store(max(0, s.plan.disk-used))
+		}
+	}
+	free := max(0, s.limit-len(s.active))
+	if s.selecting != nil {
+		free = max(0, free-1)
+	}
+	if paused {
+		free = 0
+	}
+	s.freeStages.Store(int64(free))
 	s.reconcileEvicted(ctx, catalog, paused)
 	for id, stop := range s.cold {
 		approved := slices.ContainsFunc(catalog.Body.Models, func(model cluster.Model) bool {
@@ -208,17 +289,27 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 			}
 			delete(s.cold, id)
 			delete(s.wanted, id)
+			delete(s.cacheOnly, id)
 		} else if paused && stop != nil {
 			stop()
 			s.cold[id] = nil
 			delete(s.wanted, id)
+			delete(s.cacheOnly, id)
 		} else if !paused && stop == nil {
 			s.cold[id] = s.advertiseCold(id)
+		}
+	}
+	for id := range s.handedOff {
+		if !slices.ContainsFunc(catalog.Body.Models, func(model cluster.Model) bool {
+			return model.Alias == id.Model && model.Bundle == id.Bundle && id.Rank < model.Stages
+		}) {
+			delete(s.handedOff, id)
 		}
 	}
 	for id, until := range s.wanted {
 		if !time.Now().Before(until) {
 			delete(s.wanted, id)
+			delete(s.cacheOnly, id)
 		}
 	}
 	s.report()
@@ -273,7 +364,14 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 		return active[id] != nil || (removed && wanted[id].IsZero())
 	}
 	p.demand = func(id discovery.Stage) bool { return !wanted[id].IsZero() }
+	cacheOnly := maps.Clone(s.cacheOnly)
+	p.cacheOnly = func(id discovery.Stage) bool { return cacheOnly[id] && !wanted[id].IsZero() }
+	handedOff := maps.Clone(s.handedOff)
 	p.accept = func(a assignment) bool {
+		id := a.stage()
+		if handedOff[id] && a.peers > 0 && !p.demand(id) {
+			return false
+		}
 		if a.hub != nil && (a.hub.Hybrid != nil || p.middleOnly) {
 			weights, state := a.memoryInputs()
 			if memory, _ := placement.StageCost(p.middleOnly, weights, state); memory > p.weights {
@@ -286,6 +384,7 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 	p.cachePolicy = protectActiveCache(p.cachePolicy, active)
 	selectionCtx, stop := context.WithCancel(ctx)
 	s.selecting = stop
+	s.freeStages.Store(int64(max(0, s.limit-len(s.active)-1)))
 	s.workers.Go(func() {
 		prepared, err := p.wait(selectionCtx)
 		select {
@@ -434,6 +533,7 @@ func (s *stageSupervisor) stageChanged(ctx context.Context, event stageEvent) {
 	if !event.ended {
 		stageDecision(ctx, id, telemetry.StageDecision{Action: "ready"})
 		stage.reg = event.reg
+		delete(s.handedOff, id)
 		if stop, cached := s.cold[id]; cached {
 			if stop != nil {
 				stop()
@@ -441,6 +541,7 @@ func (s *stageSupervisor) stageChanged(ctx context.Context, event stageEvent) {
 			delete(s.cold, id)
 		}
 		delete(s.wanted, id)
+		delete(s.cacheOnly, id)
 		delete(s.retry, id)
 		return
 	}
@@ -468,21 +569,25 @@ func (s *stageSupervisor) advertiseCold(id discovery.Stage) func() {
 }
 
 func (s *stageSupervisor) advertiseDormant(id discovery.Stage, evicted bool) func() {
-	advertise := s.plan.node.AdvertiseCold
-	if evicted {
-		advertise = s.plan.node.AdvertiseDownload
-	}
-	stop, err := advertise(id, func() bool {
+	enqueue := func(cacheOnly bool) bool {
 		if s.control.snapshot().Paused {
 			return false
 		}
 		select {
-		case s.wakes <- id:
+		case s.wakes <- stageWake{id, cacheOnly}:
 			return true
 		default:
 			return false
 		}
-	})
+	}
+	var stop func()
+	var err error
+	if evicted {
+		stop, err = s.plan.node.AdvertiseDownload(id, func() bool { return enqueue(false) })
+	} else {
+		stop, err = s.plan.node.AdvertiseColdForHandoff(id, func() bool { return enqueue(false) },
+			func() bool { return enqueue(true) })
+	}
 	if err != nil {
 		log.Printf("advertise cached stage %s/%d: %v", id.Model, id.Rank, err)
 	}
@@ -496,6 +601,10 @@ func (s *stageSupervisor) reconcileEvicted(ctx context.Context, catalog cluster.
 		return
 	}
 	seen := make(map[discovery.Stage]bool)
+	scanCold := time.Since(s.lastColdScan) >= 30*time.Second
+	if scanCold {
+		s.lastColdScan = time.Now()
+	}
 	for _, model := range cluster.StagedModels(catalog) {
 		digest := model.Bundle
 		if model.ArtifactHash != "" {
@@ -507,6 +616,19 @@ func (s *stageSupervisor) reconcileEvicted(ctx context.Context, catalog cluster.
 			}
 			id := discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank}
 			if !artifact.StageEvicted(s.plan.cache, digest, rank) {
+				if scanCold && s.active[id] == nil {
+					stop, known := s.cold[id]
+					if artifact.StageCachePresent(s.plan.cache, digest, rank) {
+						if !known {
+							s.cold[id] = nil
+						}
+					} else if known {
+						if stop != nil {
+							stop()
+						}
+						delete(s.cold, id)
+					}
+				}
 				continue
 			}
 			seen[id] = true

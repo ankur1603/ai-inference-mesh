@@ -37,7 +37,8 @@ func (e *CapacityError) Unwrap() error { return ErrCapacity }
 
 // Offer is a worker's usable capacity. Processes on one host share a Host ID.
 type Offer struct {
-	Prefill *PrefillCost `json:"prefill_cost,omitempty"`
+	Prefill *PrefillCost   `json:"prefill_cost,omitempty"`
+	Fleet   *FleetCapacity `json:"fleet_spare,omitempty"`
 	RuntimeProfile
 	HybridText bool   `json:"hybrid_text_v1,omitempty"`
 	Host       string `json:"host"`
@@ -65,7 +66,8 @@ func (o WorkerOffer) Valid() bool {
 
 func (o Offer) Valid() bool {
 	id, err := hex.DecodeString(o.Host)
-	return o.validProfile() && err == nil && len(id) == 16 && o.Memory > 0 && o.Memory <= 1<<50 &&
+	fleetValid := o.Fleet == nil || (o.Fleet.valid() && o.Fleet.MemoryBytes <= o.Memory && o.Fleet.CacheBytes <= o.Disk)
+	return fleetValid && o.validProfile() && err == nil && len(id) == 16 && o.Memory > 0 && o.Memory <= 1<<50 &&
 		o.Weights > 0 && o.Weights <= 1<<50 && o.Disk > 0 && o.Disk <= 1<<50
 }
 

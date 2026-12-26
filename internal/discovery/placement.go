@@ -96,7 +96,11 @@ func (c *StageClaim) maintain() {
 }
 
 func (c *StageClaim) announce() bool {
-	ctx, cancel := context.WithTimeout(c.ctx, 4*time.Second)
+	return c.announceWithin(c.ctx)
+}
+
+func (c *StageClaim) announceWithin(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	return c.node.dht.Provide(ctx, c.key, true) == nil
 }
@@ -105,20 +109,27 @@ func (c *StageClaim) announce() bool {
 // before work starts. An established claim wins against a new one. Claims
 // observed in the same round use a stable peer ID ordering.
 func (c *StageClaim) Confirm() bool {
-	c.announce()
+	return c.ConfirmWithin(c.ctx)
+}
+
+// ConfirmWithin bounds confirmation separately from the claim lifetime.
+func (c *StageClaim) ConfirmWithin(ctx context.Context) bool {
+	c.announceWithin(ctx)
 	timer := time.NewTimer(claimSettle)
 	defer timer.Stop()
 	select {
 	case <-c.ctx.Done():
 		return false
+	case <-ctx.Done():
+		return false
 	case <-timer.C:
 	}
-	for _, other := range c.node.findClaims(c.ctx, c.key) {
+	for _, other := range c.node.findClaims(ctx, c.key) {
 		if other.state == committed || other.id < c.node.host.ID() {
 			return false
 		}
 	}
-	if c.status() == "" {
+	if ctx.Err() != nil || c.status() == "" {
 		return false
 	}
 	c.active.Store(true)

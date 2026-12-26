@@ -189,6 +189,13 @@ func inspectRank(ctx context.Context, query StatusQuery, lookup StageLookup, cre
 	return status
 }
 
+// ReplacementReady verifies that the specified peer is accepting sessions
+// for this exact rank and signed bundle.
+func ReplacementReady(ctx context.Context, credentials Credentials, query StatusQuery, rank int, address, expected string) bool {
+	candidate := probePeer(ctx, credentials, query, rank, address, false)
+	return candidate.State == readyState && candidate.Identity != nil && candidate.Identity.ID == expected
+}
+
 // HasRetainedReplica verifies a ready peer with a lower stable identity. A
 // deterministic order keeps two idle workers from retiring each other's backup.
 func HasRetainedReplica(ctx context.Context, credentials Credentials, query StatusQuery, rank int, addresses []string, owner string) bool {

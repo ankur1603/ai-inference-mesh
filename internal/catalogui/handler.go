@@ -45,7 +45,15 @@ func New(dir string, store *cluster.Store, offers ...func(context.Context) []pla
 	return mux, nil
 }
 
+type livePlacementKey struct{}
+
+// WithLivePlacement shows the planning action on a managed owner portal.
+func WithLivePlacement(ctx context.Context) context.Context {
+	return context.WithValue(ctx, livePlacementKey{}, true)
+}
+
 type catalogView struct {
+	LivePlacement                          bool
 	Query                                  string
 	Searched                               bool
 	Variants                               []artifact.Variant
@@ -194,6 +202,7 @@ func (e editor) render(w http.ResponseWriter, r *http.Request, status int, view 
 		return
 	}
 	view.Name, view.ID, view.Token = desc.Body.Name, desc.Body.ID, e.token
+	view.LivePlacement, _ = r.Context().Value(livePlacementKey{}).(bool)
 	view.Revision, view.Models = cat.Body.Revision, cluster.StagedModels(cat)
 	view.Navigation = navigation(r.Context(), desc.Body.Name, "Model catalog", true)
 	var body bytes.Buffer

@@ -16,6 +16,7 @@
       <h1>Model catalog</h1>
       <nav class="actions" aria-label="Catalog actions">
         <a class="button secondary" href="/catalog/status">Check serving status</a>
+        {{if .LivePlacement}}<a class="button secondary" href="/catalog/placement">Placement plan</a>{{end}}
         {{if and .Models (not .AddOpen)}}<a class="button" href="/catalog?add=1#add-model">Add model</a>{{end}}
       </nav>
     </header>

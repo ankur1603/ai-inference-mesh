@@ -56,11 +56,15 @@ func (n *Node) ReadNodeLogs(ctx context.Context, author string, desc cluster.Des
 }
 
 func (n *Node) readOwnerStream(ctx context.Context, peerID string, path protocol.ID, sign func(string, []byte) ([]byte, error), receive func(io.Reader) error) error {
+	return n.readOwnerStreamWithin(ctx, nodeLogTimeout, peerID, path, sign, receive)
+}
+
+func (n *Node) readOwnerStreamWithin(ctx context.Context, timeout time.Duration, peerID string, path protocol.ID, sign func(string, []byte) ([]byte, error), receive func(io.Reader) error) error {
 	id, err := peer.Decode(peerID)
 	if err != nil {
 		return fmt.Errorf("invalid peer ID: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(network.WithAllowLimitedConn(ctx, "mesh node diagnostics"), nodeLogTimeout)
+	ctx, cancel := context.WithTimeout(network.WithAllowLimitedConn(ctx, "mesh node diagnostics"), timeout)
 	defer cancel()
 	stream, err := n.host.NewStream(ctx, id, path)
 	if err != nil {

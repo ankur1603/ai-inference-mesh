@@ -19,7 +19,7 @@ func (c FleetCapacity) valid() bool {
 		c.CacheBytes >= 0 && c.CacheBytes <= 1<<50 && c.Sessions >= 0 && c.Sessions <= 1<<16
 }
 
-func (c FleetCapacity) fits(d FleetCapacity) bool {
+func (c FleetCapacity) Fits(d FleetCapacity) bool {
 	return c.MemoryBytes >= d.MemoryBytes && c.CacheBytes >= d.CacheBytes && c.Sessions >= d.Sessions
 }
 
@@ -83,12 +83,16 @@ type fleetChoice struct {
 }
 
 type fleetScore struct {
-	covered, replacements int
-	download, improvement int64
+	covered, replacements, savedHops int
+	download, improvement            int64
 }
 
 func (s fleetScore) add(o fleetScore) fleetScore {
-	return fleetScore{s.covered + o.covered, s.replacements + o.replacements, s.download + o.download, s.improvement + o.improvement}
+	return fleetScore{
+		covered: s.covered + o.covered, replacements: s.replacements + o.replacements,
+		savedHops: s.savedHops + o.savedHops, download: s.download + o.download,
+		improvement: s.improvement + o.improvement,
+	}
 }
 
 func (s fleetScore) compare(o fleetScore) int {
@@ -100,6 +104,9 @@ func (s fleetScore) compare(o fleetScore) int {
 	}
 	if s.improvement != o.improvement {
 		return cmp.Compare(s.improvement, o.improvement)
+	}
+	if s.savedHops != o.savedHops {
+		return cmp.Compare(s.savedHops, o.savedHops)
 	}
 	return cmp.Compare(o.replacements, s.replacements)
 }
@@ -156,6 +163,20 @@ func prepareFleetChoices(model FleetModel, spare map[string]FleetCapacity) ([]fl
 		if model.Current.EstimatedMillis > 0 && route.EstimatedMillis > 0 && len(current) == model.RankCount {
 			c.score.improvement = model.Current.EstimatedMillis - route.EstimatedMillis
 		}
+		if len(current) == model.RankCount {
+			next := make([]string, model.RankCount)
+			for _, stage := range route.Stages {
+				next[stage.Rank] = stage.Host
+			}
+			for rank := 1; rank < model.RankCount; rank++ {
+				if current[rank-1] != current[rank] {
+					c.score.savedHops++
+				}
+				if next[rank-1] != next[rank] {
+					c.score.savedHops--
+				}
+			}
+		}
 		choices = append(choices, c)
 	}
 	slices.SortStableFunc(choices, func(a, b fleetChoice) int { return b.score.compare(a.score) })
@@ -164,7 +185,7 @@ func prepareFleetChoices(model FleetModel, spare map[string]FleetCapacity) ([]fl
 
 func fleetFits(spare map[string]FleetCapacity, choice fleetChoice) bool {
 	for host, need := range choice.uses {
-		if !spare[host].fits(need) {
+		if !spare[host].Fits(need) {
 			return false
 		}
 	}

@@ -99,4 +99,21 @@ func TestInstallVerifiesOnlySelectedStageAndReusesCache(t *testing.T) {
 	if _, err := Install(context.Background(), cache, url, hash, index, 1, disk); err != nil || len(fetched) != 0 {
 		t.Fatalf("could not reuse cached stage: requests %v, error %v", fetched, err)
 	}
+	cacheOnly := WithVerifiedCacheOnly(context.Background())
+	if got, err := Install(cacheOnly, cache, url, hash, index, 1, disk); err != nil || got != root || len(fetched) != 0 {
+		t.Fatalf("cache-only reuse: root %q, requests %v, error %v", got, fetched, err)
+	}
+	if _, err := Install(cacheOnly, cache, url, hash, index, 0, disk); err == nil || len(fetched) != 0 {
+		t.Fatalf("cache-only miss: requests %v, error %v", fetched, err)
+	}
+	cachedWeight := filepath.Join(root, "stage-001", "model.safetensors")
+	if err := os.WriteFile(cachedWeight, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(cacheOnly, cache, url, hash, index, 1, disk); err == nil || len(fetched) != 0 {
+		t.Fatalf("invalid cache-only hit: requests %v, error %v", fetched, err)
+	}
+	if data, err := os.ReadFile(cachedWeight); err != nil || string(data) != "corrupt" {
+		t.Fatalf("cache-only miss changed the cache: %q, %v", data, err)
+	}
 }

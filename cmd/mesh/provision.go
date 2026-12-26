@@ -42,6 +42,7 @@ type provisioner struct {
 	once        bool
 	exclude     func(discovery.Stage) bool
 	demand      func(discovery.Stage) bool
+	cacheOnly   func(discovery.Stage) bool
 	accept      func(assignment) bool
 }
 
@@ -121,6 +122,9 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			if budgetErr == nil {
 				var lease *os.File
 				disk := choice.diskBytes()
+				if p.cacheOnly != nil && p.cacheOnly(choice.stage()) {
+					disk = 0
+				}
 				memory, scratch := placement.StageCost(p.middleOnly || choice.native != nil, weights, kv)
 				lease, budgetErr = host.ReserveInstall(ctx, memory, disk+scratch, p.cache)
 				if budgetErr == nil {
@@ -214,6 +218,9 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 		limit = p.disk
 	}
 	install = artifact.WithDownloadLimit(install, limit)
+	if p.cacheOnly != nil && p.cacheOnly(a.stage()) {
+		install = artifact.WithVerifiedCacheOnly(install)
+	}
 	install, transferred := telemetry.CountStageTransfer(install, func(bytes, expected, reused int64) {
 		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "downloading", TransferBytes: bytes, ExpectedBytes: expected, ReusedBytes: reused})
 	})

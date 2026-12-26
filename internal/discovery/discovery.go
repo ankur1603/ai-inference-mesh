@@ -74,6 +74,7 @@ type Node struct {
 	claims      sync.Map
 	capacity    sync.Map
 	workerOffer atomic.Pointer[placement.WorkerOffer]
+	handoff     atomic.Pointer[stageHandoffHandler]
 	lookups     providerLookups
 	directDials directDialLimiter
 	seeds       atomic.Pointer[[]peer.AddrInfo]
@@ -467,6 +468,12 @@ func (n *Node) resolveEndpoint(stream network.Stream) {
 	if err := json.NewDecoder(io.LimitReader(stream, 512)).Decode(&queried); err != nil {
 		return
 	}
+	if key, ok := strings.CutPrefix(queried, "warm-cached:"); ok {
+		if value, exists := n.coldStages.Load(key); exists && value.(*coldStage).wakeCached() {
+			_ = json.NewEncoder(stream).Encode("warming")
+		}
+		return
+	}
 	if key, ok := strings.CutPrefix(queried, "warm:"); ok {
 		if value, exists := n.coldStages.Load(key); exists && value.(*coldStage).wake() {
 			_ = json.NewEncoder(stream).Encode("warming")
@@ -489,6 +496,13 @@ func (n *Node) resolveEndpoint(stream network.Stream) {
 		defer cancel()
 		if offer, err := value.(func(context.Context) (placement.Offer, error))(ctx); err == nil && offer.Valid() {
 			raw, _ := json.Marshal(offer)
+			wire, _ := json.Marshal(string(raw))
+			if len(wire) > 511 && offer.Fleet != nil {
+				// Preserve the original offer for peers with the 512-byte
+				// resolver limit when optional fields do not fit.
+				offer.Fleet = nil
+				raw, _ = json.Marshal(offer)
+			}
 			_ = json.NewEncoder(stream).Encode(string(raw))
 		}
 		return

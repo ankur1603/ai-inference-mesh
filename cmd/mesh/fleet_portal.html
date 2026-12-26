@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Placement plan · Mesh</title>
+  <link rel="stylesheet" href="/catalog/app.css">
+</head>
+<body>
+<main class="catalog-page">
+  <header class="heading">
+    <h1>Placement plan</h1>
+    <nav class="actions"><a href="/catalog">Model catalog</a> <a href="/catalog/placement">Refresh</a></nav>
+  </header>
+  {{if .AutoWarm}}<p>Automatic warm-up is enabled for complete recommendations using cached weights.</p>{{end}}
+  {{with .Report}}
+  <p>Catalog revision {{.Revision}} · Checked {{.CheckedAt.Format "15:04:05 MST"}} · Estimated download: {{.Plan.DownloadBytes}} bytes</p>
+  {{if .Plan.SearchLimited}}<p role="status">The search reached its limit. The displayed assignments fit the observed capacity.</p>{{end}}
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Model placement recommendations">
+  <table>
+    <thead><tr><th scope="col">Model</th><th scope="col">Recommendation</th><th scope="col">Current route</th><th scope="col">Download bytes</th><th scope="col">Proposed stages</th></tr></thead>
+    <tbody>
+    {{range .Plan.Models}}
+      <tr>
+        <th scope="row">{{.Alias}}</th>
+        <td>{{if eq .Status "prewarm"}}Warm replacement{{else if eq .Status "keep"}}Keep serving{{else}}Waiting for capacity or stage data{{end}}</td>
+        <td>{{if .CurrentRouteReady}}Available{{else}}Incomplete{{end}}
+          {{range .CurrentStages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}
+        </td>
+        <td>{{.DownloadBytes}}</td>
+        <td>{{range .Stages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}</td>
+      </tr>
+    {{else}}<tr><td colspan="5">No models in the catalog.</td></tr>{{end}}
+    </tbody>
+  </table>
+  </div>
+  <p>Capacity and cache state can change while workers prepare stages.</p>
+  {{else}}<p role="status">Waiting for current worker inventory. Refresh in a moment.</p>{{end}}
+</main>
+</body>
+</html>

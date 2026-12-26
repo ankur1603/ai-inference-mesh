@@ -25,6 +25,23 @@ Automatic placement uses stable capacity ordering and favors fewer stages, then 
 
 ### Compare placements across a catalog
 
+On the owner portal, open **Model catalog → Placement plan** to see serving and
+proposed assignments for every catalog model. The plan uses current worker
+offers and cache advertisements, including returning workers that have cached
+stages. It budgets all models together and estimates downloads for each
+proposed route. New assignments currently use upgraded managed MLX workers
+and the catalog's existing signed stage boundaries. The view refreshes from
+the owner's background inventory, which runs every 45 seconds.
+
+Set `MESH_AUTO_REBALANCE=1` in the owner portal process environment to allow
+automatic prewarming from local cache. Mesh verifies the cached files on the
+destination first. The source checks that the exact replacement is ready
+before it leaves discovery and lets sessions it has already admitted finish.
+Recommendations that require downloads stay advisory. Models configured
+to scale to zero are excluded from automatic prewarming.
+
+#### Compare an offline snapshot
+
 Use `mesh cluster plan-placement -dir /path/to/owner -snapshot placement.json` to compare
 candidate assignments of the current signed stage layouts. The command reads the catalog,
 checks the snapshot revision, and prints a JSON recommendation without changing any routes.

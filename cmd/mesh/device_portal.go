@@ -898,11 +898,13 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		if err != nil {
 			return nil, err
 		}
-		detach, err := d.pages.attachEditor(service, worker, d.admin.protect(editor), workerCache)
+		placementPage := newFleetMonitor(author, worker)
+		detach, err := d.pages.attachEditor(service, worker, d.admin.protect(placementPage.editor(editor)), workerCache)
 		if err != nil {
 			closeIssuer()
 			return nil, err
 		}
+		go placementPage.run(service)
 		d.mu.Lock()
 		d.members, d.starting, d.publicJoinIssuer = members, false, publicJoinIssuer
 		d.wakePublicListing()
