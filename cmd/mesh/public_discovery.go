@@ -27,6 +27,7 @@ var publicDiscoveryHTML string
 var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
+	Navigation                                                               catalogui.Navigation
 	Owner, Configured, CanImport, AtLimit, Enabled, WithdrawPending, Running bool
 	CanPublicJoin, HasPublicJoin, ManagedTunnel                              bool
 	PublicJoinPool                                                           string
@@ -81,19 +82,19 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 	if d.publicDirectory != nil {
 		if view.Purpose != "" && !cluster.ValidPublicPurpose(view.Purpose) {
 			view.Error = "Choose a purpose from the list."
-			renderPublicDiscovery(w, http.StatusBadRequest, view)
+			renderPublicDiscovery(w, r, http.StatusBadRequest, view)
 			return
 		}
 		items, err := d.publicDirectory.List(r.Context(), view.Purpose)
 		if err != nil {
 			view.Error = "The public mesh directory is temporarily unavailable."
-			renderPublicDiscovery(w, http.StatusBadGateway, view)
+			renderPublicDiscovery(w, r, http.StatusBadGateway, view)
 			return
 		}
 		view.Listings = items
 		view.AtLimit = len(items) == meshregistry.PageLimit
 	}
-	renderPublicDiscovery(w, http.StatusOK, view)
+	renderPublicDiscovery(w, r, http.StatusOK, view)
 }
 
 func (d *devicePortal) publicListingView() (publicDiscoveryView, bool) {
@@ -115,19 +116,19 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if d.publicDirectory == nil {
-		renderPublicDiscovery(w, http.StatusOK, view)
+		renderPublicDiscovery(w, r, http.StatusOK, view)
 		return
 	}
 	desc, err := cluster.ReadDescriptor(d.author())
 	if err != nil {
 		view.Error = "Could not read the local cluster identity."
-		renderPublicDiscovery(w, http.StatusInternalServerError, view)
+		renderPublicDiscovery(w, r, http.StatusInternalServerError, view)
 		return
 	}
 	catalog, err := cluster.ReadCatalog(d.author(), desc)
 	if err != nil {
 		view.Error = "Could not read the local model catalog."
-		renderPublicDiscovery(w, http.StatusInternalServerError, view)
+		renderPublicDiscovery(w, r, http.StatusInternalServerError, view)
 		return
 	}
 	for _, model := range catalog.Body.Models {
@@ -136,7 +137,7 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 	settings, err := cluster.ReadPublicListingSettings(d.author())
 	if err != nil {
 		view.Error = "Could not read the saved listing details."
-		renderPublicDiscovery(w, http.StatusInternalServerError, view)
+		renderPublicDiscovery(w, r, http.StatusInternalServerError, view)
 		return
 	}
 	view.PublicJoinPool, view.PublicJoinLimit = settings.PublicJoinPool, settings.PublicJoinLimit
@@ -151,7 +152,7 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 	} else if !errors.Is(err, meshregistry.ErrNotFound) {
 		view.Error = "Could not check whether the listing is visible in the public directory."
 	}
-	renderPublicDiscovery(w, http.StatusOK, view)
+	renderPublicDiscovery(w, r, http.StatusOK, view)
 }
 
 func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +257,8 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/cluster/discovery", http.StatusSeeOther)
 }
 
-func renderPublicDiscovery(w http.ResponseWriter, status int, view publicDiscoveryView) {
+func renderPublicDiscovery(w http.ResponseWriter, r *http.Request, status int, view publicDiscoveryView) {
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Discover meshes")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)

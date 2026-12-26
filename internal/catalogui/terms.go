@@ -13,6 +13,10 @@ var termsHTML string
 
 var termsPage = template.Must(ParseDevicePage(template.New("terms"), termsHTML))
 
-func ServeTerms(w http.ResponseWriter, _ *http.Request) {
-	renderEnrollmentPage(w, http.StatusOK, termsPage, meshterms.Documents())
+func ServeTerms(w http.ResponseWriter, r *http.Request) {
+	view := struct {
+		Navigation Navigation
+		Documents  []meshterms.Document
+	}{PortalNavigation(r.Context(), "Terms and usage"), meshterms.Documents()}
+	RenderDevicePage(w, http.StatusOK, termsPage, view)
 }

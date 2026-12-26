@@ -2,14 +2,16 @@
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="app-shell">
   <div class="shell-inner">
-    <a class="brand" href="{{.Home}}"><span class="brand-mark" aria-hidden="true">M</span>AI Inference Mesh</a>
+    <a class="brand" href="{{.HomeURL}}"><span class="brand-mark" aria-hidden="true">M</span>AI Inference Mesh</a>
     <nav class="app-nav" aria-label="Main navigation">
-      <a href="{{.Home}}">Clusters</a>
+      <a href="{{.HomeURL}}"{{if eq .Page "Clusters"}} aria-current="page"{{end}}>Clusters</a>
+      {{if .Connected}}
       <a href="/catalog/status"{{if eq .Page "Cluster status"}} aria-current="page"{{end}}>Cluster status</a>
-      {{if .CanEdit}}<a href="/catalog"{{if eq .Page "Model catalog"}} aria-current="page"{{end}}>Models</a>{{else}}<a href="/catalog/status#models">Models</a>{{end}}
+      {{if .CanEdit}}<a href="/catalog"{{if eq .Page "Model catalog"}} aria-current="page"{{else if eq .Page "Placement plan"}} aria-current="location"{{end}}>Models</a>{{else}}<a href="/catalog/status#models">Models</a>{{end}}
       <a href="/catalog/status?view=devices"{{if eq .Page "Devices"}} aria-current="page"{{end}}>Devices</a>
       <a href="/catalog/status?view=chat"{{if eq .Page "Chat & API"}} aria-current="page"{{end}}>Chat &amp; API</a>
-
+      {{end}}
+      <a href="{{.HomeURL}}terms"{{if eq .Page "Terms and usage"}} aria-current="page"{{end}}>Terms and usage</a>
     </nav>
     {{template "theme-picker"}}
   </div>

@@ -22,6 +22,7 @@ var createJS string
 var createPage = template.Must(ParseDevicePage(template.New("create").Funcs(template.FuncMap{"memorySize": memorySize}), createHTML+workerResourcesHTML))
 
 type CreateView struct {
+	Navigation                                                      Navigation
 	ManagedTunnel, CanManageTunnel                                  bool
 	TunnelBound, GrantExpired                                       bool
 	GrantExpiry                                                     string
@@ -64,7 +65,7 @@ func RenderCreate(w http.ResponseWriter, status int, view CreateView) {
 	view.Resources.CPU = cpuOptions(runtime.NumCPU())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'")
+	w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'")
 	w.WriteHeader(status)
 	_ = createPage.Execute(w, view)
 }

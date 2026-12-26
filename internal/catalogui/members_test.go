@@ -27,7 +27,7 @@ func TestMembersPageSeparatesActionableRequestsFromMembershipHistory(t *testing.
 		entry("Expired laptop", enrollment.Pending, 25*time.Hour),
 	}, now)
 	response := httptest.NewRecorder()
-	renderEnrollmentPage(response, http.StatusOK, membersPage, view)
+	RenderDevicePage(response, http.StatusOK, membersPage, view)
 	body := response.Body.String()
 	if response.Code != http.StatusOK || strings.Count(body, `name="decision" value="approve"`) != 1 ||
 		strings.Count(body, `name="decision" value="reject"`) != 1 || !strings.Contains(body, `name="id" value="Awaiting review"`) {
@@ -46,7 +46,7 @@ func TestApprovedWireGuardDevicesLabelTunnelIP(t *testing.T) {
 		Name: "Owner Mac", PeerID: "owner", Address: "10.77.0.10",
 	}}, 1, "")
 	response := httptest.NewRecorder()
-	renderEnrollmentPage(response, http.StatusOK, membersPage, view)
+	RenderDevicePage(response, http.StatusOK, membersPage, view)
 	body := response.Body.String()
 	if response.Code != http.StatusOK || strings.Count(body, ">Tunnel IP</") != 2 ||
 		!strings.Contains(body, "<code>10.77.0.10</code>") || strings.Contains(body, "IP at enrollment") {
@@ -62,7 +62,7 @@ func TestWireGuardApprovalRequiresDeviceKeys(t *testing.T) {
 		}
 		view := membersView{Tunnels: enrollment.TunnelView{Configured: true, Rows: []enrollment.TunnelRow{row}}}
 		response := httptest.NewRecorder()
-		renderEnrollmentPage(response, 200, membersPage, view)
+		RenderDevicePage(response, 200, membersPage, view)
 		body := response.Body.String()
 		if !strings.Contains(body, "Refresh requests") || strings.Contains(body, "Approval appears") == pending || strings.Contains(body, `value="tunnel-approve"`) != pending {
 			t.Fatal("wrong approval controls for", row.State)

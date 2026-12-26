@@ -8,7 +8,7 @@
   <script src="/members/devices.js" defer></script>
 </head>
 <body>
-{{template "device-shell"}}
+{{template "shell" .Navigation}}
 <main id="main" class="members-page stack">
   <nav class="breadcrumbs" aria-label="Breadcrumb">
     {{if .ClusterPage}}<a href="/">Clusters</a><span aria-hidden="true">/</span><a href="{{.ClusterPage}}">{{.Cluster}}</a><span aria-hidden="true">/</span>{{end}}

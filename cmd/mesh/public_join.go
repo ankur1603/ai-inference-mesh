@@ -38,6 +38,7 @@ type publicJoinAttempt struct {
 }
 
 type publicJoinView struct {
+	Navigation                                catalogui.Navigation
 	Owner, Waiting, Retry, CanSubmit          bool
 	ID, Name, DeviceName, Token, Error, State string
 	Required                                  cluster.PublicWorkerRequirements
@@ -132,7 +133,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 			}
 			if err != nil {
 				view.Error = err.Error()
-				renderPublicJoin(w, http.StatusConflict, view)
+				renderPublicJoin(w, r, http.StatusConflict, view)
 				return
 			}
 			// The authenticated invite is now in the regular enrollment state.
@@ -146,7 +147,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		} else if err != nil && !errors.Is(err, meshregistry.ErrNotFound) {
 			view.Error = "The public directory is temporarily unavailable."
 			view.Waiting = true
-			renderPublicJoin(w, http.StatusBadGateway, view)
+			renderPublicJoin(w, r, http.StatusBadGateway, view)
 			return
 		} else {
 			found = err == nil
@@ -178,7 +179,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 				return
 			}
 		}
-		renderPublicJoin(w, http.StatusOK, view)
+		renderPublicJoin(w, r, http.StatusOK, view)
 		return
 	}
 
@@ -189,7 +190,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 	}
 	if err != nil {
 		view.Error = "The public directory is temporarily unavailable."
-		renderPublicJoin(w, http.StatusBadGateway, view)
+		renderPublicJoin(w, r, http.StatusBadGateway, view)
 		return
 	}
 	details := listing.Body.Details
@@ -210,7 +211,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		view.State = "This device does not have a runtime that meets the mesh’s requirements."
 	}
 	if !view.CanSubmit || r.Method != http.MethodPost {
-		renderPublicJoin(w, http.StatusOK, view)
+		renderPublicJoin(w, r, http.StatusOK, view)
 		return
 	}
 	if name := strings.TrimSpace(r.PostForm.Get("name")); name != "" {
@@ -219,7 +220,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 	resources := cluster.PublicWorkerRequirements{Runtime: r.PostForm.Get("runtime")}
 	if err := publicJoinNumbers(r.PostForm, &resources, [3]string{"weights", "disk", "threads"}); err != nil {
 		view.Error = err.Error()
-		renderPublicJoin(w, http.StatusBadRequest, view)
+		renderPublicJoin(w, r, http.StatusBadRequest, view)
 		return
 	}
 	if !slices.ContainsFunc(view.Runtimes, func(v catalogui.RuntimeOption) bool { return v.Name == resources.Runtime }) ||
@@ -227,13 +228,13 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		(hostinfo.PhysicalMemory() > 0 && resources.WeightsMiB > int64(hostinfo.PhysicalMemory()>>20)) ||
 		!(cluster.PublicJoinRequest{Resources: resources}).Matches(view.Required) {
 		view.Error = "Choose an available runtime and resources that meet the mesh’s minimums."
-		renderPublicJoin(w, http.StatusBadRequest, view)
+		renderPublicJoin(w, r, http.StatusBadRequest, view)
 		return
 	}
 	request, key, err := cluster.NewPublicJoinRequest(id, view.DeviceName, resources, now)
 	if err != nil {
 		view.Error = err.Error()
-		renderPublicJoin(w, http.StatusBadRequest, view)
+		renderPublicJoin(w, r, http.StatusBadRequest, view)
 		return
 	}
 	raw, err := json.Marshal(publicJoinAttempt{Request: request, Key: key})
@@ -255,7 +256,7 @@ func (d *devicePortal) submitPublicJoin(w http.ResponseWriter, r *http.Request, 
 	if err := d.publicDirectory.SubmitJoin(r.Context(), request); err != nil {
 		view.CanSubmit, view.Retry = false, true
 		view.Error = "The directory did not accept the request. Try again when the mesh is accepting new members."
-		renderPublicJoin(w, http.StatusConflict, view)
+		renderPublicJoin(w, r, http.StatusConflict, view)
 		return
 	}
 	http.Redirect(w, r, joinPageURL(request.ClusterID), http.StatusSeeOther)
@@ -295,11 +296,11 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 	}
 	if err != nil {
 		view.Error = "Could not load the public join requests."
-		renderPublicJoin(w, http.StatusBadGateway, view)
+		renderPublicJoin(w, r, http.StatusBadGateway, view)
 		return
 	}
 	if r.Method != http.MethodPost {
-		renderPublicJoin(w, http.StatusOK, view)
+		renderPublicJoin(w, r, http.StatusOK, view)
 		return
 	}
 	if !d.validatePublicJoinForm(w, r) {
@@ -322,7 +323,7 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 		reply, err = issuer.ApprovePublicJoin(view.Requests[index].Request, settings.PublicJoinPool, settings.PublicJoinLimit, settings.MinimumWorker)
 		if err != nil {
 			view.Error = err.Error()
-			renderPublicJoin(w, http.StatusConflict, view)
+			renderPublicJoin(w, r, http.StatusConflict, view)
 			return
 		}
 	case "decline":
@@ -336,13 +337,14 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 	}
 	if err != nil {
 		view.Error = "The directory did not confirm the decision. Reload the request list to retry."
-		renderPublicJoin(w, http.StatusBadGateway, view)
+		renderPublicJoin(w, r, http.StatusBadGateway, view)
 		return
 	}
 	http.Redirect(w, r, "/cluster/public-joins", http.StatusSeeOther)
 }
 
-func renderPublicJoin(w http.ResponseWriter, code int, view publicJoinView) {
+func renderPublicJoin(w http.ResponseWriter, r *http.Request, code int, view publicJoinView) {
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Join cluster")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)

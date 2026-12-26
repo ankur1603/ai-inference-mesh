@@ -7,7 +7,7 @@
   {{template "device-styles"}}
 </head>
 <body>
-  {{template "device-shell"}}
+  {{template "shell" .Navigation}}
   <main id="main" class="mesh-home">
     {{if or .Details .JoiningWorker}}
     <nav class="breadcrumbs" aria-label="Breadcrumb">

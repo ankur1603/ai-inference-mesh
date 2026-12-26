@@ -19,7 +19,7 @@ import (
 //go:embed fleet_portal.html
 var fleetHTML string
 
-var fleetTemplate = template.Must(template.New("placement").Parse(fleetHTML))
+var fleetTemplate = template.Must(catalogui.ParseDevicePage(template.New("placement"), fleetHTML))
 
 func newFleetMonitor(author string, worker workerNode) *fleetMonitor {
 	type cachedModel struct {
@@ -73,9 +73,10 @@ func (m *fleetMonitor) editor(editor http.Handler) http.Handler {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		view := struct {
-			Report   *liveFleetReport
-			AutoWarm bool
-		}{m.latest.Load(), m.autoWarm}
+			Report     *liveFleetReport
+			AutoWarm   bool
+			Navigation catalogui.Navigation
+		}{m.latest.Load(), m.autoWarm, catalogui.ClusterNavigation(r.Context(), "", "Placement plan", true)}
 		catalog, _ := m.current()
 		if view.Report != nil && (view.Report.Revision != catalog.Body.Revision ||
 			time.Since(view.Report.CheckedAt) > 2*time.Minute) {
@@ -91,8 +92,6 @@ func (m *fleetMonitor) editor(editor http.Handler) http.Handler {
 			}
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-		_ = fleetTemplate.Execute(w, view)
+		catalogui.RenderDevicePage(w, http.StatusOK, fleetTemplate, view)
 	})
 }

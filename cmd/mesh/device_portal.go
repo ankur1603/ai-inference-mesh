@@ -312,6 +312,11 @@ func (d *devicePortal) hasJoin() (bool, error) {
 	return false, nil
 }
 
+func renderCreatePage(w http.ResponseWriter, r *http.Request, status int, view catalogui.CreateView) {
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Cluster settings")
+	catalogui.RenderCreate(w, status, view)
+}
+
 func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -328,11 +333,11 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 		joined, err := d.hasJoin()
 		if err != nil || joined {
 			view.Joined, view.Error = true, "This workspace already has a cluster profile. Open Mesh home to use it."
-			catalogui.RenderCreate(w, http.StatusConflict, view)
+			renderCreatePage(w, r, http.StatusConflict, view)
 			return
 		}
 	}
-	catalogui.RenderCreate(w, http.StatusOK, view)
+	renderCreatePage(w, r, http.StatusOK, view)
 }
 
 func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.CreateView {
@@ -415,7 +420,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 					view.Error = err.Error()
 					view.Directory.PrimaryURL = settings.Directory.PrimaryURL
 					view.ManagedTunnel = true
-					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+					renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 					return
 				}
 				settings.PendingDirectory = cluster.WireGuardDirectory{}
@@ -433,19 +438,19 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 					view.Directory.PrimaryURL = strings.TrimSpace(r.PostForm.Get("directory_primary"))
 					if view.WireGuard && view.Directory.Configured() {
 						view.Error = "Choose automatic setup or add the public key in Advanced settings before using an existing tunnel."
-						catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+						renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 						return
 					}
 					if err := settings.setDirectory(view.Directory); err != nil {
 						view.Error = err.Error()
-						catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+						renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 						return
 					}
 				}
 				ip, err := selectedNetworkIP(view)
 				if err != nil {
 					view.Error, view.PeerIPError = err.Error(), true
-					catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+					renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 					return
 				}
 				settings.IP, settings.WireGuard = ip, view.WireGuard
@@ -500,7 +505,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		view.Error = err.Error()
 		view.PeerIPError = errors.Is(err, errPeerIP) || errors.Is(err, errWireGuardIP)
-		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 		return
 	}
 	d.owner = &settings
@@ -518,7 +523,7 @@ func (d *devicePortal) updateOwnerResources(w http.ResponseWriter, r *http.Reque
 	resources, err := view.ReadResources(r.PostForm)
 	if err != nil {
 		view.Error = err.Error()
-		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 		return
 	}
 	settings.Runtime = resources.Runtime
@@ -552,7 +557,7 @@ func (d *devicePortal) updateOwnerGrantPolicy(w http.ResponseWriter, r *http.Req
 	if err != nil || days < 1 || days > enrollment.MaxWireGuardGrantDays {
 		view := d.ownerSettingsView(settings)
 		view.Error = fmt.Sprintf("Enter a grant lifetime from 1 to %d days.", enrollment.MaxWireGuardGrantDays)
-		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 		return
 	}
 	settings.WireGuardGrantDays = days
@@ -610,7 +615,7 @@ func (d *devicePortal) updateOwnerDirectory(w http.ResponseWriter, r *http.Reque
 	view.Directory = catalogui.DirectoryForm(r.PostForm)
 	if err := settings.setDirectory(view.Directory); err != nil {
 		view.Error = err.Error()
-		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
 		return
 	}
 	if settings != *d.owner {

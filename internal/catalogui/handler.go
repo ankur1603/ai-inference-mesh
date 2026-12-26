@@ -64,7 +64,7 @@ type catalogView struct {
 	Revision                               uint64
 	Models                                 []cluster.Model
 	Saved, Removed, AddOpen                bool
-	Navigation                             navigationView
+	Navigation                             Navigation
 }
 
 func (e editor) show(w http.ResponseWriter, r *http.Request) {
@@ -207,7 +207,7 @@ func (e editor) render(w http.ResponseWriter, r *http.Request, status int, view 
 	view.Name, view.ID, view.Token = desc.Body.Name, desc.Body.ID, e.token
 	view.LivePlacement, _ = r.Context().Value(livePlacementKey{}).(bool)
 	view.Revision, view.Models = cat.Body.Revision, cluster.StagedModels(cat)
-	view.Navigation = navigation(r.Context(), desc.Body.Name, "Model catalog", true)
+	view.Navigation = ClusterNavigation(r.Context(), desc.Body.Name, "Model catalog", true)
 	var body bytes.Buffer
 	if err := page.Execute(&body, view); err != nil {
 		http.Error(w, "Could not render the catalog", http.StatusInternalServerError)

@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Placement plan · Mesh</title>
-  <link rel="stylesheet" href="/catalog/app.css">
+  {{template "device-styles"}}
 </head>
 <body>
-<main class="catalog-page">
+{{template "shell" .Navigation}}
+<main id="main" class="catalog-page">
   <header class="heading">
     <h1>Placement plan</h1>
     <nav class="actions"><a href="/catalog">Model catalog</a> <a href="/catalog/placement">Refresh</a></nav>

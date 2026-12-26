@@ -60,6 +60,52 @@ func TestMenuDashboardOpensStatusOnlyForConnectedCluster(t *testing.T) {
 	}
 }
 
+func TestPortalPagesShareNavigationForTheCurrentRole(t *testing.T) {
+	portal := &devicePortal{dir: t.TempDir(), admin: localAdmin{disabled: true}}
+	handler := portal.routes(nil, nil)
+	for _, role := range []struct {
+		name, modelsURL string
+		connected       bool
+	}{
+		{name: "setup"},
+		{name: "requester", connected: true, modelsURL: "/catalog/status#models"},
+		{name: "owner", connected: true, modelsURL: "/catalog"},
+	} {
+		t.Run(role.name, func(t *testing.T) {
+			if role.connected {
+				portal.pages.cluster = "Test cluster"
+				portal.pages.handler = http.NotFoundHandler()
+			}
+			if role.name == "owner" {
+				portal.owner = &ownerSettings{Name: "Test cluster"}
+				portal.members = http.NotFoundHandler()
+			}
+			var header string
+			for _, path := range []string{"/", "/create", "/discover", "/terms"} {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1"+path, nil))
+				body := response.Body.String()
+				_, start, found := strings.Cut(body, `<nav class="app-nav" aria-label="Main navigation">`)
+				links, _, closed := strings.Cut(start, "</nav>")
+				if !found || !closed {
+					t.Fatalf("%s returned %d without a navigation menu", path, response.Code)
+				}
+				links = strings.ReplaceAll(links, ` aria-current="page"`, "")
+				if header != "" && links != header {
+					t.Fatalf("%s changed the menu for %s: %s", path, role.name, links)
+				}
+				header = links
+			}
+			if hasStatus := strings.Contains(header, `href="/catalog/status"`); hasStatus != role.connected {
+				t.Fatalf("unexpected status link for %s: %s", role.name, header)
+			}
+			if role.connected && !strings.Contains(header, `href="`+role.modelsURL+`">Models</a>`) {
+				t.Fatalf("incorrect model destination for %s: %s", role.name, header)
+			}
+		})
+	}
+}
+
 func TestPeerMetricsAdvertisesApprovedWorkers(t *testing.T) {
 	ca, key, err := enrollment.CreateAuthority("test issuer")
 	if err != nil {

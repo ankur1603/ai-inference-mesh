@@ -167,6 +167,7 @@ var meshHomeHTML string
 var meshHome = template.Must(catalogui.ParseDevicePage(template.New("home"), meshHomeHTML))
 
 type meshHomeView struct {
+	Navigation                                                                           catalogui.Navigation
 	Discover, PublicListing                                                              bool
 	Cluster, State, Detail, Error, Role, CreateURL, JoinURL, Action, Token, ManagedError string
 	Join, Members, Status, Editor, Network, Transitioning, Details, JoiningWorker        bool
@@ -225,7 +226,7 @@ func meshPages(requester, join, manualJoin, members http.Handler, clusterName st
 	mux.Handle("/", requester)
 	home := func(w http.ResponseWriter, r *http.Request) {
 		view := meshHomeView{Cluster: clusterName, Join: join != nil, Members: members != nil, Status: true,
-			Details: r.URL.Path == "/cluster"}
+			Details: r.URL.Path == "/cluster", Navigation: catalogui.PortalNavigation(r.Context(), "Clusters")}
 		if pages, ok := requester.(*joinedCatalog); ok {
 			view.Cluster, view.Status = pages.connection()
 			if view.Status {
@@ -252,7 +253,14 @@ func meshPages(requester, join, manualJoin, members http.Handler, clusterName st
 		mux.Handle("/members", members)
 		mux.Handle("/members/", members)
 	}
-	return localapi.LoopbackOnly(mux)
+	return localapi.LoopbackOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connected := true
+		if pages, ok := requester.(*joinedCatalog); ok {
+			_, connected = pages.connection()
+		}
+		ctx := catalogui.WithPortalNavigation(r.Context(), connected, connected && members != nil)
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }
 
 type portalOptions struct {

@@ -62,6 +62,7 @@ func (d memberDevice) Budget() *placement.WorkerOffer {
 }
 
 type membersView struct {
+	Navigation                                                           Navigation
 	Tunnels                                                              enrollment.TunnelView
 	Cluster, ClusterID, ClusterPage, JoinURL, Mode, Token, Error, Notice string
 	Pending                                                              []enrollment.Entry

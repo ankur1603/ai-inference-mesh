@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"html/template"
@@ -13,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/telemetry"
 )
@@ -131,35 +131,29 @@ func (d *devicePortal) serveStageHistory(w http.ResponseWriter, r *http.Request)
 	}
 	_ = group.Wait()
 	view := struct {
-		Stage     discovery.Stage   `json:"stage"`
-		Workers   []stageHistoryRow `json:"workers"`
-		Truncated bool              `json:"truncated"`
-	}{stage, rows, truncated}
+		Navigation catalogui.Navigation `json:"-"`
+		Stage      discovery.Stage      `json:"stage"`
+		Workers    []stageHistoryRow    `json:"workers"`
+		Truncated  bool                 `json:"truncated"`
+	}{catalogui.PortalNavigation(r.Context(), "Stage history"), stage, rows, truncated}
 	w.Header().Set("Cache-Control", "no-store")
 	if progress || r.URL.Query().Get("format") == "json" {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(view)
 		return
 	}
-	var body bytes.Buffer
-	if err := stageHistoryPage.Execute(&body, view); err != nil {
-		http.Error(w, "Could not render stage history.", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-	_, _ = body.WriteTo(w)
+	catalogui.RenderDevicePage(w, http.StatusOK, stageHistoryPage, view)
 }
 
-var stageHistoryPage = template.Must(template.New("stage history").Funcs(template.FuncMap{
+var stageHistoryPage = template.Must(catalogui.ParseDevicePage(template.New("stage history").Funcs(template.FuncMap{
 	"decisionText": func(value string) string { return strings.ReplaceAll(value, "_", " ") },
 	"toMiB":        func(value int64) float64 { return float64(value) / (1 << 20) },
 	"seconds":      func(ms int64) float64 { return float64(ms) / 1000 },
-}).Parse(`<!doctype html>
+}), `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stage history</title><link rel="stylesheet" href="/catalog/app.css"></head>
-<body><main id="main">
+<title>Stage history</title>{{template "device-styles"}}</head>
+<body>{{template "shell" .Navigation}}<main id="main">
 <p><a href="/catalog/status">Back to Cluster status</a></p>
 <h1>{{.Stage.Model}} · Stage {{.Stage.Rank}}</h1>
 <p>Recent inference timing and placement decisions for the current bundle, newest first per device.</p>

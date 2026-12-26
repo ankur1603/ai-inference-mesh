@@ -46,6 +46,7 @@ func memorySize(mib int64) string {
 }
 
 type enrollmentView struct {
+	Navigation                                Navigation
 	CanReplace                                bool
 	TunnelRunRequested                        bool
 	TunnelExpiry                              string
@@ -159,25 +160,8 @@ func (c cpuThreadOptions) threads(preset, custom string) (int, error) {
 }
 
 func renderEnrollment(w http.ResponseWriter, code int, view enrollmentView) {
-	w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'")
-	renderEnrollmentPage(w, code, enrollmentPage, view)
-}
-
-var enrollmentCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src " + themeSource
-
-func renderEnrollmentPage(w http.ResponseWriter, code int, page *template.Template, view any) {
-	var body bytes.Buffer
-	if err := page.Execute(&body, view); err != nil {
-		http.Error(w, "Could not render enrollment", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	if w.Header().Get("Content-Security-Policy") == "" {
-		w.Header().Set("Content-Security-Policy", enrollmentCSP)
-	}
-	w.WriteHeader(code)
-	_, _ = w.Write(body.Bytes())
+	w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'")
+	RenderDevicePage(w, code, enrollmentPage, view)
 }
 
 func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, clusterPage string, devices MemberDevices, author string) http.Handler {
@@ -185,7 +169,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 	token := rand.Text()
 	viewFor := func(r *http.Request, message, notice string) membersView {
 		view := membersView{Cluster: desc.Body.Name, ClusterID: desc.Body.ID, Mode: mode, ClusterPage: clusterPage,
-			Token: token, Error: message, Notice: notice,
+			Navigation: PortalNavigation(r.Context(), "Members"), Token: token, Error: message, Notice: notice,
 			JoinURL: "http://127.0.0.1:8086/enroll?" + url.Values{"cluster_id": {desc.Body.ID}}.Encode()}
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()
@@ -200,8 +184,8 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		return view
 	}
 	page := func(w http.ResponseWriter, r *http.Request, code int, message, notice string) {
-		w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'; connect-src 'self'")
-		renderEnrollmentPage(w, code, membersPage, viewFor(r, message, notice))
+		w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'; connect-src 'self'")
+		RenderDevicePage(w, code, membersPage, viewFor(r, message, notice))
 	}
 	mux.HandleFunc("GET /members/tunnels", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
@@ -280,8 +264,8 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			}
 			view := viewFor(r, "", "")
 			view.RequesterLink = "meshworker://join#" + desc.Body.ID + "." + base64.RawURLEncoding.EncodeToString(data)
-			w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'; connect-src 'self'")
-			renderEnrollmentPage(w, http.StatusOK, membersPage, view)
+			w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'; connect-src 'self'")
+			RenderDevicePage(w, http.StatusOK, membersPage, view)
 			return
 		case "revoke-requester-invite":
 			if author == "" {
@@ -645,6 +629,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		}
 	}
 	view.Waiting = view.Waiting || view.Tunnel.Busy
+	view.Navigation = PortalNavigation(r.Context(), "Enrollment")
 	renderEnrollment(w, code, view)
 }
 

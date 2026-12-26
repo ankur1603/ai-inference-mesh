@@ -58,7 +58,7 @@ type statusView struct {
 	Static        bool                     `json:"-"`
 	Chat          chatView                 `json:"-"`
 	Access        accessView               `json:"-"`
-	Navigation    navigationView           `json:"-"`
+	Navigation    Navigation               `json:"-"`
 }
 
 type CacheReading struct {
@@ -182,7 +182,7 @@ func NewStatus(store *cluster.Store, inspect InspectModel, canEdit bool, request
 		view.Members, _ = r.Context().Value(membershipKey{}).(bool)
 		view.LAN, _ = r.Context().Value(lanOwnerKey{}).(bool)
 		view.Access = accessInfo(r.Context(), r.Host)
-		view.Navigation = navigation(r.Context(), view.Name, "Cluster status", canEdit)
+		view.Navigation = ClusterNavigation(r.Context(), view.Name, "Cluster status", canEdit)
 		modelsInCatalog := cluster.StagedModels(catalog)
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		view.Pages = max(1, (len(modelsInCatalog)+modelsPerPage-1)/modelsPerPage)
@@ -220,7 +220,7 @@ func NewStaticStatus(name string, requester peerstage.PeerIdentity, inspect func
 		defer cancel()
 		view := statusView{Requester: requester, Name: name, Static: true, Page: 1, Pages: 1,
 			Models: []peerstage.Availability{inspect(ctx)}, Access: accessInfo(r.Context(), r.Host),
-			Navigation: navigation(r.Context(), name, "Cluster status", false)}
+			Navigation: ClusterNavigation(r.Context(), name, "Cluster status", false)}
 		if r.Context().Err() == nil {
 			renderStatus(w, r, view)
 		}

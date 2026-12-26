@@ -7,7 +7,7 @@
   {{template "device-styles"}}
 </head>
 <body>
-  {{template "device-shell"}}
+  {{template "shell" .Navigation}}
   <main id="main" class="mesh-home stack">
     <nav class="breadcrumbs" aria-label="Breadcrumb">
       {{if .Owner}}<a href="/cluster/discovery">Public directory</a>{{else}}<a href="/discover">Discover meshes</a>{{end}}

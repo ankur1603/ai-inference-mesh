@@ -7,10 +7,10 @@
   {{template "device-styles"}}
 </head>
 <body>
-  {{template "device-shell"}}
+  {{template "shell" .Navigation}}
   <main id="main" class="stack">
     <h1>Terms and usage</h1>
-    {{range .}}
+    {{range .Documents}}
     <section class="stack">
       <h2>{{.Title}}</h2>
       {{if .Notice}}<p role="note" class="muted">{{.Notice}}</p>{{end}}

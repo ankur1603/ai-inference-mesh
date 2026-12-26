@@ -62,11 +62,19 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.Handle("GET /debug/logs", d.admin.protect(http.HandlerFunc(d.serveNodeLogs)))
 	mux.Handle("GET /debug/nodes/{peer}/logs", d.admin.protect(http.HandlerFunc(d.servePeerLogs)))
 	mux.Handle("GET /debug/stage-history", d.admin.protect(http.HandlerFunc(d.serveStageHistory)))
-	return localapi.LoopbackOnly(mux)
+	return localapi.LoopbackOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		ownerOnline := d.members != nil && !d.starting && !d.stopping
+		d.mu.Unlock()
+		_, connected := d.pages.connection()
+		ctx := catalogui.WithPortalNavigation(r.Context(), ownerOnline || connected, ownerOnline)
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	}))
 }
 
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
 	view := d.clusterView(r.Host)
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Clusters")
 	if view.Status && r.URL.Query().Get("dashboard") == "1" {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, "/catalog/status", http.StatusSeeOther)
@@ -91,10 +99,11 @@ func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Request) {
+	navigation := catalogui.PortalNavigation(r.Context(), "Cluster details")
 	query := r.URL.Query()
 	if query.Has("state") {
 		if d.managed == nil {
-			renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Details: true, Error: "Saved cluster details are temporarily unavailable."})
+			renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Navigation: navigation, Details: true, Error: "Saved cluster details are temporarily unavailable."})
 			return
 		}
 		d.admin.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +117,7 @@ func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	view.Details = true
+	view.Navigation = navigation
 	_, view.PublicListing = d.publicListingView()
 	renderMeshHome(w, view)
 }
@@ -171,21 +181,24 @@ func (d *devicePortal) serveJoinWorker(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/enroll", http.StatusSeeOther)
 		return
 	}
-	renderMeshHome(w, meshHomeView{JoiningWorker: true, Cluster: view.Cluster, Members: view.Members})
+	renderMeshHome(w, meshHomeView{JoiningWorker: true, Cluster: view.Cluster, Members: view.Members,
+		Navigation: catalogui.PortalNavigation(r.Context(), "Join cluster")})
 }
 
 func (d *devicePortal) serveManagedDetails(w http.ResponseWriter, r *http.Request, state string) {
+	navigation := catalogui.PortalNavigation(r.Context(), "Cluster details")
 	details, err := d.managed.details(r.Context(), state)
 	if errors.Is(err, errManagedClusterNotFound) {
-		renderMeshHomeStatus(w, http.StatusNotFound, meshHomeView{Details: true, Error: err.Error()})
+		renderMeshHomeStatus(w, http.StatusNotFound, meshHomeView{Navigation: navigation, Details: true, Error: err.Error()})
 		return
 	}
 	if err != nil {
-		renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Details: true, Error: "Saved cluster details are temporarily unavailable."})
+		renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Navigation: navigation, Details: true, Error: "Saved cluster details are temporarily unavailable."})
 		return
 	}
 	view := meshHomeView{
-		Cluster: details.Name, State: details.Status, Detail: details.Description, Role: details.Role,
+		Navigation: navigation,
+		Cluster:    details.Name, State: details.Status, Detail: details.Description, Role: details.Role,
 		Details: true, Status: details.Online, Tools: details.Tools, Saved: &details,
 		Transitioning: details.Busy || (details.Workers != nil && details.Workers.Pending),
 	}

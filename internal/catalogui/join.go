@@ -18,13 +18,15 @@ var joinHTML string
 var joinPage = template.Must(ParseDevicePage(template.New("join"), joinHTML))
 
 type joinView struct {
+	Navigation                 Navigation
 	NodeName, ClusterID, Token string
 	ClusterName, Error         string
 }
 
 func JoinPortal(state string) http.Handler {
 	token := rand.Text()
-	render := func(w http.ResponseWriter, status int, view joinView) {
+	render := func(w http.ResponseWriter, r *http.Request, status int, view joinView) {
+		view.Navigation = PortalNavigation(r.Context(), "Join cluster")
 		view.Token = token
 		var body bytes.Buffer
 		if err := joinPage.Execute(&body, view); err != nil {
@@ -33,18 +35,18 @@ func JoinPortal(state string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", enrollmentCSP)
+		w.Header().Set("Content-Security-Policy", devicePageCSP)
 		w.WriteHeader(status)
 		_, _ = body.WriteTo(w)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /join", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /join", func(w http.ResponseWriter, r *http.Request) {
 		profile, err := cluster.ReadProfile(state)
 		if err != nil {
-			render(w, http.StatusInternalServerError, joinView{Error: err.Error()})
+			render(w, r, http.StatusInternalServerError, joinView{Error: err.Error()})
 			return
 		}
-		render(w, http.StatusOK, joinView{NodeName: profile.Name})
+		render(w, r, http.StatusOK, joinView{NodeName: profile.Name})
 	})
 	mux.HandleFunc("POST /join", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 80<<10)
@@ -61,7 +63,7 @@ func JoinPortal(state string) http.Handler {
 		file, _, err := r.FormFile("descriptor")
 		if err != nil {
 			view.Error = "Choose the cluster.json file you received."
-			render(w, http.StatusBadRequest, view)
+			render(w, r, http.StatusBadRequest, view)
 			return
 		}
 		defer file.Close()
@@ -73,7 +75,7 @@ func JoinPortal(state string) http.Handler {
 		descriptor, err := cluster.JoinRecord(state, raw, view.ClusterID, view.NodeName)
 		if err != nil {
 			view.Error = err.Error()
-			render(w, http.StatusUnprocessableEntity, view)
+			render(w, r, http.StatusUnprocessableEntity, view)
 			return
 		}
 		profile, err := cluster.ReadProfile(state)
@@ -82,7 +84,7 @@ func JoinPortal(state string) http.Handler {
 			return
 		}
 		view.NodeName, view.ClusterName = profile.Name, descriptor.Body.Name
-		render(w, http.StatusOK, view)
+		render(w, r, http.StatusOK, view)
 	})
 	return mux
 }
