@@ -23,7 +23,7 @@ import (
 )
 
 func runCluster(args []string) error {
-	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|find-variants|inspect-hub-model|add-hub-model|remove-model|index-bundle|stage-budgets|sign-mobile-stage} [flags]"
+	const usage = "usage: mesh cluster {create|join|join-portal|enrollment-portal|add-model|find-variants|inspect-hub-model|add-hub-model|remove-model|index-bundle|plan-placement|stage-budgets|sign-mobile-stage} [flags]"
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -33,6 +33,9 @@ func runCluster(args []string) error {
 	switch args[0] {
 	case "wireguard-invite":
 		return runWireGuardInvite(args[1:])
+	case "plan-placement":
+		snapshot := flags.String("snapshot", "", "JSON placement snapshot for the signed catalog")
+		execute = func() error { return runFleetPlan(*dir, *snapshot, os.Stdout) }
 	case "create":
 		name := flags.String("name", "", "cluster name")
 		seeds := flags.String("seeds", "", "comma-separated bootstrap multiaddresses with peer IDs")

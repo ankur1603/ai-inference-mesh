@@ -23,6 +23,33 @@ When two MLX hosts cannot cover the model, the planner also considers compatible
 
 Automatic placement uses stable capacity ordering and favors fewer stages, then MLX-only layouts at the same stage count. This bounded search can miss a feasible split. A preview neither reserves capacity nor checks actual generation or tool calling.
 
+### Compare placements across a catalog
+
+Use `mesh cluster plan-placement -dir /path/to/owner -snapshot placement.json` to compare
+candidate assignments of the current signed stage layouts. The command reads the catalog,
+checks the snapshot revision, and prints a JSON recommendation without changing any routes.
+A snapshot must include every catalog model, even when a model has no candidate.
+
+- Set `cluster_id` and `catalog_revision` from the signed catalog.
+- List each physical worker once in `workers`, keyed by `host`. Its `spare` object gives
+  `memory_bytes`, `cache_bytes`, and `sessions` still available after existing workloads.
+- For each entry in `models`, give its `alias` and signed `bundle` digest. List healthy,
+  resident stages in `current.stages` as `rank` and `host` pairs. Each entry in `candidates`
+  needs a complete assignment of those ranks, including a per-stage `additional` capacity
+  object and `download_bytes` estimate for replacements. A rank reused on its current host
+  has zero additional cost. Count a verified local cache hit as zero download bytes, and
+  include the full additional session and resident memory cost when loading a cold stage.
+- Optionally set `estimated_millis` on the current and proposed routes to compare measured
+  latency. The planner first maximizes model coverage, then minimizes downloads. It uses
+  measured improvement to break ties and otherwise prefers fewer changes.
+
+A `prewarm` recommendation fits alongside the current stages using the shared worker budget.
+`keep` retains the current serving assignment, and `waiting` means no route was allocated
+from the supplied snapshot. If the search limit is reached, `search_limited` is set and the
+reported assignments still fit. The command consumes an explicit snapshot and does not
+collect live cache data or perform handoffs.
+
+
 ## Inspect a Hugging Face model before enrollment
 
 Run this from the repository root, even on a fresh machine without a cluster profile.
