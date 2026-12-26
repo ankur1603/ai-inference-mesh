@@ -1,6 +1,7 @@
 """Check hybrid stages against an unsplit local MLX-LM text model."""
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 from mlx.utils import tree_flatten
 from mlx_lm.models.cache import load_prompt_cache, save_prompt_cache
 from mlx_lm.models.qwen3_5 import TextModel, TextModelArgs
@@ -148,6 +150,12 @@ class HybridStageTest(unittest.TestCase):
                 process.wait()
 
         with ExitStack() as stack:
+            def connect(address):
+                sock = stack.enter_context(socket.socket(socket.AF_UNIX))
+                sock.settimeout(10)
+                sock.connect(str(address))
+                return stack.enter_context(sock.makefile("rwb"))
+
             streams = []
             for rank in range(3):
                 address = str(self.root / f"{rank}.sock")
@@ -155,7 +163,7 @@ class HybridStageTest(unittest.TestCase):
                     sys.executable, str(Path(__file__).with_name("mlx_worker.py")),
                     "--stage-root", str(self.root), "--stage-index", str(rank),
                     "--hybrid-text", "--context-limit", "8192", "--socket", address,
-                ])
+                ], env=dict(os.environ, MESH_STAGE_RESERVED_SESSIONS="2", MESH_DECODE_BATCH_WAIT_US="10000"))
                 stack.callback(stop, process)
                 deadline = time.monotonic() + 20
                 while not Path(address).exists():
@@ -163,15 +171,9 @@ class HybridStageTest(unittest.TestCase):
                         self.fail(f"stage {rank} did not start")
                     time.sleep(0.05)
 
-                def connect():
-                    sock = stack.enter_context(socket.socket(socket.AF_UNIX))
-                    sock.settimeout(10)
-                    sock.connect(address)
-                    return stack.enter_context(sock.makefile("rwb"))
-
-                info, _ = request(connect(), {"kind": "info"})
+                info, _ = request(connect(address), {"kind": "info"})
                 self.assertEqual(info["stage"]["context_limit"], 8192)
-                stream = connect()
+                stream = connect(address)
                 ready, _ = request(stream, dict(kind="begin", generation=dict(
                     max_tokens=4, temperature=0, top_p=1)))
                 self.assertEqual(ready["kind"], "ready")
@@ -198,10 +200,7 @@ class HybridStageTest(unittest.TestCase):
                 self.assertEqual(request(stream, dict(save, artifact_bytes=info["artifact_bytes"]))[0]["kind"],
                                  "prefix_ready")
                 self.assertEqual(request(stream, {"kind": "end"})[0]["kind"], "ended")
-                sock = stack.enter_context(socket.socket(socket.AF_UNIX))
-                sock.settimeout(10)
-                sock.connect(str(self.root / f"{rank}.sock"))
-                resumed = stack.enter_context(sock.makefile("rwb"))
+                resumed = connect(self.root / f"{rank}.sock")
                 self.assertEqual(request(resumed, dict(kind="begin", generation=dict(
                     max_tokens=4, temperature=0, top_p=1)))[0]["kind"], "ready")
                 self.assertEqual(request(resumed, dict(kind="prefix_load", text=str(path), position=2))[0]["kind"],
@@ -220,3 +219,32 @@ class HybridStageTest(unittest.TestCase):
                 self.assertEqual(frame["token"], expected)
             for stream in streams:
                 self.assertEqual(request(stream, {"kind": "end"})[0]["kind"], "ended")
+
+            # Independent ingress sessions must remain valid when different
+            # socket handlers lead successive batches of recurrent MLX state.
+            from peer_stage import Session
+            from types import SimpleNamespace
+
+            ingress = SimpleNamespace(rank=0, last=False, adapter=self.stages[0],
+                                      info={"hidden": 128, "context_limit": 8192})
+            generation = dict(max_tokens=8, temperature=0, top_p=1)
+            reference = [Session(ingress, generation, i) for i in range(2)]
+            clients = [connect(self.root / "0.sock") for _ in reference]
+            for i, client in enumerate(clients):
+                self.assertEqual(request(client, dict(kind="begin", generation=generation))[0]["kind"], "ready")
+                warmup = dict(kind="forward", tokens=[1, 2, 3, 4][:3 + i], count=3 + i, prefill=True)
+                self.assertEqual(request(client, warmup)[0]["kind"], "activation")
+                reference[i].forward(warmup, b"")
+            for step in range(8):
+                frames = [dict(kind="forward", tokens=[step + 5 + i], count=1, sample=True) for i in range(2)]
+                for i in (step % 2, 1 - step % 2):
+                    write_frame(clients[i], frames[i])
+                    clients[i].flush()
+                for client, session, frame in zip(clients, reference, frames, strict=True):
+                    reply, payload = read_frame(client)
+                    self.assertEqual(reply["kind"], "activation")
+                    _, expected = session.forward(frame, b"")
+                    np.testing.assert_allclose(np.frombuffer(payload, "<f4"), np.frombuffer(expected, "<f4"),
+                                               atol=5e-3, rtol=5e-3)
+            for client in clients:
+                self.assertEqual(request(client, {"kind": "end"})[0]["kind"], "ended")
