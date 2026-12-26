@@ -14,6 +14,7 @@ import (
 
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/peerstage"
+	"ai-inference-mesh/internal/telemetry"
 )
 
 //go:embed status.html
@@ -123,6 +124,13 @@ func limitStatus(handler http.HandlerFunc) http.Handler {
 
 func renderStatus(w http.ResponseWriter, r *http.Request, view statusView) {
 	view.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+	for _, model := range view.Models {
+		stages := make([]telemetry.StageCoverage, len(model.Stages))
+		for index, stage := range model.Stages {
+			stages[index] = telemetry.StageCoverage{Rank: stage.Rank, State: stage.State}
+		}
+		telemetry.ObserveCoverage(r.Context(), model.Model, stages)
+	}
 	if r.URL.Query().Get("format") == "json" {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(view)

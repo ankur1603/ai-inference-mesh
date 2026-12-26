@@ -34,26 +34,29 @@ type logEntry struct {
 }
 
 type Runtime struct {
-	log         *slog.Logger
-	tracer      trace.Tracer
-	provider    *sdktrace.TracerProvider
-	registry    *prometheus.Registry
-	latency     *prometheus.HistogramVec
-	bytes       *prometheus.HistogramVec
-	inflight    *prometheus.GaugeVec
-	requests    *prometheus.CounterVec
-	first       prometheus.Histogram
-	decode      prometheus.Histogram
-	logs        chan logEntry
-	stopLogs    chan struct{}
-	logsDone    chan struct{}
-	dropped     prometheus.Counter
-	instance    string
-	nodeInfo    *prometheus.GaugeVec
-	infra       infrastructure
-	kvMu        sync.Mutex
-	kvLiveBytes int64
-	kvPeakBytes int64
+	log                              *slog.Logger
+	tracer                           trace.Tracer
+	provider                         *sdktrace.TracerProvider
+	registry                         *prometheus.Registry
+	latency                          *prometheus.HistogramVec
+	bytes                            *prometheus.HistogramVec
+	inflight                         *prometheus.GaugeVec
+	requests                         *prometheus.CounterVec
+	first                            prometheus.Histogram
+	decode                           prometheus.Histogram
+	logs                             chan logEntry
+	stopLogs                         chan struct{}
+	logsDone                         chan struct{}
+	dropped                          prometheus.Counter
+	instance                         string
+	nodeInfo                         *prometheus.GaugeVec
+	infra                            infrastructure
+	coverageMu                       sync.Mutex
+	coverageSeen                     map[[2]string]time.Time
+	coverageState, coverageTimestamp *prometheus.GaugeVec
+	kvMu                             sync.Mutex
+	kvLiveBytes                      int64
+	kvPeakBytes                      int64
 }
 
 func newRuntime(out io.Writer) *Runtime {
@@ -93,6 +96,10 @@ func newRuntime(out io.Writer) *Runtime {
 	}
 	registry.MustRegister(rt.latency, rt.bytes, rt.inflight, rt.requests, rt.first, rt.decode, rt.dropped, rt.nodeInfo)
 	rt.infra = newInfrastructure(registry)
+	rt.coverageSeen = make(map[[2]string]time.Time)
+	rt.coverageState = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "mesh_stage_coverage_state", Help: "Latest on-demand requester check by model and rank (0 unknown, 1 unavailable, 2 cold, 3 busy, 4 ready)."}, []string{"model", "rank"})
+	rt.coverageTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "mesh_stage_coverage_checked_timestamp_seconds", Help: "Unix time of the latest completed on-demand stage coverage check."}, []string{"model", "rank"})
+	registry.MustRegister(rt.coverageState, rt.coverageTimestamp)
 	go rt.serveLogs()
 	return rt
 }
