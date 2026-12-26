@@ -214,7 +214,7 @@ func printStageBudgets(ctx context.Context, dir, alias string) error {
 	if err != nil {
 		return err
 	}
-	p := provisioner{hybridText: true, alias: alias, rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: dir}
+	p := provisioner{hybridText: true, qwenMoE: true, alias: alias, rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: dir}
 	stages, err := p.downloadable(ctx, catalog)
 	if err != nil {
 		return err

@@ -186,7 +186,7 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 		defer disconnect()
 	}
 	if pending != nil {
-		candidate := provisioner{download: c.download, store: w.store, node: w.node, rank: -1, cache: c.stageCache, weights: c.weights, disk: c.disk, middleOnly: rt.Backend == "llama.cpp", hybridText: rt.Backend == "mlx"}
+		candidate := provisioner{download: c.download, store: w.store, node: w.node, rank: -1, cache: c.stageCache, weights: c.weights, disk: c.disk, middleOnly: rt.Backend == "llama.cpp", hybridText: rt.Backend == "mlx", qwenMoE: rt.Backend == "mlx"}
 		if err := candidate.waitRuntimeDemand(ctx, w.control); err != nil {
 			return err
 		}
@@ -252,13 +252,21 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 // Probe the actual installed worker, since its Python files and MLX-LM can
 // be older than the Go daemon. Older workers do not recognize this flag.
 func (w stageWorker) supportsHybrid(ctx context.Context) bool {
+	return w.probeMLXStage(ctx, "--probe-hybrid-text", "hybrid_text_v1")
+}
+
+func (w stageWorker) supportsQwenMoE(ctx context.Context) bool {
+	return w.probeMLXStage(ctx, "--probe-qwen3-moe", "qwen3_moe_v1")
+}
+
+func (w stageWorker) probeMLXStage(ctx context.Context, flag, capability string) bool {
 	if (w.backend != "mlx" && w.backend != "") || len(w.options) != 0 || w.python == "" || w.script == "" {
 		return false
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probe, w.python, w.script, "--probe-hybrid-text").Output()
-	return err == nil && strings.TrimSpace(string(out)) == "hybrid_text_v1"
+	out, err := exec.CommandContext(probe, w.python, w.script, flag).Output()
+	return err == nil && strings.TrimSpace(string(out)) == capability
 }
 
 // Check the same Python dependencies and native ABI needed for middle blocks

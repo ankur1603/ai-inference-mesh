@@ -3,6 +3,7 @@
 
 _ADAPTERS = {
     "qwen3": "dense_causal",
+    "qwen3_moe": "dense_causal",
     "llama": "dense_causal",
 }
 
@@ -26,8 +27,18 @@ def stage_adapter_name(config, *, allow_hybrid=False):
             raise ValueError("unsupported hybrid layer layout")
         return "hybrid_text"
     if not isinstance(model_type, str) or model_type not in _ADAPTERS or "model_file" in config:
-        raise ValueError("Staged inference requires a built-in Qwen3 or full-attention Llama checkpoint")
-    if model_type == "llama":
+        raise ValueError("Staged inference requires a supported built-in full-attention checkpoint")
+    if model_type == "qwen3_moe":
+        experts = config.get("num_experts")
+        active = config.get("num_experts_per_tok")
+        if (type(experts) is not int or not 1 <= experts <= 1024
+                or type(active) is not int or not 1 <= active <= experts
+                or config.get("decoder_sparse_step") != 1 or config.get("mlp_only_layers")
+                or config.get("sliding_window") is not None or config.get("use_sliding_window")
+                or config.get("rope_scaling") is not None
+                or type(config.get("tie_word_embeddings")) is not bool):
+            raise ValueError("Qwen3 MoE stages require an expert block and native full attention in every layer")
+    if model_type in ("llama", "qwen3_moe"):
         layer_types = config.get("layer_types")
         if config.get("sliding_window") is not None or (
             layer_types is not None and (
@@ -36,9 +47,9 @@ def stage_adapter_name(config, *, allow_hybrid=False):
                 or any(layer_type != "full_attention" for layer_type in layer_types)
             )
         ):
-            raise ValueError("The Llama stage adapter requires full attention in every layer")
+            raise ValueError(f"The {model_type} stage adapter requires full attention in every layer")
         if type(config.get("tie_word_embeddings")) is not bool:
-            raise ValueError("The Llama checkpoint must declare whether it ties its embedding weights")
+            raise ValueError(f"The {model_type} checkpoint must declare whether it ties its embedding weights")
     context = config.get("max_position_embeddings")
     if type(context) is not int or context <= 0:
         raise ValueError("The checkpoint must declare a positive max_position_embeddings")

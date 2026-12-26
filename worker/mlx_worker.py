@@ -89,6 +89,13 @@ def main():
         if hasattr(TextModel, "make_cache") and hasattr(HybridTextStage, "validate_restored_cache"):
             print("hybrid_text_v1")
         return
+    if sys.argv[1:] == ["--probe-qwen3-moe"]:
+        from mlx_lm.models.qwen3_moe import Model, Qwen3MoeSparseMoeBlock
+        from mlx_lm.models.switch_layers import SwitchLinear
+
+        if hasattr(Model, "sanitize") and callable(Qwen3MoeSparseMoeBlock) and hasattr(SwitchLinear, "to_quantized"):
+            print("qwen3_moe_v1")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--model", type=Path)

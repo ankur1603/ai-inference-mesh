@@ -15,6 +15,12 @@ mesh cluster find-variants -query Qwen/Qwen3-0.6B
 mesh cluster find-variants -query Qwen3-0.6B-4bit
 ```
 
+### Qwen3 mixture-of-experts stages
+
+The automatic Hub placement path accepts published MLX Qwen3 MoE checkpoints with a full-attention layer layout and stacked expert weights. Add [Qwen3-Coder-30B-A3B-Instruct-4bit](https://huggingface.co/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit/tree/6e302ea604ad9ab206367e2c501d1571023e7b6d) with **Check model fit**. Each layer's router and every expert stay in the same stage. Model fit includes all of those weights and the attention cache per worker.
+
+Upgrade all serving workers to a build that advertises Qwen3 MoE support. These stages require MLX and verified ranged downloads. The Windows llama.cpp middle-stage runtime cannot serve them. This path uses the checkpoint's native positions. YaRN and hybrid Qwen MoE architectures require separate qualification.
+
 ### Mixed Mac and Windows routes
 
 MLX workers serve the first and last stages. A probed llama.cpp worker on Windows or Linux can serve standard Qwen3 middle layers from the same published Safetensors revision. It accepts supported floating-point tensors or MLX affine 2-, 4- or 8-bit matrices. The existing native adapter expands selected matrices locally for its temporary stage. The preview includes conservative expansion and scratch space. A published GGUF file cannot be substituted for one stage. No new conversion pipeline is required.

@@ -24,6 +24,7 @@ import (
 type provisioner struct {
 	native      *installedRuntime // Optional preferred middle adapter alongside MLX.
 	hybridText  bool
+	qwenMoE     bool
 	store       *cluster.Store
 	node        *discovery.Node
 	cache       string
@@ -309,14 +310,21 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				p.hubPlans[model.Bundle] = plan
 			}
-			if plan.Hybrid != nil && (!p.hybridText || p.middleOnly) {
-				indexErr = errors.New("Qwen3.5 requires an MLX worker with hybrid text support")
+			var incompatibleBackend string
+			switch {
+			case plan.QwenMoE && (!p.qwenMoE || p.middleOnly):
+				incompatibleBackend = "Qwen3 MoE requires an MLX worker with MoE stage support"
+			case plan.Hybrid != nil && (!p.hybridText || p.middleOnly):
+				incompatibleBackend = "Qwen3.5 requires an MLX worker with hybrid text support"
+			}
+			if incompatibleBackend != "" {
+				indexErr = errors.New(incompatibleBackend)
 				for rank := range plan.Stages {
 					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
 				}
 				continue
 			}
-			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !p.middleOnly && p.native == nil
+			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !plan.QwenMoE && !p.middleOnly && p.native == nil
 			for rank := range plan.Stages {
 				if err := plan.ValidateSelection(rank); err != nil {
 					indexErr = err

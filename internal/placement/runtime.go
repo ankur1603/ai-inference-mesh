@@ -22,10 +22,10 @@ func (o Offer) RuntimeName() string {
 
 func (o Offer) validProfile() bool {
 	if o.Version == 0 {
-		return o.RuntimeProfile == (RuntimeProfile{})
+		return o.RuntimeProfile == (RuntimeProfile{}) && !o.QwenMoE
 	}
 	return o.Version == 1 && len(o.OS) <= 32 && len(o.Name) <= 320 && o.Download >= 0 &&
-		(o.Runtime == "mlx" || (o.MiddleOnly() && !o.HybridText && !o.DualEndpoint))
+		(o.Runtime == "mlx" || (o.MiddleOnly() && !o.HybridText && !o.QwenMoE && !o.DualEndpoint))
 }
 
 // StageCost includes the existing native adapter's temporary FP32 and

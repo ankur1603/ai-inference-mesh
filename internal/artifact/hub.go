@@ -44,6 +44,7 @@ type HubPlan struct {
 	hosts                           []placement.Offer
 	previewContext, previewSessions int
 	Hybrid                          *HybridLayout `json:"hybrid_text_v1,omitempty"`
+	QwenMoE                         bool          `json:"qwen3_moe_v1,omitempty"`
 	// Adaptive is local worker policy and never part of the signed plan.
 	Adaptive        bool       `json:"-"`
 	Version         int        `json:"version"`
@@ -167,6 +168,10 @@ type hubConfig struct {
 	ValueDim         int64           `json:"linear_value_head_dim"`
 	Conv             int64           `json:"linear_conv_kernel_dim"`
 	Experts          int             `json:"num_experts"`
+	ExpertsPerToken  int             `json:"num_experts_per_tok"`
+	MoEInterval      int             `json:"decoder_sparse_step"`
+	DenseLayers      []int           `json:"mlp_only_layers"`
+	RopeScaling      json.RawMessage `json:"rope_scaling"`
 	Interval         int             `json:"full_attention_interval"`
 	Text             *hubConfig      `json:"text_config"`
 	UseSlidingWindow bool            `json:"use_sliding_window"`
@@ -375,7 +380,7 @@ func planHubLayout(ctx context.Context, repo, revision string, count, version in
 				return p, err
 			}
 			report.describe(config, data)
-			if report.allowHybrid {
+			if report.allowHybrid || config.Architecture == "qwen3_moe" {
 				if err := publishedQuantization(data); err != nil {
 					return p, err
 				}
@@ -396,6 +401,10 @@ func planHubLayout(ctx context.Context, repo, revision string, count, version in
 		return p, errors.New("checkpoint is missing tokenizer assets")
 	}
 	p.Layers = config.Layers
+	p.QwenMoE = config.Architecture == "qwen3_moe"
+	if p.QwenMoE && p.Version != HubRangeVersion {
+		return p, incompatible("Qwen3 MoE stages require a verified range plan")
+	}
 	if len(cuts) != 0 && (len(cuts) != count-1 || cuts[0] <= 0 || cuts[len(cuts)-1] >= p.Layers) {
 		return p, errors.New("invalid stage boundaries")
 	}
@@ -498,6 +507,11 @@ func planHubLayout(ctx context.Context, repo, revision string, count, version in
 	}
 	if (indexed && totalTensors != len(mapping)) || slices.Contains(covered, false) {
 		return p, errors.New("checkpoint is missing indexed tensors or model layers")
+	}
+	if p.QwenMoE {
+		if err := p.validateMoETensors(config.Experts); err != nil {
+			return p, err
+		}
 	}
 	p.checkNative(configRaw)
 	if raw, _ := json.Marshal(p); len(raw) > maxHubMetadata {

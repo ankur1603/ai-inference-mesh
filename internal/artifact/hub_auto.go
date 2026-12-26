@@ -28,6 +28,8 @@ func (p HubPlan) exclusion(o placement.Offer) string {
 	switch {
 	case !o.Valid():
 		return "Invalid capacity or unknown runtime profile"
+	case p.QwenMoE && (!o.QwenMoE || o.MiddleOnly()):
+		return "Requires an MLX worker with Qwen3 MoE support"
 	case p.Hybrid != nil && !o.HybridText:
 		return "Requires hybrid MLX attention"
 	case o.MiddleOnly() && !p.native:

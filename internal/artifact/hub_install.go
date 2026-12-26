@@ -174,8 +174,8 @@ func fileHasHeader(path string, want []byte) bool {
 
 // ValidateSelection fails closed before an invalid plan can become a whole-file request.
 func (p HubPlan) ValidateSelection(rank int) error {
-	if p.Hybrid != nil && p.Adaptive {
-		return errors.New("hybrid text stages require strict downloads")
+	if (p.Hybrid != nil || p.QwenMoE) && p.Adaptive {
+		return errors.New("this stage architecture requires strict downloads")
 	}
 	if p.Adaptive {
 		return nil

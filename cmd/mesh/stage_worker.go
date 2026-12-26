@@ -218,6 +218,7 @@ func (w stageWorker) advertiseRuntime(ctx context.Context, p provisioner, capaci
 		o, err := capacity(ctx)
 		o.RuntimeProfile = placement.RuntimeProfile{Name: w.identity.Name, DualEndpoint: o.DualEndpoint, Version: 1, Runtime: backend, OS: runtime.GOOS, Download: p.download}
 		o.HybridText = p.hybridText
+		o.QwenMoE = p.qwenMoE
 		o.Prefill = w.timings.Snapshot()
 		return o, err
 	})
@@ -225,6 +226,7 @@ func (w stageWorker) advertiseRuntime(ctx context.Context, p provisioner, capaci
 
 func (w stageWorker) run(ctx context.Context, p provisioner) error {
 	p.hybridText = w.supportsHybrid(ctx)
+	p.qwenMoE = w.supportsQwenMoE(ctx)
 	if p.rank == -1 && (len(w.options) == 0 || p.middleOnly) {
 		host, err := placement.OpenHost()
 		if err != nil {

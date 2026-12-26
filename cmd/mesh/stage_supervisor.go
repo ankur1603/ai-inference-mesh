@@ -113,6 +113,7 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 		return err
 	}
 	p.hybridText = w.supportsHybrid(ctx)
+	p.qwenMoE = w.supportsQwenMoE(ctx)
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
 		active: make(map[discovery.Stage]*managedStage), cold: make(map[discovery.Stage]func()),
 		evicted: make(map[discovery.Stage]func()), retry: make(map[discovery.Stage]time.Time),

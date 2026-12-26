@@ -80,7 +80,7 @@ class HybridStageTest(unittest.TestCase):
                 **partitions[rank], stage_count=3, files=[record], runtime_tensor_names=list(selected))))
             (directory / "runtime.safetensors.index.json").write_text(json.dumps(
                 dict(weight_map=dict.fromkeys(selected, shard.name))))
-            with self.assertRaisesRegex(ValueError, "built-in Qwen3"):
+            with self.assertRaisesRegex(ValueError, "supported built-in full-attention"):
                 load_stage(root, rank, 3, isolated=True)
             stage, text, _, _, _, identity = load_stage(root, rank, 3, isolated=True, allow_hybrid=True)
             self.assertEqual(text["hidden_size"], 128)

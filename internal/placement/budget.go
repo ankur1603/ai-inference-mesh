@@ -41,6 +41,7 @@ type Offer struct {
 	Fleet   *FleetCapacity `json:"fleet_spare,omitempty"`
 	RuntimeProfile
 	HybridText bool   `json:"hybrid_text_v1,omitempty"`
+	QwenMoE    bool   `json:"qwen3_moe_v1,omitempty"`
 	Host       string `json:"host"`
 	Memory     int64  `json:"memory"`
 	Weights    int64  `json:"weights"`

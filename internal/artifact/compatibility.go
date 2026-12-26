@@ -20,6 +20,7 @@ type architecture struct {
 
 var architectures = map[string]architecture{
 	"qwen3":        {adapter: "dense_causal"},
+	"qwen3_moe":    {adapter: "qwen3_moe_v1", requiresTiedFlag: true},
 	"llama":        {adapter: "dense_causal", requiresTiedFlag: true},
 	"qwen3_5":      {blocker: "Qwen3.5 requires automatic placement on hybrid-capable MLX workers and a supported nested text configuration"},
 	"qwen3_5_text": {blocker: "Qwen3.5 requires automatic placement on hybrid-capable MLX workers and a supported nested text configuration"},
@@ -106,6 +107,10 @@ func (c hubConfig) check(count int) error {
 		return incompatible(fmt.Sprintf("unsupported stage architecture %q", c.Architecture))
 	case rule.blocker != "":
 		return incompatible(rule.blocker)
+	case c.Architecture == "qwen3_moe" && (c.Experts < 1 || c.Experts > 1024 ||
+		c.ExpertsPerToken < 1 || c.ExpertsPerToken > c.Experts || c.MoEInterval != 1 ||
+		len(c.DenseLayers) != 0 || c.SlidingWindow != nil || c.UseSlidingWindow || len(c.RopeScaling) > 0 && string(c.RopeScaling) != "null"):
+		return incompatible("Qwen3 MoE stages require an expert block and native full attention in every layer")
 	case c.Context <= 0 || c.Layers < count || c.Layers > 4096:
 		return incompatible("invalid context or insufficient layers for requested stage count")
 	case rule.requiresTiedFlag && c.Tied == nil:
