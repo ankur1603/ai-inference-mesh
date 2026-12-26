@@ -29,6 +29,7 @@
     if (known) detail.push(size(bytes + reused) + " of ~" + size(total + reused) + " · " +
       Math.min(99, Math.floor(100 * (bytes + reused) / (total + reused))) + "%");
     else if (bytes || reused) detail.push(size(bytes + reused) + " downloaded");
+    if (known) detail.push(size(total - bytes) + " remaining");
     if (reused) detail.push(size(reused) + " reused from verified cache");
     if (stale) detail.push(Math.floor(age / 1000) + "s ago");
     if (s.action === "failed" && s.reason) detail.push(s.reason.replaceAll("_", " "));
@@ -88,11 +89,11 @@
     }
     if (summary) {
       const link = element("a", "Stage details");
-      link.href = "/catalog/status?page=" + box.dataset.page;
+      link.href = "/catalog/status?page=" + box.dataset.page + "#model-" + encodeURIComponent(name);
       const rows = stages.map(stage => {
         const state = stage.dataset.state;
         const row = element("div", "", "stage-line");
-        const peers = [...stage.querySelectorAll(".quic-peer-heading strong")].map(n => n.textContent);
+        const providers = stage.querySelector(".stage-devices summary")?.textContent;
         row.append(element("strong", "Stage " + stage.dataset.rank));
         const transfer = stage.querySelector("[data-transfer]");
         const reason = stage.querySelector("[data-stage-reason]:not([hidden])");
@@ -104,7 +105,7 @@
           if (transfer?.textContent) detail.append(transfer);
           row.append(detail);
         }
-        else row.append(element("span", [label || state, ...peers].join(" · "), state === "Ready" ? "ready" : "muted"));
+        else row.append(element("span", [label || state, providers].filter(Boolean).join(" · "), state === "Ready" ? "ready" : "muted"));
         return row;
       });
       const warning = model.querySelector(".stage-warning");
@@ -114,7 +115,7 @@
       model.querySelectorAll("details").forEach((node, i) => { node.open = !!expanded[i]; });
       box.replaceChildren(...model.childNodes);
     }
-    return pending.length > 0;
+    return pending.some(node => node.querySelector("progress, [data-stage-label][hidden]"));
   }
 
   async function poll() {
@@ -131,14 +132,35 @@
         const snapshot = new DOMParser().parseFromString(await response.text(), "text/html");
         for (const box of group) active = (await refresh(box, snapshot)) || active;
         const checked = document.querySelector("[data-checked]");
-        if (checked) checked.textContent = snapshot.querySelector("[data-checked]").textContent;
+        if (checked && snapshot.querySelector("[data-checked]")) {
+          checked.replaceChildren(...snapshot.querySelector("[data-checked]").childNodes);
+        }
       } catch {
         for (const box of group) {
-          if (!box.querySelector(".stage-stale")) box.prepend(element("p", "Live status unavailable. Refresh to retry.", "stage-stale"));
+          if (!box.querySelector(".stage-stale")) box.prepend(element("p", "Current status is unknown. The graph shows the last successful check.", "stage-stale"));
         }
       }
     }
-    setTimeout(poll, active || !visible.length ? 4000 : 15000);
+    if (active || !visible.length || document.hidden) setTimeout(poll, active ? 8000 : 15000);
   }
-  poll();
+  function updateTimes() {
+    for (const time of document.querySelectorAll("[data-probe-time]")) {
+      const age = Math.max(0, Math.floor((Date.now() - Date.parse(time.dateTime)) / 1000));
+      if (!Number.isFinite(age)) continue;
+      time.textContent = age > 60 ? "Last checked " + Math.floor(age / 60) + " min ago" : "Checked " + age + "s ago";
+      time.title = time.dateTime;
+    }
+  }
+  updateTimes();
+  setInterval(updateTimes, 1000);
+  document.addEventListener("click", event => {
+    const link = event.target.closest("[data-stage-link]");
+    if (!link) return;
+    const stage = document.getElementById(link.hash.slice(1)) ||
+      document.getElementById(decodeURIComponent(link.hash.slice(1)));
+    const details = stage?.querySelector(".stage-devices");
+    if (details) details.open = true;
+  });
+  if (boxes.some(box => box.hasAttribute("data-summary") ||
+      box.querySelector('[data-transfer]') && box.querySelector('[data-rank]:not([data-state="Ready"]):not([data-state="Busy"])'))) poll();
 })();

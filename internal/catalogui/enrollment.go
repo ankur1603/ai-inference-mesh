@@ -159,11 +159,11 @@ func (c cpuThreadOptions) threads(preset, custom string) (int, error) {
 }
 
 func renderEnrollment(w http.ResponseWriter, code int, view enrollmentView) {
-	w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'")
+	w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'")
 	renderEnrollmentPage(w, code, enrollmentPage, view)
 }
 
-const enrollmentCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+var enrollmentCSP = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src " + themeSource
 
 func renderEnrollmentPage(w http.ResponseWriter, code int, page *template.Template, view any) {
 	var body bytes.Buffer
@@ -195,11 +195,12 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			view.RequesterInvites = issuer.RequesterInvites()
 		}
 		view.group(issuer.Entries(), time.Now())
-		view.checkDevices(r.Context(), devices)
+		devicePage, _ := strconv.Atoi(r.URL.Query().Get("device_page"))
+		view.checkDevices(ctx, devices, devicePage, strings.TrimSpace(r.URL.Query().Get("device_search")))
 		return view
 	}
 	page := func(w http.ResponseWriter, r *http.Request, code int, message, notice string) {
-		w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'; connect-src 'self'")
+		w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'; connect-src 'self'")
 		renderEnrollmentPage(w, code, membersPage, viewFor(r, message, notice))
 	}
 	mux.HandleFunc("GET /members/tunnels", func(w http.ResponseWriter, r *http.Request) {
@@ -279,7 +280,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			}
 			view := viewFor(r, "", "")
 			view.RequesterLink = "meshworker://join#" + desc.Body.ID + "." + base64.RawURLEncoding.EncodeToString(data)
-			w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'; connect-src 'self'")
+			w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'; connect-src 'self'")
 			renderEnrollmentPage(w, http.StatusOK, membersPage, view)
 			return
 		case "revoke-requester-invite":

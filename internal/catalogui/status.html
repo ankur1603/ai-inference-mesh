@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cluster status · {{.Name}}</title>
+  <title>{{.Navigation.Page}} · {{.Name}}</title>
+  <script src="/catalog/theme.js"></script>
   <link rel="stylesheet" href="/catalog/app.css">
-  {{if .CanEdit}}<script src="/catalog/stages.js" defer></script>{{end}}
+  <script src="/catalog/stages.js" defer></script>
 </head>
 <body>
   {{template "shell" .Navigation}}
@@ -13,37 +14,65 @@
     {{template "breadcrumb" .Navigation}}
     <header class="heading"><div>
       <p>{{.Name}}</p>
-      <h1>Cluster status</h1>
-      {{if .Requester.Name}}<div class="muted">Requester <strong>{{.Requester.Name}}</strong></div>{{end}}
-      <div class="meta">
-        <nav class="actions" aria-label="Status actions">
-          <a class="button secondary" href="?page={{.Page}}">Refresh status</a>
-        </nav>
-      </div>
-    </div></header>
+      <h1>{{if eq .View "chat"}}Chat &amp; API{{else if eq .View "devices"}}Devices{{else}}Overview{{end}}</h1>
+      {{if .Requester.Name}}<p>Viewed from <strong>{{.Requester.Name}}</strong></p>{{end}}
+    </div><a class="button secondary" href="?page={{.Page}}&amp;view={{.View}}">Refresh status</a></header>
+    {{if eq .View "devices"}}
+    <section><header class="section-heading"><h2>Devices reporting stage coverage</h2></header>
+    {{if gt .Pages 1}}<p class="hint">Showing devices for models on page {{.Page}}.</p>{{end}}
+    {{range .Devices}}<article class="device-line"><h3>{{.Name}}</h3>
+    {{range .Stages}}<p>{{.Model}} · Stage {{.Rank}} <span class="state{{if eq .State "Ready"}} ready{{end}}">{{if eq .State "Busy"}}Reachable · busy{{else}}{{.State}}{{end}}</span></p>{{end}}
+    {{with .Profile}}{{if .DiskBudget}}<p class="hint">Cache allowance · {{storageSize .DiskBudget}}</p>{{end}}{{end}}</article>
+    {{else}}<p>No devices reported stages for these models.</p>{{end}}</section>
+    {{with .LocalCache}}<section class="section-gap"><h2>This device’s model cache</h2><label>{{storageSize .Used}} of {{storageSize .Budget}}<meter min="0" max="{{.Budget}}" value="{{.Used}}"></meter></label><p class="hint">Measured {{.CheckedAt}}</p></section>{{end}}
+    <nav class="actions section-gap" aria-label="Device settings">
+    {{if .Members}}<a class="button secondary" href="/members">Members and approvals</a>{{end}}
+    {{with .Navigation.ClusterURL}}<a class="button secondary" href="{{.}}">Cluster settings</a>{{end}}
+    </nav>
+    {{else if eq .View "overview"}}
     {{range $runtime, $problem := .CacheProblems}}
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
+    {{if .CanEdit}}<nav class="actions" aria-label="Cluster management">
+      {{if .Members}}<a href="/members#join-requests">Review join requests</a>{{end}}
+      <a href="/catalog?add=1#add-model">Add model</a>
+    </nav>{{end}}
     <details class="details status-details">
       <summary>Status diagnostics</summary>
       <p>{{if .Static}}Configured stage route{{else if .Revision}}Signed catalog revision {{.Revision}}{{else}}Waiting for a signed catalog{{end}} · <a href="?page={{.Page}}&amp;format=json">View JSON</a></p>
       <p class="muted" data-checked>Checked at <time datetime="{{.CheckedAt}}">{{.CheckedAt}}</time>.</p>
     </details>
+    <div id="models">
     {{range .Models}}
-    <section class="section-gap" data-live-model="{{.Model}}" data-bundle="{{.Bundle}}" data-page="{{$.Page}}">
+    <section class="section-gap model-panel" id="model-{{.Model}}" data-live-model="{{.Model}}" data-bundle="{{.Bundle}}" data-page="{{$.Page}}">
       <div class="model-heading">
         <h2>{{.Model}}</h2>
         <span class="state{{if eq .State "Ready"}} ready{{end}}" data-model-state="{{.State}}">{{if eq .State "Missing coverage"}}Not ready{{else}}{{.State}}{{end}}</span>
         {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
+      {{if and .CanStart (not .Kind.IsSpeech)}}<a class="model-action" href="?view=chat&amp;page={{$.Page}}&amp;model={{urlquery .Model}}">Open chat →</a>{{end}}
       {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}{{if .Bundle}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>{{end}}
       {{if and $.LAN (eq .Redundancy "Ready without backup")}}<p class="stage-warning">LAN · No backup route. Moving a required worker to another network can interrupt chat. <a href="/create#network-settings">Network settings</a></p>{{end}}
       {{$model := .}}
+      <figure class="network-map">
+        <figcaption>Node connectivity <span>Stage probes from {{if $.Requester.Name}}{{$.Requester.Name}}{{else}}this requester{{end}} · <time datetime="{{$.CheckedAt}}" data-probe-time>{{$.CheckedAt}}</time></span></figcaption>
+        {{with coverageDashboard $.Navigation.Grafana .Model $.Requester.ID}}<a class="graph-drilldown" href="{{.}}">Investigate in Grafana</a>{{end}}
+        <div class="topology"><div class="origin"><span class="node-icon" aria-hidden="true">◎</span><span>{{if $.Requester.Name}}{{$.Requester.Name}}{{else}}This device{{end}}<small>Requester</small></span></div>
+        <ul class="links">{{range .Stages}}
+          {{$counts := summarizeProviders .Peers}}
+          <li data-link="{{.State}}"><a href="#stage-{{$model.Model}}-{{.Rank}}" data-stage-link>
+            <span class="node-name">{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</span>
+            <span class="node-state">{{if .Peers}}{{$counts.Ready}} ready{{if $counts.Busy}} · {{$counts.Busy}} busy{{end}}{{if $counts.Unreachable}} · {{$counts.Unreachable}} unreachable{{end}}{{if $counts.Other}} · {{$counts.Other}} other{{end}}{{else if eq .State "No providers found"}}No worker reported{{else}}{{.State}}{{end}}</span>
+            {{if .Peers}}<small class="hint">{{len .Peers}} checked</small>{{end}}
+          </a></li>
+        {{else}}<li data-link="unknown">Stage checks unavailable</li>{{end}}</ul></div>
+      </figure>
+      <div class="stage-map" aria-label="Current stage coverage">
       {{range .Stages}}
-      <section class="coverage-stage" data-rank="{{.Rank}}" data-state="{{.State}}">
+      <section class="coverage-stage" id="stage-{{$model.Model}}-{{.Rank}}" data-rank="{{.Rank}}" data-state="{{.State}}">
         <header class="coverage-stage-heading">
           <h3>{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</h3>
-          <span class="state{{if eq .State "Ready"}} ready{{end}}" data-stage-label>{{if eq .State "No providers found"}}Waiting for a worker{{else if eq .State "No compatible peer reachable"}}No reachable worker{{else}}{{.State}}{{end}}</span>
+          <span class="state{{if eq .State "Ready"}} ready{{end}}" data-stage-label>{{if eq .State "No providers found"}}Waiting for a worker{{else if eq .State "No compatible peer reachable"}}No ready provider found{{else}}{{.State}}{{end}}</span>
         </header>
         {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}
         {{if eq .State "No providers found"}}
@@ -59,12 +88,14 @@
         {{end}}
         {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<a class="hint stage-history" href="/debug/stage-history?model={{urlquery $model.Model}}&amp;bundle={{urlquery $model.Bundle}}&amp;rank={{.Rank}}">Stage history</a>{{end}}
         {{with .Peers}}
+        <details class="stage-devices"><summary>View {{len .}} checked provider{{if ne (len .) 1}}s{{end}}</summary>
         <ul class="quic-peer-grid" aria-label="QUIC peers">
           {{range .}}{{template "quic-peer-card" .}}{{end}}
-        </ul>
+        </ul></details>
         {{end}}
       </section>
       {{end}}
+      </div>
       {{if eq .Kind "whole_text"}}
       <section class="coverage-stage">
         <h3>Model cache peers</h3>
@@ -73,17 +104,20 @@
       {{end}}
     </section>
     {{else}}
-    {{if .Revision}}<section class="section-gap"><p>The signed catalog has no approved models.</p></section>{{end}}
+    <section class="section-gap"><p>{{if .Revision}}This cluster has no approved models.{{else}}Waiting for an approved model catalog.{{end}}</p>{{if .CanEdit}}<a class="button" href="/catalog?add=1#add-model">Add a model</a>{{end}}</section>
+    {{end}}
+    </div>
+    {{else}}
+    {{template "chat" .Chat}}
+    {{template "access" .Access}}
     {{end}}
     {{if gt .Pages 1}}
     <nav class="pages actions" aria-label="Models">
-      {{if .Previous}}<a href="?page={{.Previous}}">Previous</a>{{end}}
+      {{if .Previous}}<a href="?view={{.View}}&amp;page={{.Previous}}">Previous</a>{{end}}
       <span>Page {{.Page}} of {{.Pages}}</span>
-      {{if .Next}}<a href="?page={{.Next}}">Next</a>{{end}}
+      {{if .Next}}<a href="?view={{.View}}&amp;page={{.Next}}">Next</a>{{end}}
     </nav>
     {{end}}
-    {{template "chat" .Chat}}
-    {{template "access" .Access}}
   </main>
 </body>
 </html>
@@ -91,7 +125,7 @@
 <li class="quic-peer-card">
   <div class="quic-peer-heading">
     <strong>{{with .Identity}}{{if .Name}}{{.Name}}{{else if .Host}}{{.Host}}{{else}}Unnamed peer{{end}}{{else}}Unidentified peer{{end}}</strong>
-    <span class="state{{if eq .State "Ready"}} ready{{end}}">{{.State}}</span>
+    <span class="state{{if eq .State "Ready"}} ready{{end}}">{{if eq .State "Busy"}}Reachable · busy{{else}}{{.State}}{{end}}</span>
   </div>
   {{with .Identity}}
     {{if or (and .Name .Host (ne .Name .Host)) .Worker}}

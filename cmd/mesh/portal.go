@@ -119,6 +119,9 @@ func (c *joinedCatalog) attachEditor(service context.Context, worker workerNode,
 		unlink := context.AfterFunc(session, cancel)
 		defer cancel()
 		defer unlink()
+		if worker.cacheReading != nil && r.URL.Query().Get("view") == "devices" {
+			ctx = catalogui.WithCacheReading(ctx, worker.cacheReading.Load())
+		}
 		pages.ServeHTTP(w, r.WithContext(telemetry.WithRuntimeFrom(ctx, session)))
 	})
 	c.mu.Unlock()

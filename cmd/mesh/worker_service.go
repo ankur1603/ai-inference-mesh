@@ -1,6 +1,7 @@
 package main
 
 import (
+	"ai-inference-mesh/internal/catalogui"
 	"context"
 	"log"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ai-inference-mesh/internal/artifact"
@@ -41,13 +43,14 @@ type workerRuntimeConfig struct {
 	managedCache                  bool
 }
 type workerNode struct {
-	stageCache string
-	store      *cluster.Store
-	node       *discovery.Node
-	creds      peerstage.Credentials
-	identity   peerstage.PeerIdentity
-	metrics    string
-	control    *stageControl
+	cacheReading *atomic.Pointer[catalogui.CacheReading]
+	stageCache   string
+	store        *cluster.Store
+	node         *discovery.Node
+	creds        peerstage.Credentials
+	identity     peerstage.PeerIdentity
+	metrics      string
+	control      *stageControl
 }
 
 type workerCacheStatus struct {
@@ -55,11 +58,12 @@ type workerCacheStatus struct {
 	problems map[string]string
 }
 
-func monitorStageCacheDisk(ctx context.Context, root string, budget int64) {
+func monitorStageCacheDisk(ctx context.Context, root string, budget int64, reading *atomic.Pointer[catalogui.CacheReading]) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for {
 		if used, temporary, orphaned, err := artifact.StageCacheDisk(root); err == nil {
+			reading.Store(&catalogui.CacheReading{Used: used, Budget: budget, CheckedAt: time.Now().UTC().Format(time.RFC3339)})
 			telemetry.WorkerCacheDisk(ctx, budget, used, temporary, orphaned)
 		}
 		select {
@@ -159,7 +163,8 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 	}
 	if c.managedCache {
 		w.stageCache = c.stageCache
-		go monitorStageCacheDisk(ctx, c.stageCache, c.disk)
+		w.cacheReading = new(atomic.Pointer[catalogui.CacheReading])
+		go monitorStageCacheDisk(ctx, c.stageCache, c.disk, w.cacheReading)
 	}
 	if supervised && c.weights > 0 {
 		control, err := openStageControl(filepath.Dir(c.stageCache))

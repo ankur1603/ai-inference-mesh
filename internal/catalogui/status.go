@@ -5,8 +5,11 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"time"
 
@@ -20,17 +23,25 @@ import (
 //go:embed status.html
 var statusHTML string
 
-var statusPage = template.Must(template.New("status").Parse(statusHTML + chatHTML + accessHTML + shellHTML))
+var statusPage = template.Must(template.New("status").Funcs(template.FuncMap{"storageSize": storageSize, "summarizeProviders": summarizeProviders, "coverageDashboard": coverageDashboard}).Parse(statusHTML + chatHTML + accessHTML + shellHTML))
 
 type InspectModel func(context.Context, cluster.Model) peerstage.Availability
 
 type lanOwnerKey struct{}
+type membershipKey struct{}
+
+func WithMembership(ctx context.Context) context.Context {
+	return context.WithValue(ctx, membershipKey{}, true)
+}
 
 func WithLANOwner(ctx context.Context) context.Context {
 	return context.WithValue(ctx, lanOwnerKey{}, true)
 }
 
 type statusView struct {
+	LocalCache    *CacheReading            `json:"-"`
+	View          string                   `json:"-"`
+	Devices       []coverageDevice         `json:"-"`
 	LAN           bool                     `json:"-"`
 	Requester     peerstage.PeerIdentity   `json:"requester"`
 	Name          string                   `json:"cluster"`
@@ -42,11 +53,120 @@ type statusView struct {
 	Pages         int                      `json:"pages"`
 	Previous      int                      `json:"-"`
 	Next          int                      `json:"-"`
+	Members       bool                     `json:"-"`
 	CanEdit       bool                     `json:"-"`
 	Static        bool                     `json:"-"`
 	Chat          chatView                 `json:"-"`
 	Access        accessView               `json:"-"`
 	Navigation    navigationView           `json:"-"`
+}
+
+type CacheReading struct {
+	Used, Budget int64
+	CheckedAt    string
+}
+type cacheReadingKey struct{}
+
+func WithCacheReading(ctx context.Context, reading *CacheReading) context.Context {
+	return context.WithValue(ctx, cacheReadingKey{}, reading)
+}
+
+type deviceStage struct {
+	Model string
+	Rank  int
+	State string
+}
+type coverageDevice struct {
+	Name    string
+	Profile *peerstage.WorkerProfile
+	Stages  []deviceStage
+}
+
+func coverageDashboard(base, model, requester string) string {
+	if base == "" {
+		return ""
+	}
+	params := url.Values{"var-model": {model}, "from": {"now-30m"}, "to": {"now"}, "viewPanel": {"31"}}
+	if requester != "" {
+		params.Set("var-requester", requester)
+	}
+	return base + "/d/mlx-mesh/mlx-mesh?" + params.Encode()
+}
+
+type providerSummary struct {
+	Ready, Busy, Unreachable, Other int
+}
+
+func summarizeProviders(peers []peerstage.PeerAvailability) providerSummary {
+	var summary providerSummary
+	for _, peer := range peers {
+		switch peer.State {
+		case "Ready":
+			summary.Ready++
+		case "Busy":
+			summary.Busy++
+		case "Unreachable":
+			summary.Unreachable++
+		default:
+			summary.Other++
+		}
+	}
+	return summary
+}
+
+func storageSize(n int64) string {
+	if n >= 1<<30 {
+		return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30))
+	}
+	return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+}
+
+func coverageDevices(models []peerstage.Availability) []coverageDevice {
+	byID := make(map[string]*coverageDevice)
+	for _, model := range models {
+		for _, stage := range model.Stages {
+			seen := make(map[string]bool)
+			for _, peer := range stage.Peers {
+				key, name := peer.Address, peer.Address
+				var profile *peerstage.WorkerProfile
+				if id := peer.Identity; id != nil {
+					if id.ID != "" {
+						key = id.ID
+					}
+					if id.Name != "" {
+						name = id.Name
+					} else if id.Host != "" {
+						name = id.Host
+					}
+					profile = id.Worker
+				}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				device := byID[key]
+				if device == nil {
+					device = &coverageDevice{Name: name}
+					byID[key] = device
+				}
+				if profile != nil {
+					device.Profile = profile
+				}
+				device.Stages = append(device.Stages, deviceStage{model.Model, stage.Rank, peer.State})
+			}
+		}
+	}
+	keys := make([]string, 0, len(byID))
+	for key := range byID {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	devices := make([]coverageDevice, 0, len(keys))
+	for _, key := range keys {
+		devices = append(devices, *byID[key])
+	}
+	sort.SliceStable(devices, func(i, j int) bool { return devices[i].Name < devices[j].Name })
+	return devices
 }
 
 const modelsPerPage = 8
@@ -59,6 +179,7 @@ func NewStatus(store *cluster.Store, inspect InspectModel, canEdit bool, request
 		if len(workerCache) != 0 && workerCache[0] != nil {
 			view.CacheProblems = workerCache[0]()
 		}
+		view.Members, _ = r.Context().Value(membershipKey{}).(bool)
 		view.LAN, _ = r.Context().Value(lanOwnerKey{}).(bool)
 		view.Access = accessInfo(r.Context(), r.Host)
 		view.Navigation = navigation(r.Context(), view.Name, "Cluster status", canEdit)
@@ -138,9 +259,21 @@ func renderStatus(w http.ResponseWriter, r *http.Request, view statusView) {
 	}
 	view.Chat = chatView{Grafana: accessConfig(r.Context()).Grafana, Empty: "Refresh when a text model on this page has a ready route."}
 	for _, model := range view.Models {
-		if model.CanStart() {
+		if model.CanStart() && !model.Kind.IsSpeech() {
 			view.Chat.Models = append(view.Chat.Models, model.Model)
 		}
+	}
+	view.View = "overview"
+	view.Chat.Selected = r.URL.Query().Get("model")
+	switch r.URL.Query().Get("view") {
+	case "chat":
+		view.View = "chat"
+		view.Navigation.Page = "Chat & API"
+	case "devices":
+		view.View = "devices"
+		view.Navigation.Page = "Devices"
+		view.Devices = coverageDevices(view.Models)
+		view.LocalCache, _ = r.Context().Value(cacheReadingKey{}).(*CacheReading)
 	}
 	var body bytes.Buffer
 	if err := statusPage.Execute(&body, view); err != nil {

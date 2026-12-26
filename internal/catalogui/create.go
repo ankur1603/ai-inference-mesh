@@ -64,7 +64,7 @@ func RenderCreate(w http.ResponseWriter, status int, view CreateView) {
 	view.Resources.CPU = cpuOptions(runtime.NumCPU())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", enrollmentCSP+"; script-src 'self'")
+	w.Header().Set("Content-Security-Policy", enrollmentCSP+" 'self'")
 	w.WriteHeader(status)
 	_ = createPage.Execute(w, view)
 }

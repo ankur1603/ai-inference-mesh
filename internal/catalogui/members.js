@@ -9,7 +9,8 @@ async function refreshDevices() {
   const request = new AbortController();
   const timeout = setTimeout(() => request.abort(), 8000);
   try {
-    const response = await fetch("/members/devices", { cache: "no-store", signal: request.signal });
+    const query = new URL(refreshButton.href).search;
+    const response = await fetch("/members/devices" + query, { cache: "no-store", signal: request.signal });
     if (!response.ok) throw new Error("Device refresh failed");
     const doc = new DOMParser().parseFromString("<table><tbody>" + await response.text() + "</tbody></table>", "text/html");
     devices.replaceChildren(...doc.querySelector("tbody").childNodes);
@@ -26,9 +27,6 @@ refreshButton?.addEventListener("click", (event) => {
   event.preventDefault();
   refreshDevices();
 });
-setInterval(() => {
-  if (devices && refreshStatus && !document.hidden) refreshDevices();
-}, 15000);
 
 document.querySelector("#copy-requester-link")?.addEventListener("click", async () => {
   const link = document.querySelector("#requester-join-link");

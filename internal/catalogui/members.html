@@ -139,9 +139,16 @@
   <section id="approved-devices" aria-labelledby="approved-heading">
     <div class="section-heading">
       <h2 id="approved-heading">Approved devices</h2>
-      <a id="refresh-devices" href="/members#approved-devices">Refresh devices</a>
+      <a id="refresh-devices" href="/members?device_page={{.DevicePage}}&amp;device_search={{urlquery .DeviceSearch}}#approved-devices">Refresh devices</a>
     </div>
     <p class="hint">{{if .WireGuard}}Tunnel IPs stay the same when devices switch networks.{{else}}Worker IPs are recorded at enrollment.{{end}} Check Cluster status to see which stages are serving.</p>
+    <form class="actions device-search" method="get" action="/members#approved-devices">
+      <label for="device-search">Find a device</label>
+      <input id="device-search" name="device_search" type="search" value="{{.DeviceSearch}}" placeholder="Name, address, or peer ID">
+      <button class="secondary" type="submit">Search</button>
+      {{if .DeviceSearch}}<a href="/members#approved-devices">Clear search</a>{{end}}
+    </form>
+    {{if .DevicePage}}<p class="hint">{{.DeviceTotal}} devices{{if .DeviceSearch}} found{{end}} · Page {{.DevicePage}} of {{.DevicePages}}</p>{{end}}
     <p id="device-refresh-status" class="hint" role="status"></p>
     <div class="member-device-list">
       <table class="member-device-table" role="table" aria-labelledby="approved-heading">
@@ -152,6 +159,10 @@
         <tbody id="member-device-rows" role="rowgroup">{{template "member-device-rows" .}}</tbody>
       </table>
     </div>
+    {{if gt .DevicePages 1}}<nav class="pages actions" aria-label="Approved device pages">
+      {{if .PreviousDevices}}<a href="/members?device_page={{.PreviousDevices}}&amp;device_search={{urlquery .DeviceSearch}}#approved-devices">Previous</a>{{end}}
+      {{if .NextDevices}}<a href="/members?device_page={{.NextDevices}}&amp;device_search={{urlquery .DeviceSearch}}#approved-devices">Next</a>{{end}}
+    </nav>{{end}}
   </section>
 
   {{if .History}}
@@ -212,7 +223,7 @@
   <td role="cell"><span class="member-device-label" aria-hidden="true">Resource source</span>{{if .Offer}}Live offer{{else if $budget}}At enrollment{{else}}—{{end}}</td>
 </tr>
 {{else}}
-<tr role="row"><td role="cell" colspan="7" class="member-device-empty muted">No devices have been approved yet.</td></tr>
+<tr role="row"><td role="cell" colspan="7" class="member-device-empty muted">{{if .DeviceSearch}}No devices match this search.{{else}}No devices have been approved yet.{{end}}</td></tr>
 {{end}}
 {{end}}
 

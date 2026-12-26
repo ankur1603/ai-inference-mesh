@@ -6,19 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/peerstage"
 )
 
 func TestAccessListsConfiguredServicesAndTextAliases(t *testing.T) {
 	pages := Pages(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		view := statusView{
+		renderStatus(w, r, statusView{
 			Access: accessInfo(r.Context(), r.Host),
-			Chat: chatModels([]cluster.Model{{Alias: "qwen"}, {Alias: "speech-only", Capability: "speech"}},
-				accessConfig(r.Context()).Grafana),
-		}
-		if err := statusPage.Execute(w, view); err != nil {
-			t.Fatal(err)
-		}
+			Models: []peerstage.Availability{{Model: "qwen", State: "Ready"}, {Model: "speech-only", Kind: "transcription", State: "Ready"}},
+		})
 	}), AccessConfig{
 		Grafana:    "http://127.0.0.1:3000/",
 		Prometheus: "http://127.0.0.1:9090",
@@ -26,7 +22,7 @@ func TestAccessListsConfiguredServicesAndTextAliases(t *testing.T) {
 		Tempo:      "http://secret@example.test",
 	})
 	response := httptest.NewRecorder()
-	pages.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8085/catalog/status", nil))
+	pages.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8085/catalog/status?view=chat", nil))
 	body := response.Body.String()
 	for _, value := range []string{"http://127.0.0.1:8085/v1", "/d/mlx-mesh/mlx-mesh",
 		"http://127.0.0.1:9090/targets", "http://127.0.0.1:9091/metrics", `value="qwen"`, "/catalog/chat.js"} {

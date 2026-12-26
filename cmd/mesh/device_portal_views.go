@@ -20,7 +20,11 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.HandleFunc("GET /catalog/status", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		lan := d.owner != nil && !d.owner.WireGuard
+		members := d.members != nil
 		d.mu.Unlock()
+		if members {
+			r = r.WithContext(catalogui.WithMembership(r.Context()))
+		}
 		if lan {
 			r = r.WithContext(catalogui.WithLANOwner(r.Context()))
 		}

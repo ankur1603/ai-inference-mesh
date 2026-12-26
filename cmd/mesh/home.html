@@ -92,7 +92,7 @@
         <section class="action-card">
           <h2>Test chat</h2>
           <p>Send a message to a model with a complete serving route.</p>
-          <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}#mesh-chat-title">Open chat</a>{{if .Tools.Catalog}}<a href="{{.Tools.Coverage}}">Cluster status</a>{{end}}</div>
+          <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}?view=chat">Open chat</a>{{if .Tools.Catalog}}<a href="{{.Tools.Coverage}}">Cluster status</a>{{end}}</div>
         </section>
       </div>
       {{end}}
@@ -174,6 +174,7 @@
     <div class="cluster-access-main">
       <div class="cluster-api"><span>OpenAI API base URL</span><code>{{.API}}</code></div>
       <div class="actions cluster-access-links">
+        {{if .Coverage}}<a class="button" href="{{.Coverage}}">Open overview</a>{{end}}
         <a href="{{.API}}/models">View model list</a>
         {{if .Grafana}}<a href="{{.Grafana}}">Open Grafana</a>{{end}}
       </div>

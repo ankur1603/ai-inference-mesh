@@ -2,12 +2,14 @@ package catalogui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
 )
 
@@ -42,7 +44,7 @@ func TestApprovedWireGuardDevicesLabelTunnelIP(t *testing.T) {
 	view := membersView{}
 	view.checkDevices(context.Background(), MemberDevices{WireGuard: true, Owner: MemberOwner{
 		Name: "Owner Mac", PeerID: "owner", Address: "10.77.0.10",
-	}})
+	}}, 1, "")
 	response := httptest.NewRecorder()
 	renderEnrollmentPage(response, http.StatusOK, membersPage, view)
 	body := response.Body.String()
@@ -65,5 +67,31 @@ func TestWireGuardApprovalRequiresDeviceKeys(t *testing.T) {
 		if !strings.Contains(body, "Refresh requests") || strings.Contains(body, "Approval appears") == pending || strings.Contains(body, `value="tunnel-approve"`) != pending {
 			t.Fatal("wrong approval controls for", row.State)
 		}
+	}
+}
+
+func TestRosterOnlyChecksDevicesOnSelectedPage(t *testing.T) {
+	makeRoster := func() membersView {
+		view := membersView{}
+		for i := range 1000 {
+			name := fmt.Sprintf("worker-%04d", i)
+			view.Approved = append(view.Approved, memberDevice{PeerID: name, Entry: enrollment.Entry{Request: enrollment.Request{Name: name}}})
+		}
+		return view
+	}
+	var checked []string
+	source := MemberDevices{Lookup: func(_ context.Context, ids []string) map[string]discovery.WorkerSnapshot {
+		checked = ids
+		return nil
+	}}
+	view := makeRoster()
+	view.checkDevices(context.Background(), source, 2, "")
+	if len(checked) != 20 || checked[0] != "worker-0020" || view.DeviceTotal != 1000 || view.DevicePages != 50 {
+		t.Fatalf("unexpected second page: %v (total %d, %d pages)", checked, view.DeviceTotal, view.DevicePages)
+	}
+	view = makeRoster()
+	view.checkDevices(context.Background(), source, 50, "WORKER-0789")
+	if len(checked) != 1 || checked[0] != "worker-0789" || view.DevicePage != 1 {
+		t.Fatalf("unexpected filtered page: %v (page %d)", checked, view.DevicePage)
 	}
 }

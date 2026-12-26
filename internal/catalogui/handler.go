@@ -55,8 +55,6 @@ type catalogView struct {
 	Revision                               uint64
 	Models                                 []cluster.Model
 	Saved, Removed, AddOpen                bool
-	Chat                                   chatView
-	Access                                 accessView
 	Navigation                             navigationView
 }
 
@@ -197,10 +195,7 @@ func (e editor) render(w http.ResponseWriter, r *http.Request, status int, view 
 	}
 	view.Name, view.ID, view.Token = desc.Body.Name, desc.Body.ID, e.token
 	view.Revision, view.Models = cat.Body.Revision, cluster.StagedModels(cat)
-	view.Access = accessInfo(r.Context(), r.Host)
 	view.Navigation = navigation(r.Context(), desc.Body.Name, "Model catalog", true)
-	active, _ := e.store.Current()
-	view.Chat = chatModels(active.Body.Models, accessConfig(r.Context()).Grafana)
 	var body bytes.Buffer
 	if err := page.Execute(&body, view); err != nil {
 		http.Error(w, "Could not render the catalog", http.StatusInternalServerError)

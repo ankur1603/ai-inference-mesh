@@ -4,6 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"html/template"
+	"slices"
+	"strings"
 	"time"
 
 	"ai-inference-mesh/internal/discovery"
@@ -70,6 +72,8 @@ type membersView struct {
 	RequesterInvites                                                     []enrollment.RequesterInvite
 	RequesterLink                                                        string
 	ShowRequesterInvites                                                 bool
+	DeviceSearch                                                         string
+	DevicePage, DevicePages, DeviceTotal, PreviousDevices, NextDevices   int
 }
 
 func (v membersView) DeviceIPLabel() string {
@@ -102,7 +106,7 @@ func (v *membersView) group(entries []enrollment.Entry, now time.Time) {
 	}
 }
 
-func (v *membersView) checkDevices(ctx context.Context, source MemberDevices) {
+func (v *membersView) checkDevices(ctx context.Context, source MemberDevices, page int, search string) {
 	v.Logs = source.Logs
 	v.WireGuard = source.WireGuard
 	v.ServingToken = source.ServingToken
@@ -113,6 +117,27 @@ func (v *membersView) checkDevices(ctx context.Context, source MemberDevices) {
 		}}
 		v.Approved = append([]memberDevice{row}, v.Approved...)
 	}
+	v.DeviceSearch = search
+	if search != "" {
+		query := strings.ToLower(search)
+		v.Approved = slices.DeleteFunc(v.Approved, func(device memberDevice) bool {
+			return !strings.Contains(strings.ToLower(device.Request.Name), query) &&
+				!strings.Contains(strings.ToLower(device.Status.IP), query) &&
+				!strings.Contains(strings.ToLower(device.PeerID), query)
+		})
+	}
+	const devicesPerPage = 20
+	v.DeviceTotal = len(v.Approved)
+	v.DevicePages = max(1, (v.DeviceTotal+devicesPerPage-1)/devicesPerPage)
+	v.DevicePage = min(max(1, page), v.DevicePages)
+	if v.DevicePage > 1 {
+		v.PreviousDevices = v.DevicePage - 1
+	}
+	if v.DevicePage < v.DevicePages {
+		v.NextDevices = v.DevicePage + 1
+	}
+	start := (v.DevicePage - 1) * devicesPerPage
+	v.Approved = v.Approved[start:min(start+devicesPerPage, v.DeviceTotal)]
 	if source.Lookup == nil {
 		return
 	}

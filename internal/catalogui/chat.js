@@ -23,10 +23,37 @@ function traceURL(base, traceID) {
   return url.href;
 }
 
-async function readChat(response) {
+const timing = panel.querySelector("[data-timing]");
+const modelInput = form.elements.model;
+function updateExample() {
+  panel.querySelector("[data-example]").textContent = JSON.stringify({
+    model:modelInput.value, messages:[{role:"user",content:"Hello"}]
+  }, null, 2);
+  panel.querySelector("[data-copy-status]").textContent = "";
+}
+modelInput.addEventListener("change", updateExample);
+updateExample();
+panel.querySelector("[data-copy]").addEventListener("click", async () => {
+  const result = panel.querySelector("[data-copy-status]");
+  try { await navigator.clipboard.writeText(modelInput.value); result.textContent = " Copied"; }
+  catch { result.textContent = " Model ID: " + modelInput.value; }
+});
+function metric(label,value) {
+  const item = document.createElement("div");
+  const title = document.createElement("dt");
+  const number = document.createElement("dd");
+  title.textContent = label;
+  number.textContent = value;
+  item.append(title,number);
+  timing.append(item);
+  timing.hidden = false;
+}
+async function readChat(response, started) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let firstText = false;
+  let tokens;
   try {
     for (;;) {
       const {value, done} = await reader.read();
@@ -36,10 +63,20 @@ async function readChat(response) {
       for (const line of lines) {
         if (!line.startsWith("data: ")) continue;
         const event = line.slice(6).trim();
-        if (event === "[DONE]") return;
+        if (event === "[DONE]") {
+          const seconds = (performance.now() - started) / 1000;
+          metric("Total time", seconds.toFixed(2) + " s");
+          if (tokens > 0 && seconds > 0) metric("Overall output rate", (tokens / seconds).toFixed(1) + " tokens/s");
+          return;
+        }
         const data = JSON.parse(event);
         if (data.error) throw new Error(data.error.message);
+        if (data.usage) tokens = data.usage.completion_tokens;
         for (const choice of data.choices || []) {
+          if (choice.delta.content && !firstText) {
+            firstText = true;
+            metric("First visible text", ((performance.now() - started) / 1000).toFixed(2) + " s");
+          }
           reply.textContent += choice.delta.content || "";
         }
       }
@@ -60,6 +97,9 @@ form.addEventListener("submit", async (event) => {
   status.textContent = "Waiting for the cluster…";
   requestLabel.hidden = true;
   traceLink.hidden = true;
+  timing.replaceChildren();
+  timing.hidden = true;
+  const started = performance.now();
   let traceID = "";
   try {
     const response = await fetch("/v1/chat/completions", {
@@ -67,7 +107,7 @@ form.addEventListener("submit", async (event) => {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         model: values.get("model"), messages: [{role: "user", content: prompt}],
-        max_completion_tokens: 128, stream: true
+        max_completion_tokens: 128, stream: true, stream_options: {include_usage:true}
       })
     });
     const id = response.headers.get("X-Request-ID");
@@ -81,10 +121,17 @@ form.addEventListener("submit", async (event) => {
       throw new Error(data.error?.message || "The requester declined the call.");
     }
     status.textContent = "Receiving reply…";
-    await readChat(response);
+    await readChat(response, started);
     status.textContent = "Complete";
   } catch (error) {
-    status.textContent = error.message;
+    status.textContent = error.message + " ";
+    const link = document.createElement("a");
+    const target = new URL(location.href);
+    target.searchParams.delete("view");
+    target.hash = "model-" + values.get("model");
+    link.href = target.href;
+    link.textContent = "Check model readiness";
+    status.append(link);
   } finally {
     if (panel.dataset.grafana && /^[a-f0-9]{32}$/.test(traceID)) {
       traceLink.href = traceURL(panel.dataset.grafana, traceID);

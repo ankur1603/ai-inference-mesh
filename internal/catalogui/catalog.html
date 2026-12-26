@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Model catalog · {{.Name}}</title>
+  <script src="/catalog/theme.js"></script>
   <link rel="stylesheet" href="/catalog/app.css">
   <script src="/catalog/stages.js" defer></script>
 </head>
@@ -46,11 +47,6 @@
       {{else}}<p class="muted">Models appear here after you approve them.</p>{{end}}
     </section>
 
-    <details class="catalog-support panel section-gap">
-      <summary>Test chat and API access</summary>
-      {{template "chat" .Chat}}
-      {{template "access" .Access}}
-    </details>
   </main>
 </body>
 </html>

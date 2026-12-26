@@ -5,11 +5,13 @@
     <a class="brand" href="{{.Home}}"><span class="brand-mark" aria-hidden="true">M</span>AI Inference Mesh</a>
     <nav class="app-nav" aria-label="Main navigation">
       <a href="{{.Home}}">Clusters</a>
-      <a href="/catalog/status"{{if eq .Page "Cluster status"}} aria-current="page"{{end}}>Cluster status</a>
-      {{if .CanEdit}}<a href="/catalog"{{if eq .Page "Model catalog"}} aria-current="page"{{end}}>Model catalog</a>{{end}}
-      <a href="/catalog/status#mesh-chat-title">Test chat</a>
-      {{if .Grafana}}<a href="{{.Grafana}}/d/mlx-mesh/mlx-mesh">Grafana</a>{{end}}
+      <a href="/catalog/status"{{if eq .Page "Cluster status"}} aria-current="page"{{end}}>Overview</a>
+      {{if .CanEdit}}<a href="/catalog"{{if eq .Page "Model catalog"}} aria-current="page"{{end}}>Models</a>{{else}}<a href="/catalog/status#models">Models</a>{{end}}
+      <a href="/catalog/status?view=devices"{{if eq .Page "Devices"}} aria-current="page"{{end}}>Devices</a>
+      <a href="/catalog/status?view=chat"{{if eq .Page "Chat & API"}} aria-current="page"{{end}}>Chat &amp; API</a>
+
     </nav>
+    {{template "theme-picker"}}
   </div>
 </header>
 {{end}}

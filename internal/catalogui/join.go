@@ -33,7 +33,7 @@ func JoinPortal(state string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Content-Security-Policy", enrollmentCSP)
 		w.WriteHeader(status)
 		_, _ = body.WriteTo(w)
 	}
