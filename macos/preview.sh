@@ -11,7 +11,7 @@ mkdir -p "$out"
 export MESH_VERSION="$version" MESH_BREW_PREVIEW=1
 macos/build.sh | tee "$out/build.log"
 app=$(tail -1 "$out/build.log")
-python3 macos/smoke.py "$app"
+python3 macos/smoke.py "$app" --require-wireguard
 [[ "$("$app/Contents/Resources/runtime/mesh" version)" == "$version" ]]
 cmp "$MESH_WIREGUARD_COMPANION" "$app/Contents/Resources/runtime/mesh-vpn"
 ditto -c -k --keepParent "$app" "$out/Mesh.app.zip"

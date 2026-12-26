@@ -4,6 +4,15 @@ set -euo pipefail
 app=${1:?destination Mesh.app}
 deps=${2:?runtime resource directory}
 version=${3:?release version}
+companion="$deps/mesh-vpn"
+if [[ ! -f "$companion" || ! -x "$companion" ]]; then
+    echo "The formula runtime must provide an executable mesh-vpn companion." >&2
+    exit 1
+fi
+if ! /usr/bin/lipo -verify_arch arm64 "$companion"; then
+    echo "The formula runtime must provide an Apple silicon mesh-vpn companion." >&2
+    exit 1
+fi
 export MACOSX_DEPLOYMENT_TARGET=14.0
 resources="$app/Contents/Resources"
 runtime="$resources/runtime"
@@ -13,7 +22,12 @@ plutil -replace LSMinimumSystemVersion -string 14.0 "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "${version%%-*}" "$app/Contents/Info.plist"
 plutil -insert MeshReleaseVersion -string "$version" "$app/Contents/Info.plist"
 cp macos/formula-update.sh "$resources/brew-update.sh"
-cp -R "$deps/python" "$deps/mesh-runtime.json" "$deps/mesh-vpn" "$runtime/"
+cp -R "$deps/python" "$deps/mesh-runtime.json" "$runtime/"
+install -m 755 "$companion" "$runtime/mesh-vpn"
+if ! "$runtime/mesh-vpn" bootstrap request -h >/dev/null 2>&1; then
+    echo "The bundled mesh-vpn cannot run the enrollment bootstrap command." >&2
+    exit 1
+fi
 for file in worker/*.py; do
     case "$file" in worker/test_*|worker/vllm_stage_worker.py) continue;; esac
     cp "$file" "$runtime/worker/"

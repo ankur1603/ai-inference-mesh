@@ -1,17 +1,27 @@
 """Test a local bundle without starting the saved cluster or changing login items."""
+import argparse
 import errno
 import os
 import select
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.request
 
-app = Path(sys.argv[1]).resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("app", type=Path)
+parser.add_argument("--require-wireguard", action="store_true",
+                    help="verify the bundled companion and automatic WireGuard setup")
+args = parser.parse_args()
+app = args.app.resolve(strict=True)
 runtime = app / "Contents/Resources/runtime"
+if args.require_wireguard:
+    companion = runtime / "mesh-vpn"
+    if not companion.is_file() or not os.access(companion, os.X_OK):
+        raise RuntimeError("The app is missing an executable bundled mesh-vpn companion")
+    subprocess.run([companion, "bootstrap", "request", "-h"], check=True, capture_output=True)
 with tempfile.TemporaryDirectory() as data:
     env = dict(os.environ, MESH_DATA_DIR=data, PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     env.pop("MESH_RUNTIME_CONFIG", None)
@@ -44,8 +54,14 @@ with tempfile.TemporaryDirectory() as data:
                     time.sleep(0.25)
                 else:
                     raise RuntimeError("Portal did not start")
+                if args.require_wireguard:
+                    with urllib.request.urlopen(f"http://{addr}/create", timeout=5) as response:
+                        if b'<option value="managed"' not in response.read():
+                            raise RuntimeError("The portal did not offer automatic WireGuard setup")
             finally:
                 proc.terminate()
                 proc.wait(timeout=15)
             print("Portal start and shutdown passed", attempt + 1, addr)
+if args.require_wireguard:
+    print("Bundled WireGuard companion and automatic setup passed")
 subprocess.run(["codesign", "--verify", "--strict", app], check=True)
