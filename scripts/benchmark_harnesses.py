@@ -225,6 +225,10 @@ def opencode_command(project, model, base_url, context, output_tokens, case):
             "models": {model: {"name": model, "tool_call": True, "limit": {"context": context, "output": output_tokens}}},
         }},
     }
+    if case == "cross-file":
+        # Give the fixture tool turns and a final text-only turn. Verification
+        # still checks the edits and requires OpenCode to exit successfully.
+        profile["agent"]["benchmark"]["steps"] = 6
     config = project / "opencode.json"
     config.write_text(json.dumps(profile), encoding="utf-8")
     return ["opencode", "run", "--pure", "--title", "Mesh benchmark", "--format", "json",
