@@ -137,6 +137,16 @@ func (c *Companion) Install(ctx context.Context, setup Setup, grant json.RawMess
 }
 
 func (c *Companion) Renew(ctx context.Context, setup Setup, grant json.RawMessage) error {
+	if runtime.GOOS == "darwin" {
+		name, err := setup.name()
+		if err != nil {
+			return err
+		}
+		path := filepath.Join("/var/run", "org.ai-inference-mesh.wireguard.tunnel."+name+".renew.sock")
+		if supported, err := renewRunningService(ctx, path, grant); supported || err != nil {
+			return err
+		}
+	}
 	return c.apply(ctx, setup, "renew", "-grant", grant)
 }
 

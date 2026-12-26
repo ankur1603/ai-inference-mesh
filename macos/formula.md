@@ -64,3 +64,18 @@ Normal Homebrew upgrades and uninstall preserve profiles. Daily updates default
 to enabled after factory reset. Quit and reopen Mesh to activate a new version.
 
 The menu shows the running version and flags pending upgrades. Run `mesh-local --version` to see the installed version.
+
+## WireGuard grant renewal
+
+Approve the macOS administrator prompt when Mesh first installs the background
+tunnel. While the tunnel service is running, the same macOS user can apply
+renewed grants through the service without another prompt. Mesh validates the
+signed grant for the existing device and tunnel address. Renewal keeps the
+interface running.
+
+An older installed service needs one administrator-approved upgrade to enable
+this feature. The operator can set the permitted local user when running
+`mesh-vpn service upgrade -name SERVICE_NAME -renewal-uid "$(id -u)"` with
+administrator privileges. Schedule this upgrade between requests because it
+reloads the service. Stopped and legacy services retain the administrator
+recovery path.
