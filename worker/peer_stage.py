@@ -1,5 +1,6 @@
 """Serve one independently addressable MLX stage over private local IPC."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 
@@ -184,7 +185,14 @@ class Session:
 
 
 def serve(root, rank, socket_path, context_limit=None, *, allow_hybrid=False):
-    stage = Stage(root.resolve(), rank, allow_hybrid=allow_hybrid)
-    if context_limit is not None:
-        stage.info["context_limit"] = min(stage.info["context_limit"], context_limit)
-    serve_stage(stage, Session, socket_path)
+    # Lazy MLX tensors can retain the GPU stream of the thread that created
+    # them. Run model loading, session operations and batches on the same
+    # thread even as different socket handlers lead each decode batch.
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx-stage") as executor:
+        def compute(operation, *args, **kwargs):
+            return executor.submit(operation, *args, **kwargs).result()
+
+        stage = compute(Stage, root.resolve(), rank, allow_hybrid=allow_hybrid)
+        if context_limit is not None:
+            stage.info["context_limit"] = min(stage.info["context_limit"], context_limit)
+        serve_stage(stage, Session, socket_path, compute=compute)

@@ -1,7 +1,7 @@
 """Compare changing MLX decode batches with independent serial sessions."""
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Lock, get_ident
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -17,9 +17,19 @@ from stage_compute import DenseCausalStage
 import test_hybrid_stage
 
 
+def locked_compute():
+    lock = Lock()
+
+    def compute(operation, *args):
+        with lock:
+            return operation(*args)
+
+    return compute
+
+
 class QueueTest(unittest.TestCase):
     def test_coalescing_and_failure(self):
-        queue = DecodeQueue(Lock(), lambda jobs: [message for _, message, _ in jobs], 1)
+        queue = DecodeQueue(locked_compute(), lambda jobs: [message for _, message, _ in jobs], 1)
         queue.change_sessions(2)
         with ThreadPoolExecutor(max_workers=2) as pool:
             def send(i):
@@ -62,7 +72,7 @@ class DecodeTest(unittest.TestCase):
             size = 255 + i
             for s in (serial[i], parallel[i]):
                 s.forward(dict(count=size, prefill=True), np.ones((size, 32), "<f4").tobytes())
-        queue = DecodeQueue(Lock(), Mock(wraps=forward_batch), 1)
+        queue = DecodeQueue(locked_compute(), Mock(wraps=forward_batch), 1)
         queue.change_sessions(2)
         message = dict(count=1, sample=True)
         data = np.ones(32, "<f4").tobytes()
@@ -135,20 +145,32 @@ class IPCBatchTest(unittest.TestCase):
         from framing import read_frame, write_frame
         from stage_ipc import StageHandler
 
-        class TestSession:
-            def __init__(self, stage, request, seed):
-                self.token = seed
-
-            def forward(self, message, payload):
-                return {"kind": "result", "token": self.token}, b""
-
-        def batched(rows):
-            return [({"kind": "result", "token": s.token, "batched": True}, b"") for s, _, _ in rows]
-
-        lock = Lock()
-        server = SimpleNamespace(compute=lock, session_factory=TestSession, stage=None, token=None,
-                                 slots=BoundedSemaphore(2), decode_queue=DecodeQueue(lock, batched, 0.5))
         with ExitStack() as stack:
+            executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+            compute_thread = executor.submit(get_ident).result()
+
+            def compute(operation, *args):
+                return executor.submit(operation, *args).result()
+
+            class TestSession:
+                def __init__(session, stage, request, seed):
+                    self.assertEqual(get_ident(), compute_thread)
+                    session.token = seed
+
+                def forward(session, message, payload):
+                    self.assertEqual(get_ident(), compute_thread)
+                    return {"kind": "result", "token": session.token}, b""
+
+                def close(session):
+                    self.assertEqual(get_ident(), compute_thread)
+
+            def batched(rows):
+                self.assertEqual(get_ident(), compute_thread)
+                return [({"kind": "result", "token": s.token, "batched": True}, b"") for s, _, _ in rows]
+
+            server = SimpleNamespace(compute=compute, session_factory=TestSession, stage=None, token=None,
+                                     slots=BoundedSemaphore(2), decode_queue=DecodeQueue(compute, batched, 0.5))
+
             def connect(seed):
                 client, peer = socket.socketpair()
                 stack.enter_context(peer)

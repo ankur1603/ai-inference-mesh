@@ -32,14 +32,12 @@ class DecodeQueue:
             # A handler cannot submit its next token until it gets this result.
             # The existing session semaphore therefore bounds all waiting work.
             try:
-                with self.compute:
-                    rows = [row for _, row in group]
-                    if len(rows) == 1:
-                        results = [session.forward(message, payload)]
-                    else:
-                        results = self.forward_batch(rows)
-                    if len(results) != len(rows):
-                        raise RuntimeError("missing decode result")
+                if len(group) == 1:
+                    results = [self.compute(session.forward, message, payload)]
+                else:
+                    results = self.compute(self.forward_batch, [row for _, row in group])
+                if len(results) != len(group):
+                    raise RuntimeError("missing decode result")
             except Exception as exc:
                 # Never replay a failed forward: caches may already have advanced.
                 for waiter, _ in group:

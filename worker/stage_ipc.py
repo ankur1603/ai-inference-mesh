@@ -38,8 +38,8 @@ class StageHandler(socketserver.StreamRequestHandler):
                 return
             if queue:
                 queue.change_sessions(1)
-            with self.server.compute:
-                session = self.server.session_factory(self.server.stage, message["generation"], message.get("seed", 0))
+            session = self.server.compute(self.server.session_factory, self.server.stage,
+                                          message["generation"], message.get("seed", 0))
             write_frame(self.wfile, {"kind": "ready"})
             while True:
                 message, payload = read_frame(self.rfile)
@@ -53,8 +53,7 @@ class StageHandler(socketserver.StreamRequestHandler):
                         and message.get("forced_token") is None):
                     reply, activation = queue.submit(session, message, payload)
                 else:
-                    with self.server.compute:
-                        reply, activation = self.execute(session, message, payload)
+                    reply, activation = self.server.compute(self.execute, session, message, payload)
                 write_frame(self.wfile, reply, activation)
         except (BrokenPipeError, ConnectionResetError, EOFError):
             return
@@ -67,11 +66,9 @@ class StageHandler(socketserver.StreamRequestHandler):
         finally:
             if admitted:
                 try:
-                    with self.server.compute:
-                        close = getattr(session, "close", None)
-                        if close is not None:
-                            close()
-                        del close, session
+                    close = getattr(session, "close", None)
+                    if close is not None:
+                        self.server.compute(close)
                 finally:
                     if queue:
                         queue.change_sessions(-1)
@@ -99,7 +96,7 @@ class StageHandler(socketserver.StreamRequestHandler):
         raise ValueError("unknown stage operation")
 
 
-def serve_stage(stage, session_factory, socket_path, *, max_sessions=8):
+def serve_stage(stage, session_factory, socket_path, *, max_sessions=8, compute=None):
     windows = os.name == "nt"
     if windows:
         server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), StageHandler)
@@ -109,7 +106,14 @@ def serve_stage(stage, session_factory, socket_path, *, max_sessions=8):
         server.daemon_threads = True
         server.session_limit = max(1, min(max_sessions, int(os.environ.get("MESH_STAGE_RESERVED_SESSIONS", "1"))))
         server.slots = BoundedSemaphore(server.session_limit)
-        server.compute = Lock()
+        if compute is None:
+            lock = Lock()
+
+            def compute(operation, *args):
+                with lock:
+                    return operation(*args)
+
+        server.compute = compute
         server.decode_queue = None
         batch = getattr(session_factory, "forward_batch", None)
         if batch and server.session_limit > 1:
