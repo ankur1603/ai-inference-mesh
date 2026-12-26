@@ -23,9 +23,11 @@ Python, macOS 14 MLX wheels and the compiled WireGuard companion. This is a
 preview without Apple Developer ID signing or notarization.
 
 Use the menu bar icon to **Open Dashboard**, configure **Launch at Login**,
-and manage **Update Daily with Homebrew**. When enabled, the app checks the
-Mesh tap once a day while running. Quit and run `mesh-local` again after an
-upgrade. The app lives under `/opt/homebrew/opt/mesh-local/libexec/Mesh.app`.
+and manage **Automatically Update with Homebrew**. When enabled, Mesh checks
+the tap roughly once an hour while the app is open and the Mac is awake.
+After installing an update, Mesh stops its portal and opens the new version.
+Inference can pause briefly while the portal and its stages restart.
+The app lives under `/opt/homebrew/opt/mesh-local/libexec/Mesh.app`.
 Opening the old copy under /Applications still starts the cask. The enrollment
 and settings pages use loopback and open without a password by default.
 
@@ -62,8 +64,8 @@ data directory. Stop standalone workers and legacy login agents first.
 
 For a clean application reinstall as well, complete factory reset, quit Mesh,
 then run `brew reinstall --formula ankur1603/tap/mesh-local` and `mesh-local`.
-Normal Homebrew upgrades and uninstall preserve profiles. Daily updates default
-to enabled after factory reset. Quit and reopen Mesh to activate a new version.
+Normal Homebrew upgrades and uninstall preserve profiles. Automatic updates
+default to enabled after factory reset.
 
 The menu shows the running version and flags pending upgrades. Run `mesh-local --version` to see the installed version.
 

@@ -29,7 +29,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var brewCheck: Process?
     private var updateProgress: Timer?
     private var upgradeReady = false
-    private var dailyUpdates: Bool { !UserDefaults.standard.bool(forKey: "DisableDailyBrewUpdates") }
+    private var automaticUpdates: Bool { !UserDefaults.standard.bool(forKey: "DisableDailyBrewUpdates") }
     private let check = NSMenuItem()
     private let automatic = NSMenuItem()
     private let showUpdateLog = NSMenuItem()
@@ -41,18 +41,66 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var oldAgent: Bool { files.fileExists(atPath: agent.path) }
 
     #if MESH_FORMULA
+    private static let formulaApp = URL(fileURLWithPath: "/opt/homebrew/opt/mesh-local/libexec/Mesh.app")
+    private static let updateInterval: TimeInterval = 3600
+    private static let updatePollInterval: TimeInterval = 60
+    private var updateRelaunchURL: URL?
     private let release = NSMenuItem()
     private let runningVersion = Bundle.main.object(forInfoDictionaryKey: "MeshReleaseVersion") as? String ?? "local build"
 
+    private func installedUpdate() -> (bundle: URL, version: String)? {
+        let bundle = Self.formulaApp.resolvingSymlinksInPath()
+        let cellar = "/opt/homebrew/Cellar/mesh-local/"
+        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix(cellar),
+              bundle.path.hasPrefix(cellar),
+              files.isExecutableFile(atPath: bundle.appendingPathComponent("Contents/MacOS/Mesh").path),
+              let data = try? Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")),
+              let info = try? PropertyListDecoder().decode(ReleaseInfo.self, from: data),
+              info.MeshReleaseVersion != runningVersion else { return nil }
+        return (bundle, info.MeshReleaseVersion)
+    }
+
     private func refreshVersion() {
         release.title = "Mesh " + runningVersion
-        let stable = URL(fileURLWithPath: "/opt/homebrew/opt/mesh-local/libexec/Mesh.app/Contents/Info.plist")
-        guard brewCheck == nil, Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix("/opt/homebrew/Cellar/mesh-local/"),
-              let data = try? Data(contentsOf: stable),
-              let info = try? PropertyListDecoder().decode(ReleaseInfo.self, from: data),
-              info.MeshReleaseVersion != runningVersion else { return }
+        guard brewCheck == nil, updateRelaunchURL == nil, !upgradeReady,
+              let update = installedUpdate() else { return }
         upgradeReady = true
-        check.title = info.MeshReleaseVersion + " installed · Quit and Reopen Mesh"
+        check.title = "Restart into Mesh " + update.version
+    }
+
+    private func restartForUpdate() {
+        guard brewCheck == nil, updateRelaunchURL == nil, !quitting, !restarting,
+              !confirming, pendingRecovery == nil, !oldAgent else { return }
+        guard let update = installedUpdate() else {
+            upgradeReady = false
+            check.title = "Check for Homebrew Updates…"
+            return
+        }
+        upgradeReady = true
+        updateRelaunchURL = update.bundle
+        portal = nil
+        check.title = "Restarting into Mesh " + update.version + "…"
+        report("Restarting to apply update…")
+        if let child { stopPortal(child) } else { launchUpdate(update.bundle) }
+    }
+
+    private func launchUpdate(_ bundle: URL) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.createsNewApplicationInstance = true
+        configuration.environment = ProcessInfo.processInfo.environment
+        NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { app, error in
+            DispatchQueue.main.async {
+                self.updateRelaunchURL = nil
+                if app != nil, error == nil {
+                    self.quit()
+                } else {
+                    NSLog("Could not reopen Mesh after update: %@", error?.localizedDescription ?? "No running app returned")
+                    self.check.title = "Mesh Relaunch Failed · Retry"
+                    self.start()
+                }
+            }
+        }
     }
 
     private struct ReleaseInfo: Decodable { let MeshReleaseVersion: String }
@@ -165,7 +213,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #if MESH_FORMULA
         configureRecovery(menu)
         add("Check for Homebrew Updates…", #selector(checkNow), check)
-        add("Update Daily with Homebrew", #selector(toggleChecks), automatic)
+        add("Automatically Update with Homebrew", #selector(toggleChecks), automatic)
         #else
         if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
@@ -202,7 +250,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #endif
         if brewManaged {
-            Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.checkIfDue() }
+            #if MESH_FORMULA
+            let interval = Self.updatePollInterval
+            #else
+            let interval: TimeInterval = 3600
+            #endif
+            Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.checkIfDue() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkIfDue() }
         }
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.probe() }
@@ -219,7 +272,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if brewManaged {
             refreshUpdateProgress()
             check.isEnabled = brewCheck == nil && !upgradeReady
-            automatic.state = dailyUpdates ? .on : .off
+            #if MESH_FORMULA
+            check.isEnabled = brewCheck == nil && updateRelaunchURL == nil && !oldAgent
+            #endif
+            automatic.state = automaticUpdates ? .on : .off
             showUpdateLog.isEnabled = files.fileExists(atPath: updateLog.path)
         }
         launch.state = login.status == .enabled ? .on : .off
@@ -228,7 +284,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         restart.title = child == nil ? "Start Portal" : "Restart Portal"
         restart.isEnabled = !oldAgent && !restarting
         #if MESH_FORMULA
-        restart.isEnabled = restart.isEnabled && !confirming && pendingRecovery == nil
+        restart.isEnabled = restart.isEnabled && !confirming && pendingRecovery == nil && updateRelaunchURL == nil && brewCheck == nil
         #endif
         probe()
     }
@@ -317,7 +373,15 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         child = nil
         if quitting {
             NSApp.reply(toApplicationShouldTerminate: true)
-        } else if restarting {
+            return
+        }
+        #if MESH_FORMULA
+        if let bundle = updateRelaunchURL {
+            launchUpdate(bundle)
+            return
+        }
+        #endif
+        if restarting {
             #if MESH_FORMULA
             if pendingRecovery != nil { finishRecovery(); return }
             #endif
@@ -329,6 +393,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func restartPortal() {
+        #if MESH_FORMULA
+        guard updateRelaunchURL == nil, brewCheck == nil else { return }
+        #endif
         guard let process = child else { start(); return }
         portal = nil
         restarting = true
@@ -348,8 +415,13 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkIfDue() {
+        #if MESH_FORMULA
+        let interval = Self.updateInterval
+        #else
+        let interval: TimeInterval = 86400
+        #endif
         let last = UserDefaults.standard.double(forKey: "LastBrewCheck")
-        if dailyUpdates && Date().timeIntervalSince1970 - last >= 86400 { checkNow() }
+        if automaticUpdates && !upgradeReady && Date().timeIntervalSince1970 - last >= interval { checkNow() }
     }
 
     private func refreshUpdateProgress() {
@@ -371,7 +443,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard brewManaged else { updates?.checkForUpdates(nil); return }
         #endif
         #if MESH_FORMULA
-        guard !confirming, pendingRecovery == nil else { return }
+        guard !confirming, pendingRecovery == nil, updateRelaunchURL == nil, !restarting, !oldAgent else { return }
+        refreshVersion()
+        if upgradeReady { restartForUpdate(); return }
         #endif
         guard brewCheck == nil, !upgradeReady, !quitting, let resources = Bundle.main.resourceURL else { return }
         let task = Process()
@@ -395,8 +469,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     switch finished.terminationStatus {
                     case 0: self.check.title = "Up to Date · Check Again"
                     case 10:
+                        #if MESH_FORMULA
+                        self.restartForUpdate()
+                        #else
                         self.upgradeReady = true
                         self.check.title = "Updated · Quit and Reopen Mesh"
+                        #endif
                     default: self.check.title = "Homebrew Update Failed · Retry"
                     }
                 }
@@ -414,8 +492,8 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func toggleChecks() {
         if brewManaged {
-            UserDefaults.standard.set(dailyUpdates, forKey: "DisableDailyBrewUpdates")
-            automatic.state = dailyUpdates ? .on : .off
+            UserDefaults.standard.set(automaticUpdates, forKey: "DisableDailyBrewUpdates")
+            automatic.state = automaticUpdates ? .on : .off
             checkIfDue()
             return
         }
