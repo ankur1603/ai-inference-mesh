@@ -141,3 +141,20 @@ func TestFleetPortalUsesCurrentRecommendations(t *testing.T) {
 	}
 
 }
+
+func TestFleetStageChoicesRequireQwenMoECapability(t *testing.T) {
+	asset := assignment{
+		model: cluster.Model{Alias: "coder", Bundle: strings.Repeat("a", 64), Stages: 2},
+		hub: &artifact.HubPlan{QwenMoE: true, KVBytesPerLayer: 1 << 20,
+			Stages: []artifact.HubStage{{Start: 0, End: 1, Weights: 64 << 20}}},
+	}
+	spare := placement.FleetCapacity{MemoryBytes: 1 << 30, CacheBytes: 1 << 30, Sessions: 1}
+	offers := []discovery.CapacityProvider{
+		{Peer: "old", Offer: placement.Offer{Host: "old-mac", Fleet: &spare, Weights: 1 << 30}},
+		{Peer: "new", Offer: placement.Offer{Host: "new-mac", Fleet: &spare, Weights: 1 << 30, QwenMoE: true}},
+	}
+	got, targets := fleetStageChoices(asset, offers, []string{"old", "new"}, "", nil)
+	if len(got) != 1 || got[0].Host != "new-mac" || targets["new-mac"] != "new" || targets["old-mac"] != "" {
+		t.Fatalf("planned a MoE stage on the wrong worker: %+v, targets %v", got, targets)
+	}
+}

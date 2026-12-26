@@ -165,6 +165,53 @@ func fleetAlternatives(current []placement.FleetStage, choices [][]placement.Fle
 	return alternatives
 }
 
+func fleetStageChoices(asset assignment, offers []discovery.CapacityProvider, cached []string, occupant string, resident map[fleetTarget]bool) ([]placement.FleetStage, map[string]string) {
+	stage := asset.stage()
+	cache := make(map[string]bool, len(cached))
+	for _, id := range cached {
+		cache[id] = true
+	}
+	weight, state := asset.memoryInputs()
+	memory, _ := placement.StageCost(false, weight, 2*state)
+	disk, download := asset.diskBytes(), asset.diskBytes()
+	if asset.hub != nil {
+		disk, _, download = asset.hub.Sizes(asset.rank)
+	}
+	best := make(map[string]placement.FleetStage)
+	targets := make(map[string]string)
+	for _, provider := range offers {
+		offer := provider.Offer
+		if offer.Fleet == nil || offer.MiddleOnly() || offer.Host == occupant ||
+			resident[fleetTarget{stage, offer.Host}] || weight > offer.Weights ||
+			(asset.hub != nil && asset.hub.RuntimeBlocker(offer) != "") {
+			continue
+		}
+		next := placement.FleetStage{Rank: stage.Rank, Host: offer.Host, DownloadBytes: download,
+			Additional: placement.FleetCapacity{MemoryBytes: memory, CacheBytes: disk, Sessions: 1}}
+		if cache[provider.Peer] {
+			next.Additional.CacheBytes, next.DownloadBytes = 0, 0
+		}
+		if !offer.Fleet.Fits(next.Additional) || (offer.Download > 0 && next.DownloadBytes > offer.Download) {
+			continue
+		}
+		if prior, found := best[offer.Host]; found && prior.DownloadBytes <= next.DownloadBytes {
+			continue
+		}
+		best[offer.Host] = next
+		if cache[provider.Peer] {
+			targets[offer.Host] = provider.Peer
+		}
+	}
+	options := make([]placement.FleetStage, 0, len(best))
+	for _, next := range best {
+		options = append(options, next)
+	}
+	slices.SortFunc(options, func(a, b placement.FleetStage) int {
+		return cmp.Or(cmp.Compare(a.DownloadBytes, b.DownloadBytes), cmp.Compare(a.Host, b.Host))
+	})
+	return options, targets
+}
+
 func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (liveFleetReport, error) {
 	offers := f.capacity(ctx)
 	workers, hosts, names := fleetTargets(offers)
@@ -246,53 +293,13 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 			_ = lookups.Wait()
 			for i, asset := range assets {
 				stage := asset.stage()
-				cache := make(map[string]bool)
-				for _, id := range cached[i] {
-					cache[id] = true
+				options, cachedPeers := fleetStageChoices(asset, offers, cached[i], occupants[stage.Rank], residentRanks)
+				choices[stage.Rank] = options
+				targets.Lock()
+				for host, peer := range cachedPeers {
+					out.targets[fleetTarget{stage, host}] = peer
 				}
-				weight, state := asset.memoryInputs()
-				memory, _ := placement.StageCost(false, weight, 2*state)
-				disk, download := asset.diskBytes(), asset.diskBytes()
-				if asset.hub != nil {
-					disk, _, download = asset.hub.Sizes(asset.rank)
-				}
-				best := make(map[string]placement.FleetStage)
-				for _, provider := range offers {
-					offer := provider.Offer
-					key := fleetTarget{stage, offer.Host}
-					if offer.Fleet == nil || offer.MiddleOnly() || offer.Host == occupants[stage.Rank] || residentRanks[key] || weight > offer.Weights ||
-						(asset.hub != nil && asset.hub.Hybrid != nil && !offer.HybridText) {
-						continue
-					}
-					next := placement.FleetStage{Rank: stage.Rank, Host: offer.Host, DownloadBytes: download,
-						Additional: placement.FleetCapacity{MemoryBytes: memory, CacheBytes: disk, Sessions: 1}}
-					if cache[provider.Peer] {
-						next.Additional.CacheBytes, next.DownloadBytes = 0, 0
-					}
-					limit := offer.Fleet
-					if !limit.Fits(next.Additional) ||
-						(offer.Download > 0 && next.DownloadBytes > offer.Download) {
-						continue
-					}
-					if prior, found := best[offer.Host]; found && prior.DownloadBytes <= next.DownloadBytes {
-						continue
-					}
-					best[offer.Host] = next
-					targets.Lock()
-					if cache[provider.Peer] {
-						out.targets[key] = provider.Peer
-					}
-					targets.Unlock()
-				}
-				for _, next := range best {
-					choices[stage.Rank] = append(choices[stage.Rank], next)
-				}
-				slices.SortFunc(choices[stage.Rank], func(a, b placement.FleetStage) int {
-					if n := cmp.Compare(a.DownloadBytes, b.DownloadBytes); n != 0 {
-						return n
-					}
-					return cmp.Compare(a.Host, b.Host)
-				})
+				targets.Unlock()
 			}
 			input.Candidates = fleetAlternatives(current, choices, spare)
 			models[i] = input

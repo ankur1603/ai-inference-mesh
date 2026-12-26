@@ -37,7 +37,7 @@ func newFleetMonitor(author string, worker workerNode) *fleetMonitor {
 				return cached.stages
 			}
 		}
-		p := provisioner{rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: worker.stageCache, hybridText: true}
+		p := provisioner{rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: worker.stageCache, hybridText: true, qwenMoE: true}
 		var catalog cluster.Catalog
 		catalog.Body.Models = []cluster.Model{model}
 		stages, _ := p.downloadable(ctx, catalog)

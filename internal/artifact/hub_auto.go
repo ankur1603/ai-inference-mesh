@@ -24,18 +24,24 @@ func AutoHub(ctx context.Context, repo, revision string, offers []placement.Offe
 	return placeHub(source, offers)
 }
 
-func (p HubPlan) exclusion(o placement.Offer) string {
+// RuntimeBlocker explains why a worker cannot execute this checkpoint's stages.
+func (p HubPlan) RuntimeBlocker(offer placement.Offer) string {
 	switch {
-	case !o.Valid():
-		return "Invalid capacity or unknown runtime profile"
-	case p.QwenMoE && (!o.QwenMoE || o.MiddleOnly()):
+	case p.QwenMoE && (!offer.QwenMoE || offer.MiddleOnly()):
 		return "Requires an MLX worker with Qwen3 MoE support"
-	case p.Hybrid != nil && !o.HybridText:
+	case p.Hybrid != nil && !offer.HybridText:
 		return "Requires hybrid MLX attention"
-	case o.MiddleOnly() && !p.native:
+	case offer.MiddleOnly() && !p.native:
 		return "Requires standard Qwen3 with supported full-precision or affine tensors"
 	}
 	return ""
+}
+
+func (p HubPlan) exclusion(offer placement.Offer) string {
+	if !offer.Valid() {
+		return "Invalid capacity or unknown runtime profile"
+	}
+	return p.RuntimeBlocker(offer)
 }
 
 func placeHub(source HubPlan, offers []placement.Offer) (HubPlan, []int, error) {

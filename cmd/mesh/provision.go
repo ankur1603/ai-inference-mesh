@@ -310,15 +310,12 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				p.hubPlans[model.Bundle] = plan
 			}
-			var incompatibleBackend string
-			switch {
-			case plan.QwenMoE && (!p.qwenMoE || p.middleOnly):
-				incompatibleBackend = "Qwen3 MoE requires an MLX worker with MoE stage support"
-			case plan.Hybrid != nil && (!p.hybridText || p.middleOnly):
-				incompatibleBackend = "Qwen3.5 requires an MLX worker with hybrid text support"
+			offer := placement.Offer{HybridText: p.hybridText, QwenMoE: p.qwenMoE}
+			if p.middleOnly {
+				offer.Runtime = "llama.cpp"
 			}
-			if incompatibleBackend != "" {
-				indexErr = errors.New(incompatibleBackend)
+			if blocker := plan.RuntimeBlocker(offer); blocker != "" {
+				indexErr = errors.New(blocker)
 				for rank := range plan.Stages {
 					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
 				}
