@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,6 +17,27 @@ func gib(n int64) string { return fmt.Sprintf("%.2f GiB", float64(n)/(1<<30)) }
 type comparison struct {
 	artifact.RoutePreview
 	Failure string
+}
+
+func fitWorkload(v *catalogView) (artifact.FitWorkload, error) {
+	var workload artifact.FitWorkload
+	for _, field := range []struct {
+		label, input string
+		dest         *int
+	}{
+		{"Context per session", v.FitContext, &workload.Context},
+		{"Concurrent sessions", v.FitSessions, &workload.Sessions},
+	} {
+		if field.input == "" {
+			continue
+		}
+		n, err := strconv.Atoi(field.input)
+		if err != nil || n < 1 {
+			return workload, fmt.Errorf("%s must be a positive whole number", field.label)
+		}
+		*field.dest = n
+	}
+	return workload, workload.Validate()
 }
 
 func (e editor) variants(r *http.Request, v *catalogView) error {
@@ -45,6 +67,10 @@ func (e editor) variants(r *http.Request, v *catalogView) error {
 			}
 		}
 	}
+	workload, err := fitWorkload(v)
+	if err != nil {
+		return err
+	}
 	var offers []placement.Offer
 	if e.offers != nil {
 		offers = e.offers(r.Context())
@@ -54,7 +80,7 @@ func (e editor) variants(r *http.Request, v *catalogView) error {
 	for i, pick := range picks {
 		group.Go(func() {
 			repo, rev, _ := strings.Cut(pick, "@")
-			result, err := artifact.PreviewHub(r.Context(), repo, rev, offers)
+			result, err := artifact.PreviewHubWorkload(r.Context(), repo, rev, offers, workload)
 			v.Previews[i].RoutePreview = result
 			if err != nil {
 				v.Previews[i].Failure = err.Error()

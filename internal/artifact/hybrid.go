@@ -44,9 +44,17 @@ func (h HybridLayout) State(start, end, tokens int) (kv, recurrent int64) {
 }
 
 func (p HubPlan) StateBytes(start, end int) int64 {
+	sessions := int64(max(1, p.previewSessions))
 	if p.Hybrid == nil {
-		return int64(end-start) * p.KVBytesPerLayer
+		return int64(end-start) * p.KVBytesPerLayer * sessions
 	}
-	kv, recurrent := p.Hybrid.State(start, end, placement.ContextTokens)
-	return kv + recurrent
+	kv, recurrent := p.Hybrid.State(start, end, p.plannedContext())
+	return (kv + recurrent) * sessions
+}
+
+func (p HubPlan) plannedContext() int {
+	if p.previewContext > 0 {
+		return p.previewContext
+	}
+	return placement.ContextTokens
 }

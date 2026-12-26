@@ -90,6 +90,28 @@ func TestRuntimeRoutes(t *testing.T) {
 	if _, _, err := placeHub(p, []placement.Offer{mac, win}); err == nil {
 		t.Fatal("unsupported architecture accepted")
 	}
+
+	mac, other = modelHost("01", "mlx"), modelHost("03", "mlx")
+	mac.Memory, other.Memory = 650<<20, 650<<20
+	mac.Weights, other.Weights = 300<<20, 300<<20
+	p.native = true
+	model := HubInspection{WorkerContext: placement.ContextTokens, Context: 32768}
+	workload := FitWorkload{Context: 32768, Sessions: 8}
+	sized, err := workload.apply(p, &model)
+	if err != nil || sized.StateBytes(0, 3) != 192<<20 || p.StateBytes(0, 3) != 3<<20 {
+		t.Fatalf("unexpected workload sizing: %v", err)
+	}
+	if _, _, err := placeHub(p, []placement.Offer{mac, other}); err != nil {
+		t.Fatalf("baseline does not fit: %v", err)
+	}
+	if _, _, err := placeHub(sized, []placement.Offer{mac, other}); err == nil {
+		t.Fatal("preview exceeded a worker memory budget")
+	}
+	third := other
+	third.Host = strings.Repeat("04", 16)
+	if _, cuts, err := placeHub(sized, []placement.Offer{mac, other, third}); err != nil || len(cuts) != 2 {
+		t.Fatalf("expected three stages for preview workload, got %v: %v", cuts, err)
+	}
 }
 
 func TestPublishedMixedLive(t *testing.T) {
@@ -142,5 +164,22 @@ func TestVersionedNativeExclusions(t *testing.T) {
 	win.Version = 99
 	if win.Valid() {
 		t.Fatal("unknown profile treated as legacy MLX")
+	}
+}
+
+func TestFitWorkloadHybridCountsEachSession(t *testing.T) {
+	plan := HubPlan{Hybrid: &HybridLayout{Interval: 4, Context: 262144, KVPerToken: 4096, Recurrent: 2 << 20}}
+	model := HubInspection{WorkerContext: 4096, Context: 262144}
+	workload := FitWorkload{Context: 131072, Sessions: 2}
+	sized, err := workload.apply(plan, &model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := int64(2) * (int64(2)*4096*131072 + int64(6)*(2<<20))
+	if got := sized.StateBytes(0, 8); got != want {
+		t.Fatalf("got %d hybrid state bytes, want %d", got, want)
+	}
+	if _, err := (FitWorkload{Context: 32768}).apply(plan, &HubInspection{Context: 16384, WorkerContext: 4096}); err == nil {
+		t.Fatal("accepted a context beyond the checkpoint")
 	}
 }

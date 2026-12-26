@@ -54,6 +54,7 @@ func WithLivePlacement(ctx context.Context) context.Context {
 
 type catalogView struct {
 	LivePlacement                          bool
+	FitContext, FitSessions                string
 	Query                                  string
 	Searched                               bool
 	Variants                               []artifact.Variant
@@ -103,11 +104,13 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := catalogView{
-		AddOpen: true,
-		Alias:   strings.TrimSpace(r.PostForm.Get("alias")),
-		Path:    strings.TrimSpace(r.PostForm.Get("manifest")),
-		Kind:    r.PostForm.Get("type"),
-		Source:  r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
+		AddOpen:     true,
+		FitContext:  strings.TrimSpace(r.PostForm.Get("fit_context")),
+		FitSessions: strings.TrimSpace(r.PostForm.Get("fit_sessions")),
+		Alias:       strings.TrimSpace(r.PostForm.Get("alias")),
+		Path:        strings.TrimSpace(r.PostForm.Get("manifest")),
+		Kind:        r.PostForm.Get("type"),
+		Source:      r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
 	}
 	switch r.PostForm.Get("action") {
 	case "discover", "compare", "preview":

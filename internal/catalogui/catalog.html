@@ -81,6 +81,20 @@
     </div>
     <p id="catalog-stages-help" class="hint">Auto uses the fewest stages that fit. Qwen3.5 text stages require Auto.</p>
   </details>
+  <fieldset class="fit-workload">
+    <legend>Model fit estimate</legend>
+    <div class="catalog-advanced">
+      <div class="field">
+        <label for="fit-context">Context per session (tokens)</label>
+        <input id="fit-context" name="fit_context" type="number" min="1" max="262144" placeholder="4096" value="{{.FitContext}}">
+      </div>
+      <div class="field">
+        <label for="fit-sessions">Concurrent sessions</label>
+        <input id="fit-sessions" name="fit_sessions" type="number" min="1" max="8" placeholder="1" value="{{.FitSessions}}">
+      </div>
+    </div>
+    <p class="hint">Include prompt and output tokens. These settings apply to this estimate.</p>
+  </fieldset>
   <div class="actions">
     <button name="action" value="preview">Check model fit</button>
     <button class="secondary" type="submit">Approve model</button>
@@ -181,12 +195,12 @@
   {{if .Previews}}
   <div class="section-gap" aria-labelledby="placement-heading">
   <h3 id="placement-heading">Model fit</h3>
-  <p class="hint">This estimate uses current worker resources. Workers claim stages after approval.</p>
+  <p class="hint">This estimate uses current memory offers. Session counts size the cache; actual serving capacity also depends on available slots. Approval uses the catalog’s standard placement policy.</p>
   <ul class="catalog-models">
   {{range .Previews}}
     <li class="catalog-model">
       <h3>{{.Model.Repo}}</h3>
-      <p>{{.Model.Format}} {{.Model.Architecture}} {{if .Model.Bits}}· {{.Model.Bits}}-bit{{end}} {{if .Model.Layers}}· {{.Model.Layers}} layers · {{.Model.WorkerContext}} planned tokens{{end}}</p>
+      <p>{{.Model.Format}} {{.Model.Architecture}} {{if .Model.Bits}}· {{.Model.Bits}}-bit{{end}} {{if .Model.Layers}}· {{.Model.Layers}} layers · {{if .Model.WorkerContext}}{{.Model.WorkerContext}} planned tokens per session{{end}}{{if .Sessions}} · {{.Sessions}} session{{if ne .Sessions 1}}s{{end}}{{end}}{{end}}</p>
       {{if .Failure}}<p class="error">{{.Failure}}</p>
       {{else if .Model.Reason}}<p class="muted">{{.Model.Reason}}</p>
       {{else if .Waiting}}<p class="muted">{{.Waiting}}</p>
@@ -194,7 +208,7 @@
         <span class="pill online">Route fits</span>
         {{range .Route}}
           <p><strong>Layers {{.Start}}–{{.Last}}</strong> · {{.Host}} {{.OS}} {{.Runtime}}</p>
-          <p class="hint">{{gib .Download}} download · {{gib .Memory}} estimated memory · {{gib .Disk}} disk including scratch</p>
+          <p class="hint">{{gib .Download}} download · {{gib .Memory}} estimated memory{{if .OfferedMemory}} of {{gib .OfferedMemory}} offered{{end}} · {{gib .Disk}} disk including scratch</p>
         {{end}}
         <form class="form-fields catalog-add-form" method="post" action="/catalog">
           <input type="hidden" name="token" value="{{$.Token}}">

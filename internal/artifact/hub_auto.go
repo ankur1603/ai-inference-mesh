@@ -102,7 +102,7 @@ func placeHub(source HubPlan, offers []placement.Offer) (HubPlan, []int, error) 
 			return plan, cuts, nil
 		}
 	}
-	return HubPlan{}, nil, fmt.Errorf("waiting for capacity: no complete split fits %d offered worker hosts at a %d-token context", len(hosts), placement.ContextTokens)
+	return HubPlan{}, nil, fmt.Errorf("waiting for capacity: no complete split fits %d offered worker hosts at a %d-token context", len(hosts), source.plannedContext())
 }
 
 func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []placement.Offer) (HubPlan, []int, bool) {

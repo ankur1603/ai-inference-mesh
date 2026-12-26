@@ -40,9 +40,10 @@ type HubStage struct {
 }
 
 type HubPlan struct {
-	native bool
-	hosts  []placement.Offer
-	Hybrid *HybridLayout `json:"hybrid_text_v1,omitempty"`
+	native                          bool
+	hosts                           []placement.Offer
+	previewContext, previewSessions int
+	Hybrid                          *HybridLayout `json:"hybrid_text_v1,omitempty"`
 	// Adaptive is local worker policy and never part of the signed plan.
 	Adaptive        bool       `json:"-"`
 	Version         int        `json:"version"`

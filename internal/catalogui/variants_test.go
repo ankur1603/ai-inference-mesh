@@ -71,3 +71,17 @@ func TestVariantSelectionRejectsMutableRevision(t *testing.T) {
 		t.Fatal("accepted mutable variant")
 	}
 }
+
+func TestFitWorkloadAcceptsLargerContextAndRejectsInvalidInputs(t *testing.T) {
+	workload, err := fitWorkload(&catalogView{FitContext: "131072", FitSessions: "2"})
+	if err != nil || workload.Context != 131072 || workload.Sessions != 2 {
+		t.Fatalf("got %+v, %v", workload, err)
+	}
+	for _, v := range []catalogView{
+		{FitContext: "262145"}, {FitSessions: "9"}, {FitSessions: "0"}, {FitContext: "3.5"},
+	} {
+		if _, err := fitWorkload(&v); err == nil {
+			t.Fatalf("accepted invalid context or session count: %+v", v)
+		}
+	}
+}

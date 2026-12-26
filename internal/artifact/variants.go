@@ -92,19 +92,62 @@ func displayHost(o placement.Offer) string {
 }
 
 type RouteStage struct {
-	Rank, Start, Last      int
-	Host, Runtime, OS      string
-	Download, Disk, Memory int64
+	Rank, Start, Last                     int
+	Host, Runtime, OS                     string
+	Download, Disk, Memory, OfferedMemory int64
 }
 type RoutePreview struct {
 	Model    HubInspection
 	Route    []RouteStage
 	Excluded []string
 	Waiting  string
+	Sessions int
+}
+
+// FitWorkload changes preview estimates only. Zero fields select the existing defaults.
+type FitWorkload struct {
+	Context  int
+	Sessions int
+}
+
+const MaxFitPreviewContext = 262144
+const MaxFitPreviewSessions = 8
+
+func (w FitWorkload) Validate() error {
+	if w.Context < 0 || w.Context > MaxFitPreviewContext {
+		return fmt.Errorf("preview context must be between 1 and %d tokens", MaxFitPreviewContext)
+	}
+	if w.Sessions < 0 || w.Sessions > MaxFitPreviewSessions {
+		return fmt.Errorf("preview sessions must be between 1 and %d", MaxFitPreviewSessions)
+	}
+	return nil
+}
+
+func (w FitWorkload) apply(plan HubPlan, model *HubInspection) (HubPlan, error) {
+	contextTokens := model.WorkerContext
+	if w.Context > 0 {
+		if w.Context > model.Context {
+			return HubPlan{}, fmt.Errorf("requested %d tokens exceeds the checkpoint limit of %d tokens", w.Context, model.Context)
+		}
+		contextTokens = w.Context
+	}
+	if plan.Hybrid == nil && model.WorkerContext > 0 {
+		plan.KVBytesPerLayer = plan.KVBytesPerLayer / int64(model.WorkerContext) * int64(contextTokens)
+	}
+	plan.previewContext, plan.previewSessions = contextTokens, max(1, w.Sessions)
+	model.WorkerContext = contextTokens
+	return plan, nil
 }
 
 func PreviewHub(ctx context.Context, repo, revision string, offers []placement.Offer) (RoutePreview, error) {
-	out := RoutePreview{Model: HubInspection{Repo: repo, allowHybrid: true}}
+	return PreviewHubWorkload(ctx, repo, revision, offers, FitWorkload{})
+}
+
+func PreviewHubWorkload(ctx context.Context, repo, revision string, offers []placement.Offer, workload FitWorkload) (RoutePreview, error) {
+	out := RoutePreview{Model: HubInspection{Repo: repo, allowHybrid: true}, Sessions: max(1, workload.Sessions)}
+	if err := workload.Validate(); err != nil {
+		return out, err
+	}
 	source, err := planHubLayout(ctx, repo, revision, 2, HubRangeVersion, nil, &out.Model)
 	var unsupported incompatible
 	if errors.As(err, &unsupported) {
@@ -125,6 +168,11 @@ func PreviewHub(ctx context.Context, repo, revision string, offers []placement.O
 	if source.Hybrid != nil {
 		out.Model.Adapter = "hybrid_text_v1"
 	}
+	source, err = workload.apply(source, &out.Model)
+	if err != nil {
+		out.Waiting = err.Error()
+		return out, nil
+	}
 	plan, _, err := placeHub(source, offers)
 	if err != nil {
 		out.Waiting = err.Error()
@@ -134,7 +182,10 @@ func PreviewHub(ctx context.Context, repo, revision string, offers []placement.O
 		stage := plan.Stages[i]
 		disk, weights, download := plan.Sizes(i)
 		memory, scratch := placement.StageCost(o.MiddleOnly(), weights, plan.StateBytes(stage.Start, stage.End))
-		out.Route = append(out.Route, RouteStage{i, stage.Start, stage.End - 1, displayHost(o), o.RuntimeName(), o.OS, download, disk + scratch, memory})
+		out.Route = append(out.Route, RouteStage{
+			Rank: i, Start: stage.Start, Last: stage.End - 1, Host: displayHost(o), Runtime: o.RuntimeName(), OS: o.OS,
+			Download: download, Disk: disk + scratch, Memory: memory, OfferedMemory: o.Memory,
+		})
 		used[o.Host] = true
 	}
 	for _, o := range offers {
@@ -151,7 +202,7 @@ func PreviewHub(ctx context.Context, repo, revision string, offers []placement.O
 				reason = "No complete route fits these offers"
 			}
 		}
-		out.Excluded = append(out.Excluded, fmt.Sprintf("%s %s %s — %s", displayHost(o), o.OS, o.RuntimeName(), reason))
+		out.Excluded = append(out.Excluded, fmt.Sprintf("%s %s %s · %.2f GiB offered — %s", displayHost(o), o.OS, o.RuntimeName(), float64(o.Memory)/(1<<30), reason))
 	}
 	slices.Sort(out.Excluded)
 	out.Excluded = slices.Compact(out.Excluded)
