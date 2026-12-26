@@ -35,6 +35,7 @@ struct MeshWorker: App {
             NavigationStack {
                 List {
                     #if MESH_ENROLLMENT_NATIVE
+                    NavigationLink("Terms and usage") { MeshTermsPage() }
                     MobileEnrollmentControls(joinURL: $joinURL, requesterOnly: $requesterOnly)
                     #endif
                     #if MESH_STAGE_NATIVE && MESH_ENROLLMENT_NATIVE

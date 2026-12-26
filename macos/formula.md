@@ -5,6 +5,8 @@ and Apple Command Line Tools with Swift. Quit any previous Mesh app before
 starting this one. Keep your existing Mesh data directory. If your old app
 has Launch at Login enabled, turn it off before switching to the new copy.
 
+Review the [Mesh personal-use license](../internal/meshterms/personal-use-license.md) and [acceptable use policy](../internal/meshterms/acceptable-use.md) before joining a cluster.
+
 ```sh
 brew tap ankur1603/tap
 brew update

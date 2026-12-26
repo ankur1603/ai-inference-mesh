@@ -2,6 +2,8 @@
 
 This preview includes the MLX runtime and WireGuard companion. It has no Apple Developer ID signature or notarization. Gatekeeper may prevent launch. The local portal opens without a password. Anyone with access to the local machine can administer it.
 
+Review the [Mesh personal-use license](https://github.com/ankur1603/ai-inference-mesh/blob/main/internal/meshterms/personal-use-license.md) and [acceptable use policy](https://github.com/ankur1603/ai-inference-mesh/blob/main/internal/meshterms/acceptable-use.md) before joining a cluster.
+
 Quit earlier copies of Mesh before installation. Keep the existing Mesh data folder.
 
 ```sh

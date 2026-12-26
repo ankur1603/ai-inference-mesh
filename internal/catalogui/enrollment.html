@@ -122,6 +122,7 @@
     <label for="name">Node name</label>
     <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
     <details class="details"{{if .Error}} open{{end}}><summary>Resource limits</summary>{{template "worker-resources" .Resources}}</details>
+    {{template "terms-note"}}
     <button type="submit">Request to join</button>
   </form>
   <p class="home-settings"><a href="/join">Import a descriptor manually</a></p>

@@ -8,6 +8,8 @@ Use **Main menu → Open** in [Excalidraw](https://excalidraw.com/) to load a sc
 
 The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recreates the shared-gateway diagram, including its model catalog, cluster manifests, model slots, and operational notes.
 
+Review the [Mesh personal-use license](internal/meshterms/personal-use-license.md) and [acceptable use policy](internal/meshterms/acceptable-use.md) before creating or joining a cluster. It covers cluster participation. Check each model's own license before using it.
+
 ## macOS source installation
 
 [Install Mesh with the Homebrew formula](macos/formula.md) on Apple silicon with macOS 14 or later.

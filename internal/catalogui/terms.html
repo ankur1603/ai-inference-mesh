@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms and usage · AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+  {{template "device-shell"}}
+  <main id="main" class="stack">
+    <h1>Terms and usage</h1>
+    {{range .}}
+    <section class="stack">
+      <h2>{{.Title}}</h2>
+      {{if .Notice}}<p role="note" class="muted">{{.Notice}}</p>{{end}}
+      {{range .Sections}}
+      <div>
+        <h3>{{.Title}}</h3>
+        <p>{{.Body}}</p>
+      </div>
+      {{end}}
+    </section>
+    {{end}}
+  </main>
+</body>
+</html>

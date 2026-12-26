@@ -24,6 +24,7 @@
       <label for="node-name">Node name in this cluster</label>
       <input id="node-name" name="node_name" value="{{.NodeName}}" maxlength="80" autocomplete="off">
       <p class="hint">The default is your login name. Choose another display name for this cluster if you prefer.</p>
+      {{template "terms-note"}}
       <button type="submit">Join cluster</button>
     </form>
   </main>
