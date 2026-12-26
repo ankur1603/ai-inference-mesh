@@ -17,7 +17,11 @@ const deviceShell = `{{define "device-shell"}}
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="app-shell"><div class="shell-inner">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">M</span>AI Inference Mesh</a>
+  <a href="/terms">Terms and usage</a>
 </div></header>
+{{end}}
+{{define "terms-note"}}
+<p class="hint"><a href="/terms" target="_blank" rel="noopener">Read the license and acceptable use policy</a> (opens in a new tab).</p>
 {{end}}`
 
 // ParseDevicePage includes the styles inline for standalone enrollment and join listeners.

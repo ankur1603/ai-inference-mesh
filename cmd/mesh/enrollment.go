@@ -325,6 +325,7 @@ func serveEnrollment(author, admin, listen, endpoint, mode, caPath, keyPath stri
 		return err
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /terms", catalogui.ServeTerms)
 	mux.Handle("/", auth.protect(members))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/members", http.StatusSeeOther)

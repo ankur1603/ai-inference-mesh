@@ -65,6 +65,7 @@
       {{template "directory-fields" .}}
     </details>
     {{template "worker-resources" .Resources}}
+    {{template "terms-note"}}
     <button type="submit">Create cluster</button>
   </form>
   {{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}

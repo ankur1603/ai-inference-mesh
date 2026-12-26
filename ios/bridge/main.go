@@ -23,6 +23,7 @@ import (
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/meshterms"
 	"ai-inference-mesh/internal/peerstage"
 )
 
@@ -37,6 +38,12 @@ func response(status enrollment.MobileStatus, err error) *C.char {
 		r = result{Error: err.Error()}
 	}
 	raw, _ := json.Marshal(r)
+	return C.CString(string(raw))
+}
+
+//export MeshTermsDocument
+func MeshTermsDocument() *C.char {
+	raw, _ := json.Marshal(meshterms.Documents())
 	return C.CString(string(raw))
 }
 

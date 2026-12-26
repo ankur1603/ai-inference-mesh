@@ -217,6 +217,7 @@ func renderMeshHomeStatus(w http.ResponseWriter, code int, view meshHomeView) {
 
 func meshPages(requester, join, manualJoin, members http.Handler, clusterName string) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /terms", catalogui.ServeTerms)
 	mux.Handle("/", requester)
 	home := func(w http.ResponseWriter, r *http.Request) {
 		view := meshHomeView{Cluster: clusterName, Join: join != nil, Members: members != nil, Status: true,

@@ -107,6 +107,8 @@ Mesh route.
 
 ## Enroll the iOS app on a LAN
 
+Review **Terms and usage** in the app or read the [Mesh personal-use license](../internal/meshterms/personal-use-license.md) and [acceptable use policy](../internal/meshterms/acceptable-use.md) before joining.
+
 Build the optional Go enrollment library for the same target as the stage
 library, then use `MobileWorker.xcconfig`:
 

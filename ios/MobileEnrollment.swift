@@ -4,6 +4,49 @@ import MeshEnrollmentNative
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct MeshTermsPage: View {
+    private struct Document: Decodable {
+        struct Section: Decodable {
+            let title: String
+            let body: String
+        }
+
+        let title: String
+        let notice: String
+        let sections: [Section]
+    }
+
+    @State private var documents: [Document] = []
+
+    var body: some View {
+        List {
+            if documents.isEmpty {
+                Text("The terms are unavailable.")
+            }
+            ForEach(documents, id: \.title) { document in
+                Section(document.title) {
+                    if !document.notice.isEmpty {
+                        Text(document.notice).foregroundStyle(.secondary)
+                    }
+                    ForEach(document.sections, id: \.title) { section in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(section.title).font(.headline)
+                            Text(section.body)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Terms and usage")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard let raw = MeshTermsDocument() else { return }
+            defer { MeshEnrollmentFree(raw) }
+            documents = (try? JSONDecoder().decode([Document].self, from: Data(String(cString: raw).utf8))) ?? []
+        }
+    }
+}
+
 struct MobileMembership: Decodable {
     let cluster: String
     let clusterName: String
@@ -180,6 +223,7 @@ struct MobileEnrollmentControls: View {
                 }
             } else if let join {
                 Text("Join \(join.membership.clusterName) as a requester.")
+                NavigationLink("Read the license and acceptable use policy") { MeshTermsPage() }
                 Button("Join mesh") {
                     perform {
                         let enrolled = try await enrollment.begin(raw: join.raw, cluster: join.membership.cluster, name: "iPhone requester")

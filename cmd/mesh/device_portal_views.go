@@ -13,6 +13,7 @@ import (
 
 func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /terms", catalogui.ServeTerms)
 	mux.Handle("/", &d.pages)
 	mux.HandleFunc("GET /catalog/status", func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
