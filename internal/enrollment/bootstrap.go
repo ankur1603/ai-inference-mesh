@@ -47,6 +47,24 @@ type signedRecord[T any] struct {
 type ticket = signedRecord[ticketBody]
 type grant = signedRecord[grantBody]
 
+const MaxWireGuardGrantDays = 30
+
+// WireGuardGrantDays supplies the one-day policy for existing owner configurations.
+func WireGuardGrantDays(days int) int {
+	if days < 1 || days > MaxWireGuardGrantDays {
+		return 1
+	}
+	return days
+}
+
+func (i *Issuer) wireGuardGrantLifetime() time.Duration {
+	days := 1
+	if i.GrantDays != nil {
+		days = WireGuardGrantDays(i.GrantDays())
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
 type ownerBinding struct {
 	Owner, Address, Key string
 	Expires             int64
@@ -56,7 +74,7 @@ type gatewayState struct {
 	WireGuardKey string
 }
 
-func signRecord[T ticketBody | grantBody | ownerBinding](key ed25519.PrivateKey, domain string, body T) signedRecord[T] {
+func signRecord[T ticketBody | grantBody | ownerBinding | renewalOwnerRequest](key ed25519.PrivateKey, domain string, body T) signedRecord[T] {
 	raw, _ := json.Marshal(body)
 	return signedRecord[T]{body, ed25519.Sign(key, append([]byte("mesh-vpn/v1/"+domain+"\x00"), raw...))}
 }
@@ -363,7 +381,7 @@ func (i *Issuer) DecideTunnel(ctx context.Context, id, public, wire string, appr
 	if len(r.Peer) == 0 {
 		r.Peer = key
 		r.WireKey = wire
-		r.GrantExpires = i.now().Add(24 * time.Hour).Unix()
+		r.GrantExpires = min(i.now().Add(i.wireGuardGrantLifetime()).Unix(), i.authority.cert.NotAfter.Unix())
 		if err := s.save(id, r); err != nil {
 			i.mu.Unlock()
 			return err
@@ -410,6 +428,7 @@ func (i *Issuer) reservationFor(token string) (reservation, bool) {
 }
 
 const grantEndpoint = Endpoint + "/wireguard-grant"
+const refreshGrantHeader = "X-Mesh-Refresh-Grant"
 
 // Renewal is available only to the original claim from its tunnel address.
 // Neither the peer key nor the address can be selected by the caller.
@@ -430,20 +449,26 @@ func (i *Issuer) renewGrant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "device binding unavailable", http.StatusForbidden)
 		return
 	}
-	if binding.GrantExpires <= now.Add(6*time.Hour).Unix() {
-		expires := min(now.Add(24*time.Hour).Unix(), cert.NotAfter.Unix())
-		if expires <= binding.GrantExpires {
-			http.Error(w, "refresh the Mesh certificate first", http.StatusConflict)
-			return
-		}
-		binding.GrantExpires = expires
-		if err := i.bootstrap.save(e.TicketID, binding); err != nil {
-			http.Error(w, "could not save renewal", 500)
-			return
-		}
+	g, err := i.renewBoundGrant(binding, now, r.Header.Get(refreshGrantHeader) == "1")
+	if err != nil {
+		http.Error(w, "could not save renewal", 500)
+		return
 	}
-	g := signRecord(i.bootstrap.key, "grant", grantBody{binding.Ticket.Body.Cluster, binding.Peer, ip, binding.GrantExpires})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(g)
+}
+
+// renewBoundGrant requires the issuer lock and an authorized, fixed device binding.
+func (i *Issuer) renewBoundGrant(binding reservation, now time.Time, refresh bool) (grant, error) {
+	expires := min(now.Add(i.wireGuardGrantLifetime()).Unix(), i.authority.cert.NotAfter.Unix())
+	due := binding.GrantExpires <= now.Add(6*time.Hour).Unix()
+	requested := refresh && expires >= binding.GrantExpires+int64((5*time.Minute)/time.Second)
+	if (due || requested) && expires > binding.GrantExpires {
+		binding.GrantExpires = expires
+		if err := i.bootstrap.save(binding.Ticket.Body.ID, binding); err != nil {
+			return grant{}, err
+		}
+	}
+	return signRecord(i.bootstrap.key, "grant", grantBody{binding.Ticket.Body.Cluster, binding.Peer, binding.Ticket.Body.Address, binding.GrantExpires}), nil
 }

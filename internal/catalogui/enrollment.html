@@ -26,12 +26,14 @@
   </section>
   {{end}}
   {{if .Tunnel.Available}}
-  {{if .CanRefresh}}<details class="details enrollment-tunnel"{{if .Tunnel.Error}} open{{end}}><summary>WireGuard controls</summary>{{end}}
+  {{if .CanRefresh}}<details class="details enrollment-tunnel"{{if or .Tunnel.Error .Tunnel.AddressMissing .Tunnel.PeerUnreachable .Tunnel.Busy .TunnelNotice}} open{{end}}><summary>WireGuard controls</summary>{{end}}
   <section id="wireguard">
     {{if .CanRefresh}}<h2>Tunnel status</h2>{{else}}<h2>WireGuard setup</h2>{{end}}
     {{if and .Tunnel.State (not (and .Tunnel.Bootstrap (not .Tunnel.Installed)))}}<p role="status">{{.Tunnel.State}}</p>{{end}}
-    {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh requests renewal four hours before expiry while connected. Approve any system prompt to apply it.</p>{{end}}
+    {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh starts trying to renew four hours before expiry and can use the HTTPS gateway if WireGuard is down. Approve any system prompt to apply the grant.</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
+    {{if .TunnelNotice}}<p class="notice" role="status">{{.TunnelNotice}}</p>{{end}}
+    {{if and .Tunnel.Busy .CanRefresh}}<p role="status">Applying WireGuard changes… <a data-enrollment-refresh href="/enroll">Check status</a></p>{{end}}
     {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
         {{if .Tunnel.PublicKey}}
         <p class="hint">Device signing key for the cluster owner</p>
@@ -54,24 +56,27 @@
       <p>Share this device’s public signing key with the cluster owner to receive its WireGuard grant.</p>
       <p><code>{{.Tunnel.PublicKey}}</code></p>
       {{else}}
-      <details>
-        <summary>Device signing key for grant renewal</summary>
-        <p><code>{{.Tunnel.PublicKey}}</code></p>
-      </details>
       <form method="post" action="/enroll" enctype="multipart/form-data">
         <input type="hidden" name="token" value="{{.Token}}">
         {{if .Tunnel.Running}}<button name="action" value="wireguard-stop">Stop tunnel</button>
         {{else}}<button name="action" value="wireguard-start">Start tunnel</button>{{end}}
+        {{if and .CanRefresh .Tunnel.Bootstrap .TunnelExpiry (or .Tunnel.Running .TunnelRunRequested)}}
+        <button class="secondary" name="action" value="wireguard-refresh">Refresh grant</button>
+        {{end}}
       </form>
+      <details>
+        <summary>Advanced recovery</summary>
+        <p>Device signing key <code>{{.Tunnel.PublicKey}}</code></p>
       {{end}}
       <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
         <input type="hidden" name="token" value="{{.Token}}">
         <label for="wireguard-grant">Signed WireGuard device grant</label>
         <input id="wireguard-grant" name="wireguard_grant" type="file" accept=".json" required>
-        {{if .Tunnel.Installed}}<button name="action" value="wireguard-renew">Renew tunnel grant</button>
+        {{if .Tunnel.Installed}}<button name="action" value="wireguard-renew">Apply renewed grant file</button>
         {{else}}<button name="action" value="wireguard-install">Install and start background tunnel</button>{{end}}
-        <p class="hint">Approve the local administrator prompt to apply the service change.</p>
+        <p class="hint">{{if .Tunnel.Installed}}Use this when the owner gives you a signed grant file, for example when the tunnel is down and automatic renewal cannot reach the owner. {{end}}Approve the local administrator prompt to apply the service change.</p>
       </form>
+      {{if .Tunnel.Installed}}</details>{{end}}
       {{end}}
     {{end}}
   </section>

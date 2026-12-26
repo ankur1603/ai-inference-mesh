@@ -112,6 +112,7 @@ func (e Entry) RequestExpired(now time.Time) bool {
 }
 
 type Issuer struct {
+	GrantDays        func() int // Optional live owner policy, configured before serving.
 	bootstrap        *bootstrapStore
 	invite           cluster.Invite
 	inviteRaw        []byte

@@ -14,6 +14,7 @@
 <h1>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}}</h1>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
+{{if .GrantPolicySaved}}<p class="notice" role="status">Grant policy saved. Existing devices use it at their next renewal.</p>{{end}}
 {{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
 {{if .Starting}}<p role="status">Starting {{.Name}}…</p>
 {{else if .Saved}}
@@ -41,6 +42,17 @@
     {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
   </form>
 </details>{{end}}
+  {{if and .WireGuard .Directory.Configured}}
+  <form class="wide" id="grant-policy" action="/create" method="post">
+    <h2>WireGuard grant policy</h2>
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="action" value="grant-policy">
+    <label for="grant-days">Grant lifetime (days)</label>
+    <input id="grant-days" name="grant_days" type="number" min="1" max="{{.MaxGrantDays}}" value="{{.GrantDays}}" required>
+    <p class="hint">Applies to new grants and renewals across the cluster. A worker needs valid Mesh membership to request renewal.</p>
+    <button type="submit">Save grant policy</button>
+  </form>
+  {{end}}
   <form class="wide" id="resources" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="resources">

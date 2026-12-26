@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +140,30 @@ func TestLANRemembersGatewayWithoutActivatingIt(t *testing.T) {
 	d.createPage(w, httptest.NewRequest("GET", "/create", nil))
 	if !strings.Contains(w.Body.String(), `value="https://beta.example"`) || strings.Contains(w.Body.String(), "Download directory settings") {
 		t.Fatal("saved gateway missing or incomplete directory exposed")
+	}
+}
+
+// A saved grant policy is available to the running issuer without restarting it.
+func TestOwnerGrantPolicyUpdatesSavedCluster(t *testing.T) {
+	d := &devicePortal{dir: t.TempDir(), token: "test-token", owner: &ownerSettings{
+		Name: "Owner cluster", WireGuard: true, IP: "10.77.0.10", Stopped: true,
+		Directory: cluster.WireGuardDirectory{PrimaryURL: "https://directory.example"},
+	}}
+	if err := os.MkdirAll(d.author(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOwnerSettings(d.author(), *d.owner); err != nil {
+		t.Fatal(err)
+	}
+	if view := d.ownerSettingsView(*d.owner); view.GrantDays != 1 {
+		t.Fatalf("existing configuration defaulted to %d days", view.GrantDays)
+	}
+	form := url.Values{"token": {d.token}, "action": {"grant-policy"}, "grant_days": {"3"}}
+	request := httptest.NewRequest(http.MethodPost, "/create", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	d.create(response, request)
+	if response.Code != http.StatusSeeOther || d.ownerGrantDays() != 3 || !d.owner.Stopped || d.done != nil {
+		t.Fatalf("grant policy response %d, days %d, stopped %t", response.Code, d.ownerGrantDays(), d.owner.Stopped)
 	}
 }

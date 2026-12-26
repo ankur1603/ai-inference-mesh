@@ -1,6 +1,7 @@
 package catalogui
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,10 +31,24 @@ func TestMembersPageSeparatesActionableRequestsFromMembershipHistory(t *testing.
 		strings.Count(body, `name="decision" value="reject"`) != 1 || !strings.Contains(body, `name="id" value="Awaiting review"`) {
 		t.Fatalf("expected approval and decline controls for the current pending request only: %d", response.Code)
 	}
-	for _, want := range []string{"Download invite · LAN only", "This invite cannot set up a tunnel", "Approved devices", "Enrolled laptop", "Declined laptop", "Expired laptop", "1 GiB for inference"} {
+	for _, want := range []string{"Download invite · LAN only", "This invite cannot set up a tunnel", "Approved devices", "IP at enrollment", "Enrolled laptop", "Declined laptop", "Expired laptop", "1 GiB for inference"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("members page does not contain %q", want)
 		}
+	}
+}
+
+func TestApprovedWireGuardDevicesLabelTunnelIP(t *testing.T) {
+	view := membersView{}
+	view.checkDevices(context.Background(), MemberDevices{WireGuard: true, Owner: MemberOwner{
+		Name: "Owner Mac", PeerID: "owner", Address: "10.77.0.10",
+	}})
+	response := httptest.NewRecorder()
+	renderEnrollmentPage(response, http.StatusOK, membersPage, view)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || strings.Count(body, ">Tunnel IP</") != 2 ||
+		!strings.Contains(body, "<code>10.77.0.10</code>") || strings.Contains(body, "IP at enrollment") {
+		t.Fatal("expected the WireGuard column and narrow-screen label to identify the private tunnel address")
 	}
 }
 

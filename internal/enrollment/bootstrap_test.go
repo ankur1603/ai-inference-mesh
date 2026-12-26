@@ -219,9 +219,11 @@ func TestDeviceInviteRoundTrip(t *testing.T) {
 	if renew(other, ip).Code != 403 || renew(job.Claim, "10.77.0.12").Code != 403 {
 		t.Fatal("invalid renewal")
 	}
+	// A policy change also applies to an existing enrollment with an unchanged invite.
+	owner.GrantDays = func() int { return 2 }
 	w := renew(job.Claim, ip)
 	var renewed grant
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &renewed) != nil || renewed.Body.Expires <= job.Status.GrantExpires || !bytes.Equal(renewed.Body.PeerKey, peer) {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &renewed) != nil || renewed.Body.Expires != owner.now().Add(48*time.Hour).Unix() || !bytes.Equal(renewed.Body.PeerKey, peer) {
 		t.Fatal("renewal failed")
 	}
 	renewServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -240,6 +242,23 @@ func TestDeviceInviteRoundTrip(t *testing.T) {
 	check(err)
 	if recorder.grant.Body.Expires != renewed.Body.Expires || saved.Status.GrantExpires != expiry {
 		t.Fatal("renewal not applied or persisted")
+	}
+	owner.mu.Lock()
+	owner.GrantDays = func() int { return 30 }
+	owner.mu.Unlock()
+	refreshed, err := job.RefreshTunnel(t.Context(), setup, recorder)
+	check(err)
+	if want := owner.now().Add(30 * 24 * time.Hour).Unix(); refreshed != want || recorder.grant.Body.Expires != want {
+		t.Fatalf("manual refresh did not pick up the new owner policy: expiry %d, want %d", refreshed, want)
+	}
+	check(job.SaveGrantExpiry(joining, refreshed))
+	if next, err := job.RefreshTunnel(t.Context(), setup, recorder); err != nil || next != 0 {
+		t.Fatalf("repeated refresh requested another installation: expiry %d, err %v", next, err)
+	}
+	renewServer.Close()
+	owner.now = func() time.Time { return now.Add(8 * 24 * time.Hour) }
+	if res := renew(job.Claim, ip); res.Code != http.StatusForbidden {
+		t.Fatalf("expired Mesh membership renewed a still-valid WireGuard grant: %d", res.Code)
 	}
 	if submit(job.Claim, ip, proof) != 403 {
 		t.Fatal("expired invitation accepted")

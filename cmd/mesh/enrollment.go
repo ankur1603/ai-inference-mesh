@@ -306,6 +306,7 @@ type enrollmentConfig struct {
 	seeds                                           []string
 	wireGuard                                       bool
 	directory                                       func() (cluster.WireGuardDirectory, error)
+	grantDays                                       func() int
 	devices                                         catalogui.MemberDevices
 	onIssuer                                        func(*enrollment.Issuer)
 }
@@ -380,6 +381,7 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 		return nil, nil, err
 	}
 	issuer.ManageInvites(raw, renew)
+	issuer.GrantDays = config.grantDays
 	origin, _ := url.Parse(invite.Body.Endpoint)
 	cert, err := authority.ServerCertificate(origin.Hostname())
 	if err != nil {
@@ -414,11 +416,24 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 		}
 	}()
 	keepLock = true
+	recovery, stopRecovery := context.WithCancel(ctx)
+	recoveryDone := make(chan struct{})
+	if config.wireGuard {
+		go func() {
+			defer close(recoveryDone)
+			issuer.RunGatewayRenewals(recovery)
+		}()
+	} else {
+		close(recoveryDone)
+	}
 	if config.onIssuer != nil {
 		config.onIssuer(issuer)
 	}
 	log.Printf("%s enrollment at %s, cluster ID %s", mode, endpoint, desc.Body.ID)
+	config.devices.WireGuard = config.wireGuard
 	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage, config.devices, author), func() {
+		stopRecovery()
+		<-recoveryDone
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {

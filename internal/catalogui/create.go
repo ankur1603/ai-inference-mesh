@@ -25,6 +25,8 @@ type CreateView struct {
 	ManagedTunnel, CanManageTunnel                                  bool
 	TunnelBound, GrantExpired                                       bool
 	GrantExpiry                                                     string
+	GrantDays, MaxGrantDays                                         int
+	GrantPolicySaved                                                bool
 	Token, Error, Name, Mode, IP, WireGuardIP                       string
 	Saved, Starting, Joined, Managed, ResourceSaved, DirectorySaved bool
 	DetectedIP                                                      string

@@ -106,8 +106,12 @@ converting a saved directory, the authority must match. Do not share this
 file or paste it into a form.
 
 Keep the owner portal running for renewal. It checks every 15 minutes and
-requests renewal four hours before the 24-hour grant expires. Renewing the
-service requires administrator approval and can briefly restart the tunnel.
+requests renewal four hours before expiry. In **Cluster settings → WireGuard
+grant policy**, choose 1–30 days. The default is one day. The saved policy
+applies to new grants and existing devices at their next renewal without a
+new invite. Mesh membership has a separate expiry. A worker needs valid
+membership to request a new grant. Applying a renewal may require administrator
+approval.
 Approving a new peer uses a live update. A factory reset removes the local
 managed identity and service, including the Keychain item. It preserves any
 external import file and does not revoke remote trust. Directory operators
@@ -161,6 +165,56 @@ On an eligible desktop, use a Mesh worker package that includes `mesh-vpn` or in
 
 The OS service keeps WireGuard running after the terminal and portal close. The Mesh worker has its own lifecycle. The grant gateway works without a Google login on the laptop. Windows requires the native WireGuard client and permission to install a service. Linux uses systemd and a local polkit approval prompt. Devices joining a LAN-only cluster can continue to enroll without this setup.
 
+On macOS, an enabled background service recreates its tunnel if the local Mesh
+address disappears. The portal reports a missing tunnel address even if launchd
+still shows the service process running. When only the network path changes,
+the companion retries peer endpoint discovery. Grant renewal is applied to the
+running service without restarting its tunnel.
+
+The macOS service uses an administrator-owned copy of the companion. After
+updating Mesh, upgrade an existing service from the new companion once. Use the
+service name in its existing
+`/Library/LaunchDaemons/org.ai-inference-mesh.wireguard.tunnel.<name>.plist` file.
+
+```sh
+sudo /path/to/new/mesh-vpn service upgrade -name YOUR_SERVICE_NAME
+```
+
+This keeps the installed grant, peers, and enrollment. A running service
+restarts once through launchd to load the updated companion. A stopped service
+stays stopped.
+
+New workers use the signed invite's CA and enrollment address to check whether
+the owner is reachable inside the tunnel. If this authenticated probe fails,
+the service checks for a newer signed WireGuard endpoint. For an existing
+worker, enable the probe during the service upgrade using the invite's
+enrollment port and the worker's saved `enrolled-ca.pem`.
+
+```sh
+sudo /path/to/new/mesh-vpn service upgrade -name YOUR_WORKER_SERVICE_NAME \
+  -peer-probe-port YOUR_OWNER_ENROLLMENT_PORT -peer-probe-ca /path/to/enrolled-ca.pem
+```
+
+New managed workers automatically publish a public IPv6 endpoint when their
+network routes public IPv6 directly. For an already installed worker, pass
+`-publish-direct-endpoint` during the companion upgrade. The authenticated
+directory shares the signed address and UDP port with enrolled peers in the
+same cluster. The advertised address must accept UDP from its peer.
+
+When a tunnel loses its peer, the companion can try a changed signed endpoint
+during the retry delay. It limits these extra directory checks to the first
+two minutes of the outage and backs off repeat probes of the same endpoint.
+The worker's enrollment page distinguishes a missing local address from a
+running tunnel whose authenticated owner connection is unavailable.
+
+When peers use IPv4 across networks, pass
+`-direct-ipv4-endpoint PUBLIC_IPV4:UDP_PORT` on the service with a reachable
+address. If it sits behind a router, forward that UDP port to the device's
+WireGuard listen port. The directory publishes this as a signed alternate
+alongside any automatic candidates. For an owner that changes networks, a
+reachable endpoint on a stationary worker gives the owner a direct route
+back to that worker.
+
 ## Join with a WireGuard bootstrap invite
 
 This flow needs a bootstrap-capable seed and grant gateway, a running WireGuard
@@ -192,9 +246,23 @@ separately. Start the owner with these settings and a valid owner grant.
    restarting the service. Replacing a key disconnects the previous holder
    of that specific address.
 4. Approve installation on the worker. Keep the portal running and the owner
-   reachable. The worker requests renewal within four hours of its 24-hour
-   grant expiring while its membership certificate is valid. Applying a renewal
-   requires administrator approval and restarts the worker service.
+   reachable. The worker requests renewal within four hours of grant expiry
+   while its membership certificate is valid. The updated macOS companion
+   applies the grant in place while the tunnel is running. After expiry it
+   starts the tunnel if it was set to run. An explicit **Stop tunnel** is
+   preserved. A previously stopped installation without a saved run request
+   needs one **Start tunnel** with the updated companion.
+
+   Use **Refresh grant** to request a fresh grant immediately. If WireGuard
+   is down, automatic renewal and **Refresh grant** can reach the existing
+   HTTPS gateway over the worker's internet connection. The owner checks
+   that the device is still approved and signs a grant for its existing key
+   and tunnel address. Keep the owner's Mesh app running so it can pick up
+   the request. The owner checks at startup and about every five minutes
+   when there is no backlog. Approve any local administrator prompt to
+   apply the grant.
+   If gateway recovery is unavailable, use **Advanced recovery → Apply
+   renewed grant file** to import a signed grant supplied by the owner.
 
 Existing generic invitations still use manual grants. Owner grant renewal
 is separate from worker enrollment.

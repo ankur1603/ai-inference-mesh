@@ -34,15 +34,16 @@ const localState = "enrollment.json"
 
 // Job is local enrollment state. The generated key never leaves the machine.
 type Job struct {
-	Invite     cluster.Invite   `json:"invite"`
-	ClusterID  string           `json:"cluster_id"`
-	Name       string           `json:"cluster_name"`
-	Request    Request          `json:"request"`
-	Claim      string           `json:"claim"`
-	Status     Status           `json:"status"`
-	Submitted  bool             `json:"submitted"`
-	Worker     *WorkerResources `json:"worker_resources,omitempty"`
-	PublicJoin bool             `json:"public_join,omitempty"`
+	Invite             cluster.Invite   `json:"invite"`
+	ClusterID          string           `json:"cluster_id"`
+	Name               string           `json:"cluster_name"`
+	Request            Request          `json:"request"`
+	Claim              string           `json:"claim"`
+	Status             Status           `json:"status"`
+	Submitted          bool             `json:"submitted"`
+	Worker             *WorkerResources `json:"worker_resources,omitempty"`
+	PublicJoin         bool             `json:"public_join,omitempty"`
+	TunnelRunRequested *bool            `json:"tunnel_run_requested,omitempty"`
 }
 
 func ReadJob(dir string) (*Job, error) {
@@ -377,6 +378,16 @@ type TunnelRenewer interface {
 }
 
 func (j *Job) RenewTunnel(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer) (int64, error) {
+	return j.requestTunnelGrant(ctx, setup, companion, false)
+}
+
+// RefreshTunnel requests a new grant immediately. A zero expiry means the
+// owner returned a grant no newer than the one already applied.
+func (j *Job) RefreshTunnel(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer) (int64, error) {
+	return j.requestTunnelGrant(ctx, setup, companion, true)
+}
+
+func (j *Job) requestTunnelGrant(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer, refresh bool) (int64, error) {
 	client, err := j.enrollmentClient()
 	if err != nil {
 		return 0, err
@@ -387,17 +398,27 @@ func (j *Job) RenewTunnel(ctx context.Context, setup wgservice.Setup, companion 
 		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+j.Claim)
+	if refresh {
+		req.Header.Set(refreshGrantHeader, "1")
+	}
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, errors.New("WireGuard renewal is waiting for the owner")
+		return j.RecoverTunnel(ctx, setup, companion)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		return 0, fmt.Errorf("WireGuard renewal returned HTTP %d", res.StatusCode)
 	}
 	var g grant
-	if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&g) != nil || g.Body.Address != j.Status.IP ||
-		g.Body.Expires <= j.Status.GrantExpires || g.Body.Expires <= time.Now().Unix() ||
+	if json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&g) != nil {
+		return 0, errors.New("unexpected WireGuard renewal")
+	}
+	return j.applyTunnelGrant(ctx, setup, companion, g)
+}
+
+func (j *Job) applyTunnelGrant(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer, g grant) (int64, error) {
+	if g.Body.Cluster != OwnerSetup("", setup.Directory).ClusterID || g.Body.Address != j.Status.IP ||
+		g.Body.Expires <= time.Now().Unix() ||
 		base64.StdEncoding.EncodeToString(g.Body.PeerKey) != setup.PublicKey() {
 		return 0, errors.New("unexpected WireGuard renewal")
 	}
@@ -405,6 +426,9 @@ func (j *Job) RenewTunnel(ctx context.Context, setup wgservice.Setup, companion 
 	body, _ := json.Marshal(g.Body)
 	if err != nil || len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, append([]byte("mesh-vpn/v1/grant\x00"), body...), g.Signature) {
 		return 0, errors.New("WireGuard renewal signature rejected")
+	}
+	if g.Body.Expires <= j.Status.GrantExpires {
+		return 0, nil
 	}
 	raw, _ := json.Marshal(g)
 	if err := companion.Renew(ctx, setup, raw); err != nil {
@@ -416,6 +440,16 @@ func (j *Job) RenewTunnel(ctx context.Context, setup wgservice.Setup, companion 
 func (j *Job) SaveGrantExpiry(dir string, expiry int64) error {
 	next := *j
 	next.Status.GrantExpires = expiry
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}
+
+func (j *Job) SaveTunnelRunRequest(dir string, running bool) error {
+	next := *j
+	next.TunnelRunRequested = &running
 	if err := next.save(dir); err != nil {
 		return err
 	}

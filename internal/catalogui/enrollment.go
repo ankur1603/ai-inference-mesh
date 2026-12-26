@@ -47,7 +47,9 @@ func memorySize(mib int64) string {
 
 type enrollmentView struct {
 	CanReplace                                bool
+	TunnelRunRequested                        bool
 	TunnelExpiry                              string
+	TunnelNotice                              string
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
 	NextStep                                  string
@@ -347,6 +349,7 @@ type joining struct {
 	tunnelContext              context.Context
 	tunnelBusy                 bool
 	tunnelError                string
+	tunnelNotice               string
 	bootstrapMessage           string
 	bootstrapNext              time.Time
 	renewalNext                time.Time
@@ -555,6 +558,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	if job := j.job; job != nil {
 		view.Cluster, view.Name, view.Mode = job.Name, job.Request.Name, job.Invite.Body.Mode
 		view.WireGuard = job.Invite.Body.WireGuard
+		view.TunnelRunRequested = job.TunnelRunRequested != nil && *job.TunnelRunRequested
 		view.CanReplace = view.WireGuard && !job.Submitted && job.Status.State == "" && !j.tunnelBusy
 		expired := time.Now().After(job.Invite.Body.Expires) && job.Status.State != enrollment.Approved
 		view.CanJoin = job.Status.State == enrollment.Rejected || expired
@@ -590,7 +594,12 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		}
 	}
 	setup, available := j.tunnelSetup()
+	var tunnelIP string
+	if j.job != nil && j.job.Status.State == enrollment.Approved {
+		tunnelIP = j.job.Status.IP
+	}
 	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
+	view.TunnelNotice = j.tunnelNotice
 	bootstrap := j.job != nil && len(j.job.Invite.Body.Bootstrap) != 0
 	publicJoin := j.job != nil && j.job.PublicJoin
 	bootstrapMessage, retry := j.bootstrapMessage, j.bootstrapNeedsRetry
@@ -600,6 +609,15 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	// progress on a subprocess or on a slow dashboard client.
 	if available {
 		view.Tunnel = tunnelView(r.Context(), companion, setup, busy, tunnelError)
+		view.Tunnel.checkAddress(tunnelIP)
+		if view.CanRefresh && view.Tunnel.Running && !view.Tunnel.AddressMissing {
+			view.Tunnel.PeerUnreachable = !setup.ProbePeer(r.Context(), tunnelIP)
+			if view.Tunnel.PeerUnreachable {
+				view.Tunnel.State = "WireGuard is running · Owner connection unavailable"
+			} else {
+				view.Tunnel.State = "Owner reachable over WireGuard"
+			}
+		}
 		view.Tunnel.Bootstrap, view.Tunnel.Retry = bootstrap, retry
 		if bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Installed {
 			switch {
@@ -652,7 +670,7 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.mu.Unlock()
 		http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
 		return
-	case "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-start", "wireguard-stop":
+	case "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-refresh", "wireguard-start", "wireguard-stop":
 		j.configureTunnel(w, r)
 		return
 	}

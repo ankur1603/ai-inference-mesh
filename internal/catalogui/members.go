@@ -31,6 +31,7 @@ type MemberDevices struct {
 	Lookup       func(context.Context, []string) map[string]discovery.WorkerSnapshot
 	Owner        MemberOwner
 	Logs         bool
+	WireGuard    bool
 	ServingToken string
 }
 
@@ -64,11 +65,18 @@ type membersView struct {
 	Pending                                                              []enrollment.Entry
 	Approved                                                             []memberDevice
 	History                                                              []memberHistory
-	Logs                                                                 bool
+	Logs, WireGuard                                                      bool
 	ServingToken                                                         string
 	RequesterInvites                                                     []enrollment.RequesterInvite
 	RequesterLink                                                        string
 	ShowRequesterInvites                                                 bool
+}
+
+func (v membersView) DeviceIPLabel() string {
+	if v.WireGuard {
+		return "Tunnel IP"
+	}
+	return "IP at enrollment"
 }
 
 func (v *membersView) group(entries []enrollment.Entry, now time.Time) {
@@ -96,6 +104,7 @@ func (v *membersView) group(entries []enrollment.Entry, now time.Time) {
 
 func (v *membersView) checkDevices(ctx context.Context, source MemberDevices) {
 	v.Logs = source.Logs
+	v.WireGuard = source.WireGuard
 	v.ServingToken = source.ServingToken
 	if owner := source.Owner; owner.PeerID != "" {
 		row := memberDevice{Owner: true, PeerID: owner.PeerID, Entry: enrollment.Entry{

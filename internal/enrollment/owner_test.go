@@ -40,14 +40,14 @@ func TestManagedOwnerProof(t *testing.T) {
 	if err := cluster.WritePrivate(filepath.Join(s.StateDir, "wireguard", s.ClusterID, "device.json"), b); err != nil {
 		t.Fatal(err)
 	}
-	g, exp, err := OwnerGrant(k, s, "10.77.0.10", time.Now())
+	g, exp, err := OwnerGrant(k, s, "10.77.0.10", time.Now(), 0)
 	if err != nil || exp <= time.Now().Add(23*time.Hour).Unix() {
 		t.Fatal(err)
 	}
 	if err = CheckOwnerDirectory(t.Context(), server.Client(), s, g); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = OwnerGrant(secret, s, "10.77.0.10", time.Now()); err == nil {
+	if _, _, err = OwnerGrant(secret, s, "10.77.0.10", time.Now(), 0); err == nil {
 		t.Fatal("accepted unrelated authority")
 	}
 }

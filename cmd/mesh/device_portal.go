@@ -50,6 +50,7 @@ type ownerSettings struct {
 	QUICPort            int
 	Stopped             bool                       `json:",omitempty"`
 	WireGuard           bool                       `json:",omitempty"`
+	WireGuardGrantDays  int                        `json:"wireguard_grant_days,omitempty"`
 	Directory           cluster.WireGuardDirectory `json:",omitzero"`
 }
 
@@ -315,6 +316,7 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 		view = d.ownerSettingsView(*d.owner)
 		view.ResourceSaved = r.URL.Query().Get("resources") == "saved"
 		view.DirectorySaved = r.URL.Query().Get("directory") == "saved"
+		view.GrantPolicySaved = r.URL.Query().Get("grant_policy") == "saved"
 	} else {
 		view.Managed = d.managed != nil
 		joined, err := d.hasJoin()
@@ -339,6 +341,8 @@ func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.Creat
 		view.IP = settings.IP
 	}
 	view.ManagedTunnel = settings.ManagedTunnel
+	view.GrantDays = enrollment.WireGuardGrantDays(settings.WireGuardGrantDays)
+	view.MaxGrantDays = enrollment.MaxWireGuardGrantDays
 	if settings.ManagedTunnel {
 		if d.tunnelError != "" {
 			view.Error = d.tunnelError
@@ -378,6 +382,9 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		switch r.PostForm.Get("action") {
 		case "resources":
 			d.updateOwnerResources(w, r)
+			return
+		case "grant-policy":
+			d.updateOwnerGrantPolicy(w, r)
 			return
 		case "directory":
 			if d.owner.ManagedTunnel {
@@ -528,6 +535,29 @@ func (d *devicePortal) updateOwnerResources(w http.ResponseWriter, r *http.Reque
 	http.Redirect(w, r, "/create?resources=saved#resources", http.StatusSeeOther)
 }
 
+// The running issuer reads the saved policy when it issues a grant.
+func (d *devicePortal) updateOwnerGrantPolicy(w http.ResponseWriter, r *http.Request) {
+	settings := *d.owner
+	if !settings.WireGuard || !settings.Directory.Configured() || d.starting || d.stopping {
+		http.Error(w, "WireGuard grant policy is unavailable", http.StatusConflict)
+		return
+	}
+	days, err := strconv.Atoi(r.PostForm.Get("grant_days"))
+	if err != nil || days < 1 || days > enrollment.MaxWireGuardGrantDays {
+		view := d.ownerSettingsView(settings)
+		view.Error = fmt.Sprintf("Enter a grant lifetime from 1 to %d days.", enrollment.MaxWireGuardGrantDays)
+		catalogui.RenderCreate(w, http.StatusUnprocessableEntity, view)
+		return
+	}
+	settings.WireGuardGrantDays = days
+	if err := writeOwnerSettings(d.author(), settings); err != nil {
+		http.Error(w, "Could not save WireGuard grant policy", http.StatusInternalServerError)
+		return
+	}
+	d.owner = &settings
+	http.Redirect(w, r, "/create?grant_policy=saved#grant-policy", http.StatusSeeOther)
+}
+
 func parseOwnerSettings(view catalogui.CreateView, resources enrollment.WorkerResources) (ownerSettings, error) {
 	if view.Name == "" || len(view.Name) > 80 || (view.Mode != "public" && view.Mode != "private") {
 		return ownerSettings{}, errors.New("Enter a cluster name and choose who can join.")
@@ -661,6 +691,14 @@ func (d *devicePortal) ownerDirectory() (cluster.WireGuardDirectory, error) {
 		return cluster.WireGuardDirectory{}, err
 	}
 	return settings.Directory, nil
+}
+
+func (d *devicePortal) ownerGrantDays() int {
+	settings, err := readOwnerSettings(d.author())
+	if err != nil {
+		return 0
+	}
+	return settings.WireGuardGrantDays
 }
 
 func ipCanBind(ip net.IP) bool {
@@ -840,7 +878,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{managedDir: managedDir,
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode,
-			seeds: []string{seed}, wireGuard: settings.WireGuard, directory: d.ownerDirectory,
+			seeds: []string{seed}, wireGuard: settings.WireGuard, directory: d.ownerDirectory, grantDays: d.ownerGrantDays,
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},

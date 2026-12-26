@@ -26,12 +26,12 @@ func OwnerSetup(dir string, d cluster.WireGuardDirectory) wgservice.Setup {
 	hash := sha256.Sum256(pub)
 	return wgservice.Setup{Directory: d, ClusterID: hex.EncodeToString(hash[:]), StateDir: dir}
 }
-func OwnerGrant(k ed25519.PrivateKey, s wgservice.Setup, ip string, now time.Time) (json.RawMessage, int64, error) {
+func OwnerGrant(k ed25519.PrivateKey, s wgservice.Setup, ip string, now time.Time, days int) (json.RawMessage, int64, error) {
 	pub, err := base64.StdEncoding.Strict().DecodeString(s.PublicKey())
 	if err != nil || len(pub) != 32 || !cluster.ValidWireGuardIP(ip) || !ownerkey.Valid(k) || base64.StdEncoding.EncodeToString(k[32:]) != s.Directory.AuthorityKey || s.ClusterID != OwnerSetup("", s.Directory).ClusterID {
 		return nil, 0, errors.New("invalid WireGuard owner identity")
 	}
-	expires := now.Add(24 * time.Hour).Unix()
+	expires := now.Add(time.Duration(WireGuardGrantDays(days)) * 24 * time.Hour).Unix()
 	data, err := json.Marshal(signRecord(k, "grant", grantBody{s.ClusterID, pub, ip, expires}))
 	return data, expires, err
 }

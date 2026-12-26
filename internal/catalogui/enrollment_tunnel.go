@@ -3,10 +3,14 @@ package catalogui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"time"
 
 	"ai-inference-mesh/internal/cluster"
@@ -16,7 +20,8 @@ import (
 
 type tunnelSetupView struct {
 	Available, Busy, Installed, Running bool
-	Bootstrap, Retry                    bool
+	Bootstrap, Retry, AddressMissing    bool
+	PeerUnreachable                     bool
 	PublicKey, State, Error             string
 }
 
@@ -30,7 +35,14 @@ func (j *joining) tunnelSetup() (wgservice.Setup, bool) {
 	if err != nil || !cluster.ValidWireGuardIP(endpoint.Hostname()) {
 		return wgservice.Setup{}, false
 	}
-	return wgservice.Setup{Directory: directory, PeerIP: endpoint.Hostname(), ClusterID: j.job.ClusterID, StateDir: j.dir}, true
+	port := 443
+	if endpoint.Port() != "" {
+		port, err = strconv.Atoi(endpoint.Port())
+		if err != nil || port < 1 || port > 65535 {
+			return wgservice.Setup{}, false
+		}
+	}
+	return wgservice.Setup{Directory: directory, PeerIP: endpoint.Hostname(), PeerProbePort: port, PeerProbeCA: j.job.Invite.Body.CA, ClusterID: j.job.ClusterID, StateDir: j.dir}, true
 }
 
 func tunnelView(ctx context.Context, companion *wgservice.Companion, setup wgservice.Setup, busy bool, message string) tunnelSetupView {
@@ -45,6 +57,26 @@ func tunnelView(ctx context.Context, companion *wgservice.Companion, setup wgser
 		view.Running = view.State == "running" || view.State == "active"
 	}
 	return view
+}
+
+func (view *tunnelSetupView) checkAddress(ip string) {
+	if !view.Running && view.State != "waiting" {
+		return
+	}
+	expected, err := netip.ParseAddr(ip)
+	if err != nil {
+		return
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return
+	}
+	for _, addr := range addrs {
+		if prefix, err := netip.ParsePrefix(addr.String()); err == nil && prefix.Addr() == expected {
+			return
+		}
+	}
+	view.State, view.AddressMissing = "WireGuard tunnel address missing", true
 }
 
 func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +102,20 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "WireGuard setup is unavailable or already in progress", http.StatusConflict)
 		return
 	}
-	j.tunnelBusy, j.tunnelError = true, ""
+	if action == "wireguard-start" || action == "wireguard-stop" {
+		if err := j.job.SaveTunnelRunRequest(j.dir, action == "wireguard-start"); err != nil {
+			j.mu.Unlock()
+			j.page(w, r, http.StatusInternalServerError, "Could not save the WireGuard run setting.")
+			return
+		}
+	}
+	job := *j.job
+	if action == "wireguard-refresh" && (job.Status.State != enrollment.Approved || job.Status.GrantExpires == 0) {
+		j.mu.Unlock()
+		http.Error(w, "Grant refresh requires an approved managed WireGuard enrollment", http.StatusConflict)
+		return
+	}
+	j.tunnelBusy, j.tunnelError, j.tunnelNotice = true, "", ""
 	done := make(chan struct{})
 	j.tunnelDone = done
 	j.mu.Unlock()
@@ -79,6 +124,7 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(j.tunnelContext, 2*time.Minute)
 		defer cancel()
 		var err error
+		var expiry int64
 		switch action {
 		case "wireguard-prepare":
 			err = j.tunnel.Prepare(ctx, setup)
@@ -86,6 +132,20 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 			err = j.tunnel.Install(ctx, setup, grant)
 		case "wireguard-renew":
 			err = j.tunnel.Renew(ctx, setup, grant)
+		case "wireguard-refresh":
+			if job.TunnelRunRequested != nil && !*job.TunnelRunRequested {
+				err = errors.New("start the tunnel before refreshing its grant")
+			} else {
+				switch j.tunnel.Status(ctx, setup) {
+				case "active", "running":
+					expiry, err = job.RefreshTunnel(ctx, setup, j.tunnel)
+				default:
+					expiry, err = job.RecoverTunnel(ctx, setup, j.tunnel)
+				}
+				if err == nil && expiry != 0 {
+					err = j.resumeRenewedTunnel(ctx, setup, job)
+				}
+			}
 		case "wireguard-start":
 			err = j.tunnel.Control(ctx, setup, true)
 		case "wireguard-stop":
@@ -93,7 +153,27 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
-		if err != nil {
+		if err == nil && action == "wireguard-renew" && j.job.Claim == job.Claim && j.job.Status.GrantExpires > 0 {
+			var applied struct {
+				Body struct{ Expires int64 }
+			}
+			if json.Unmarshal(grant, &applied) == nil && applied.Body.Expires > j.job.Status.GrantExpires {
+				err = j.job.SaveGrantExpiry(j.dir, applied.Body.Expires)
+			}
+		}
+		if action == "wireguard-refresh" && j.job.Claim == job.Claim {
+			if expiry != 0 {
+				err = errors.Join(err, j.job.SaveGrantExpiry(j.dir, expiry))
+				j.tunnelNotice = "WireGuard grant refreshed."
+			} else if err == nil {
+				j.tunnelNotice = "Your current grant is still valid. The owner has no newer grant to apply."
+			}
+			j.renewalNext = time.Now().Add(15 * time.Minute)
+		}
+		if errors.Is(err, enrollment.ErrGrantRecoveryPending) {
+			j.renewalNext = time.Now().Add(10 * time.Second)
+			j.tunnelNotice = err.Error()
+		} else if err != nil {
 			j.tunnelError = err.Error()
 		}
 		j.tunnelBusy = false
@@ -149,6 +229,9 @@ func (j *joining) startWireGuardBootstrap() {
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
+		if err == nil && attemptedInstall && ready {
+			err = j.job.SaveTunnelRunRequest(j.dir, true)
+		}
 		j.bootstrapReady, j.bootstrapMessage = ready, message
 		j.bootstrapNext = time.Now().Add(10 * time.Second)
 		j.tunnelBusy = false
@@ -164,7 +247,8 @@ func (j *joining) startWireGuardBootstrap() {
 func (j *joining) renewTunnelIfDue() {
 	now := time.Now()
 	expiry := j.job.Status.GrantExpires
-	if expiry == 0 || j.tunnelBusy || now.Before(j.renewalNext) || now.Add(4*time.Hour).Unix() < expiry {
+	if expiry == 0 || j.tunnelBusy || now.Before(j.renewalNext) || now.Add(4*time.Hour).Unix() < expiry ||
+		(j.job.TunnelRunRequested != nil && !*j.job.TunnelRunRequested) {
 		return
 	}
 	setup, ok := j.tunnelSetup()
@@ -185,6 +269,12 @@ func (j *joining) renewTunnelIfDue() {
 		var err error
 		if state == "active" || state == "running" {
 			next, err = job.RenewTunnel(ctx, setup, j.tunnel)
+		} else if state == "waiting" || state == "activating" || state == "failed" ||
+			(job.TunnelRunRequested != nil && *job.TunnelRunRequested && (state == "stopped" || state == "inactive")) {
+			next, err = job.RecoverTunnel(ctx, setup, j.tunnel)
+		}
+		if err == nil && next != 0 {
+			err = j.resumeRenewedTunnel(ctx, setup, job)
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
@@ -192,13 +282,29 @@ func (j *joining) renewTunnelIfDue() {
 		if j.job.Claim != job.Claim {
 			return
 		}
-		if err == nil && next != 0 {
-			err = j.job.SaveGrantExpiry(j.dir, next)
+		if next != 0 {
+			err = errors.Join(err, j.job.SaveGrantExpiry(j.dir, next))
 		}
-		if err != nil {
+		if errors.Is(err, enrollment.ErrGrantRecoveryPending) {
+			j.renewalNext = time.Now().Add(10 * time.Second)
+			j.tunnelError = ""
+			j.tunnelNotice = err.Error()
+		} else if err != nil {
 			j.tunnelError = err.Error()
 		} else if next != 0 {
 			j.tunnelError = ""
+			j.tunnelNotice = "WireGuard grant refreshed."
 		}
 	}()
+}
+
+func (j *joining) resumeRenewedTunnel(ctx context.Context, setup wgservice.Setup, job enrollment.Job) error {
+	if job.TunnelRunRequested == nil || !*job.TunnelRunRequested {
+		return nil
+	}
+	switch j.tunnel.Status(ctx, setup) {
+	case "stopped", "inactive", "failed":
+		return j.tunnel.Control(ctx, setup, true)
+	}
+	return nil
 }

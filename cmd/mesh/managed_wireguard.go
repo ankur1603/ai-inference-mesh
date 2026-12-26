@@ -28,11 +28,12 @@ type ownerTunnel interface {
 	Control(context.Context, wgservice.Setup, bool) error
 }
 type ownerProvisioner struct {
-	tunnel   ownerTunnel
-	key      func(string, string, ed25519.PrivateKey) (ed25519.PrivateKey, error)
-	verify   func(context.Context, wgservice.Setup, json.RawMessage) error
-	register func(context.Context, string, string) error
-	bound    func(net.IP) bool
+	grantDays int
+	tunnel    ownerTunnel
+	key       func(string, string, ed25519.PrivateKey) (ed25519.PrivateKey, error)
+	verify    func(context.Context, wgservice.Setup, json.RawMessage) error
+	register  func(context.Context, string, string) error
+	bound     func(net.IP) bool
 }
 type ownerLease struct {
 	IP, Authority         string
@@ -128,7 +129,7 @@ func (p ownerProvisioner) apply(ctx context.Context, dir string, d cluster.WireG
 	if err = p.tunnel.Prepare(ctx, s); err != nil {
 		return fail(err)
 	}
-	g, expires, err := enrollment.OwnerGrant(k, s, l.IP, time.Now())
+	g, expires, err := enrollment.OwnerGrant(k, s, l.IP, time.Now(), p.grantDays)
 	if err != nil {
 		return fail(err)
 	}
@@ -197,6 +198,7 @@ func (d *devicePortal) configureTunnel(ctx context.Context, settings *ownerSetti
 	if e != nil {
 		return e
 	}
+	p.grantDays = settings.WireGuardGrantDays
 	var source ed25519.PrivateKey
 	if _, e = os.Stat(filepath.Join(d.managedDir(), "account")); errors.Is(e, os.ErrNotExist) {
 		path := os.Getenv("MESH_WIREGUARD_AUTHORITY_KEY")

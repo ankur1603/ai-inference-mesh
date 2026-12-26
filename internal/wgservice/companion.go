@@ -3,14 +3,18 @@ package wgservice
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,10 +58,12 @@ func Open(override string) (*Companion, error) {
 }
 
 type Setup struct {
-	Directory cluster.WireGuardDirectory
-	PeerIP    string
-	ClusterID string
-	StateDir  string
+	Directory     cluster.WireGuardDirectory
+	PeerIP        string
+	PeerProbePort int
+	PeerProbeCA   []byte
+	ClusterID     string
+	StateDir      string
 }
 
 func (s Setup) name() (string, error) {
@@ -116,6 +122,31 @@ func (c *Companion) Status(ctx context.Context, setup Setup) string {
 	return state.State
 }
 
+// ProbePeer checks the authenticated enrollment listener from the local tunnel
+// address. The caller supplies only addresses and certificates from a verified invite.
+func (s Setup) ProbePeer(ctx context.Context, localIP string) bool {
+	if !cluster.ValidWireGuardIP(localIP) || !cluster.ValidWireGuardIP(s.PeerIP) || s.PeerProbePort < 1 || s.PeerProbePort > 65535 {
+		return false
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(s.PeerProbeCA) {
+		return false
+	}
+	dialer := tls.Dialer{
+		NetDialer: &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(localIP)}},
+		Config:    &tls.Config{RootCAs: roots, ServerName: s.PeerIP, MinVersion: tls.VersionTLS13},
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(s.PeerIP, strconv.Itoa(s.PeerProbePort)))
+	if err != nil {
+		return false
+	}
+	_ = conn.SetWriteDeadline(time.Now())
+	_ = conn.Close()
+	return true
+}
+
 func (c *Companion) Install(ctx context.Context, setup Setup, grant json.RawMessage) error {
 	if setup.PublicKey() == "" {
 		return errors.New("prepare the local WireGuard identity before importing its grant")
@@ -125,11 +156,14 @@ func (c *Companion) Install(ctx context.Context, setup Setup, grant json.RawMess
 		return err
 	}
 	spec, err := json.Marshal(struct {
-		Directory cluster.WireGuardDirectory `json:"directory"`
-		Device    json.RawMessage            `json:"device"`
-		Grant     json.RawMessage            `json:"grant"`
-		PeerIP    string                     `json:"peer_ip"`
-	}{setup.Directory, device, grant, setup.PeerIP})
+		Directory     cluster.WireGuardDirectory `json:"directory"`
+		Device        json.RawMessage            `json:"device"`
+		Grant         json.RawMessage            `json:"grant"`
+		PeerIP        string                     `json:"peer_ip"`
+		PeerProbePort int                        `json:"peer_probe_port,omitempty"`
+		PeerProbeCA   []byte                     `json:"peer_probe_ca,omitempty"`
+		Interface     string                     `json:"advertise_interface"`
+	}{setup.Directory, device, grant, setup.PeerIP, setup.PeerProbePort, setup.PeerProbeCA, "auto"})
 	if err != nil {
 		return fmt.Errorf("encode WireGuard service input: %w", err)
 	}
