@@ -73,6 +73,8 @@ type route struct {
 	addresses    []string
 	prefixChunks bool
 	cachedTokens int
+	prefixOffers int
+	prefixSave   string
 }
 
 func (p *route) close() {
@@ -372,6 +374,10 @@ func (p *route) prefill(request inference.Request) ([]int, frame, error) {
 }
 
 func (p *route) prefillWithCache(request inference.Request, useCache bool) ([]int, frame, error) {
+	p.prefixChunks = false
+	p.cachedTokens = 0
+	p.prefixOffers = 0
+	p.prefixSave = "skipped"
 	first := p.links[0]
 	first.deadline()
 	if err := writeFrame(first.stream, frame{Kind: "tokenize", Messages: request.Messages}, nil); err != nil {
@@ -383,14 +389,18 @@ func (p *route) prefillWithCache(request inference.Request, useCache bool) ([]in
 	}
 	length := len(prompt.Tokens)
 	if err := p.prepareContext(length, request.MaxTokens); err != nil {
-		return nil, frame{}, err
+		return prompt.Tokens, frame{}, err
 	}
 	var result frame
 	pipeline := p.supportsPipeline()
 	p.prefixChunks = useCache && !slices.ContainsFunc(p.stages, func(stage stageInfo) bool { return !stage.PrefixCache })
-	p.cachedTokens = 0
 	saveAt := 0
 	if p.prefixChunks {
+		for _, link := range p.links {
+			if link.prefix != nil {
+				p.prefixOffers++
+			}
+		}
 		saveAt = min((length-1)/prefixStride*prefixStride, maxPrefix)
 		if prefix := p.matchPrefix(prompt.Tokens); prefix != nil {
 			loaded, err := p.prefixOperation("prefix_load", *prefix)
@@ -414,8 +424,13 @@ func (p *route) prefillWithCache(request inference.Request, useCache bool) ([]in
 			return nil, frame{}, err
 		}
 		if save {
-			if _, err := p.prefixOperation("prefix_save", prefixFor(prompt.Tokens[:position])); err != nil {
+			saved, err := p.prefixOperation("prefix_save", prefixFor(prompt.Tokens[:position]))
+			if err != nil {
 				return nil, frame{}, errors.Join(errPrefixMiss, err)
+			}
+			p.prefixSave = "miss"
+			if saved {
+				p.prefixSave = "saved"
 			}
 		}
 	}
@@ -503,7 +518,8 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 	defer func() { p.close() }()
 	_, prefillDone := telemetry.Start(ctx, "route.prefill")
 	tokens, next, err := p.prefill(request)
-	if errors.Is(err, errPrefixMiss) {
+	prefixRetried := errors.Is(err, errPrefixMiss)
+	if prefixRetried {
 		// Cache I/O can fail or an entry can change after reservation. Some
 		// stages may have loaded it already, so start on a fresh route.
 		releaseRoute(p.links)
@@ -548,15 +564,18 @@ func (r *Router) Generate(ctx context.Context, request inference.Request, emit f
 	position := len(tokens)
 	prefillDetails := []telemetry.Attr{
 		telemetry.Int("prompt_tokens", position),
+		telemetry.Int("requested_output_tokens", request.MaxTokens),
 		telemetry.Int("cached_prompt_tokens", p.cachedTokens),
+		telemetry.String("prefix_cache_enabled", fmt.Sprint(p.prefixChunks)),
+		telemetry.Int("prefix_cache_offers", p.prefixOffers),
+		telemetry.String("prefix_cache_save", p.prefixSave),
+		telemetry.String("prefix_cache_retried", fmt.Sprint(prefixRetried)),
 		telemetry.String("pipeline_supported", fmt.Sprint(p.supportsPipeline())),
 	}
 	var overflow *inference.ContextLengthError
 	if errors.As(err, &overflow) {
 		prefillDetails[0] = telemetry.Int("prompt_tokens", overflow.PromptTokens)
-		prefillDetails = append(prefillDetails,
-			telemetry.Int("requested_output_tokens", overflow.CompletionTokens),
-			telemetry.Int("context_limit", overflow.Limit))
+		prefillDetails = append(prefillDetails, telemetry.Int("context_limit", overflow.Limit))
 	}
 	prefillDone(err, prefillDetails...)
 	if err != nil {

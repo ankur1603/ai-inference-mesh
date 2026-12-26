@@ -93,6 +93,9 @@ class StageHandler(socketserver.StreamRequestHandler):
             return {"kind": "restored"}, b""
         if message["kind"] in ("prefix_save", "prefix_load") and not payload:
             return {"kind": "prefix_ready" if session.prompt_prefix(message) else "prefix_miss"}, b""
+        if message["kind"] == "prefix_size" and not payload:
+            return {"kind": "prefix_size",
+                    "artifact_bytes": session.prompt_prefix_size(message["position"])}, b""
         raise ValueError("unknown stage operation")
 
 

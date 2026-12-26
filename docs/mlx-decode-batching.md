@@ -23,6 +23,7 @@ To repeat the [harness benchmark](harness-benchmark.md), use a fresh output dire
 ```sh
 bench=$(mktemp -d /tmp/mesh-opencode-27b.XXXXXXXX)
 python3 scripts/benchmark_harnesses.py run --output "$bench" --harness opencode \
+  --case diagnose --case fix --case feature \
   --model qwen3.6-27b-4bit --context 4096 --timeout 300
 python3 scripts/benchmark_harnesses.py verify --output "$bench"
 ```

@@ -239,13 +239,16 @@ func TestPrefillRejectsPromptAndOutputOverSmallestStageLimit(t *testing.T) {
 		links:  []*link{{stream: requester}, {dynamicContext: true}},
 		stages: []stageInfo{{ContextLimit: 8192}, {ContextLimit: 4096}},
 	}
-	_, _, err := selected.prefill(inference.Request{MaxTokens: 64})
+	prompt, _, err := selected.prefill(inference.Request{MaxTokens: 64})
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 	var overflow *inference.ContextLengthError
 	if !errors.As(err, &overflow) || overflow.PromptTokens != 4090 || overflow.CompletionTokens != 64 || overflow.Limit != 4096 {
 		t.Fatalf("wrong overflow details: %v", err)
+	}
+	if len(prompt) != overflow.PromptTokens {
+		t.Fatalf("recorded %d prompt tokens after rejection, want %d", len(prompt), overflow.PromptTokens)
 	}
 }
 

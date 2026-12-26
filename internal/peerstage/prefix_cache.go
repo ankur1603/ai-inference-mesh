@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,10 +17,11 @@ import (
 )
 
 const (
-	prefixStride    = 256
-	maxPrefix       = 4096
-	prefixTTL       = 2 * time.Minute
-	prefixStateDisk = 129 << 20
+	prefixStride       = 256
+	maxPrefix          = 4096
+	prefixTTL          = 2 * time.Minute
+	legacyPrefixBytes  = 128 << 20
+	prefixFileOverhead = 1 << 20 // Safetensors headers, metadata, and padding.
 )
 
 var errPrefixMiss = errors.New("stage prompt prefix is no longer available")
@@ -109,6 +111,7 @@ type prefixCache struct {
 	entry   *stagePrefix
 	timer   *time.Timer
 	scratch *artifact.StageScratch
+	sized   bool
 }
 
 func (c *prefixCache) close() {
@@ -142,12 +145,17 @@ func (c *prefixCache) offer(owner string) *promptPrefix {
 	return nil
 }
 
-func (session *stageSession) prefixIPC(kind, path string, tokens int) (bool, error) {
+func (session *stageSession) prefixIPC(message frame) (frame, error) {
 	_ = session.local.SetDeadline(time.Now().Add(operationTimeout))
-	if err := writeFrame(session.local, frame{Kind: kind, Text: path, Position: tokens}, nil); err != nil {
-		return false, err
+	if err := writeFrame(session.local, message, nil); err != nil {
+		return frame{}, err
 	}
 	reply, _, err := readFrameLimit(session.local, 0)
+	return reply, err
+}
+
+func (session *stageSession) prefixFile(message frame) (bool, error) {
+	reply, err := session.prefixIPC(message)
 	if err != nil {
 		return false, err
 	}
@@ -174,7 +182,7 @@ func copyPrefixInputs(src *os.File, path string) error {
 	return errors.Join(copyErr, dst.Close())
 }
 
-func (c *prefixCache) save(session *stageSession, prefix promptPrefix, rank int) (bool, error) {
+func (c *prefixCache) save(session *stageSession, prefix promptPrefix, rank int, stateBytes int64) (bool, error) {
 	if session.contextLease == nil || session.contextPosition != prefix.Tokens {
 		return false, nil
 	}
@@ -199,9 +207,13 @@ func (c *prefixCache) save(session *stageSession, prefix promptPrefix, rank int)
 		}
 		entry.inputBytes = session.inputBytes
 	}
-	ready, err := session.prefixIPC("prefix_save", filepath.Join(dir, "state.safetensors"), prefix.Tokens)
+	path := filepath.Join(dir, "state.safetensors")
+	ready, err := session.prefixFile(frame{Kind: "prefix_save", Text: path, Position: prefix.Tokens, ArtifactBytes: stateBytes})
 	if err != nil || !ready {
 		return ready, err
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() > stateBytes+prefixFileOverhead {
+		return false, nil
 	}
 	if c.entry != nil {
 		_ = os.RemoveAll(c.entry.dir)
@@ -243,7 +255,7 @@ func (c *prefixCache) load(session *stageSession, prefix promptPrefix, rank int)
 			return false, nil
 		}
 	}
-	ready, err := session.prefixIPC("prefix_load", filepath.Join(entry.dir, "state.safetensors"), prefix.Tokens)
+	ready, err := session.prefixFile(frame{Kind: "prefix_load", Text: filepath.Join(entry.dir, "state.safetensors"), Position: prefix.Tokens})
 	if ready {
 		session.contextPosition = prefix.Tokens
 		if rank != 0 {
@@ -267,18 +279,33 @@ func (s *stageServer) prefixCommand(session *stageSession, stream stageStream, m
 	defer session.workerIO.Unlock()
 	session.inputMu.Lock()
 	defer session.inputMu.Unlock()
-	op := c.load
+	prefix := *message.Prefix
+	save := message.Kind == "prefix_save"
+	stateBytes := int64(legacyPrefixBytes)
 	var needed int64
-	if message.Kind == "prefix_save" {
-		op = c.save
-		needed = prefixStateDisk + session.inputBytes
+	if save {
+		if c.sized {
+			reply, err := session.prefixIPC(frame{Kind: "prefix_size", Position: prefix.Tokens})
+			if err != nil {
+				return err
+			}
+			stateBytes = reply.ArtifactBytes
+			if reply.Kind != "prefix_size" || stateBytes <= 0 || stateBytes > math.MaxInt64-prefixFileOverhead-session.inputBytes {
+				return writePrefixResult(stream, false)
+			}
+		}
+		needed = stateBytes + prefixFileOverhead + session.inputBytes
 	} else if c.entry != nil && s.info.Rank != 0 {
 		needed = c.entry.inputBytes
 	}
 	var ready bool
 	run := func() error {
 		var err error
-		ready, err = op(session, *message.Prefix, s.info.Rank)
+		if save {
+			ready, err = c.save(session, prefix, s.info.Rank, stateBytes)
+		} else {
+			ready, err = c.load(session, prefix, s.info.Rank)
+		}
 		return err
 	}
 	var err error
@@ -293,6 +320,10 @@ func (s *stageServer) prefixCommand(session *stageSession, stream stageStream, m
 	if err != nil {
 		return err
 	}
+	return writePrefixResult(stream, ready)
+}
+
+func writePrefixResult(stream stageStream, ready bool) error {
 	kind := "prefix_miss"
 	if ready {
 		kind = "prefix_ready"

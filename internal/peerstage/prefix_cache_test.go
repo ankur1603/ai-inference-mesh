@@ -17,6 +17,18 @@ import (
 )
 
 func TestPromptPrefixAcrossStageSessions(t *testing.T) {
+	t.Run("large stage fits disk budget", func(t *testing.T) {
+		testPromptPrefixAcrossStageSessions(t, 512<<20, prefixStride*2)
+	})
+	t.Run("large stage exceeds disk budget", func(t *testing.T) {
+		testPromptPrefixAcrossStageSessions(t, 144<<20, 0)
+	})
+}
+
+const largePrefixFixtureBytes = 146 << 20
+
+func testPromptPrefixAcrossStageSessions(t *testing.T, limit int64, extendedHit int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	creds := testQUICCredentials(t)
@@ -27,7 +39,6 @@ func TestPromptPrefixAcrossStageSessions(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	root := filepath.Join(dir, "cache")
-	const limit = 512 << 20
 	checkpoints, err := artifact.OpenStageScratch(ctx, root, limit)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +49,7 @@ func TestPromptPrefixAcrossStageSessions(t *testing.T) {
 	for rank := range 2 {
 		socket := filepath.Join(dir, fmt.Sprintf("%d.sock", rank))
 		info := stageInfo{Bundle: "bundle", Config: "config", Rank: rank, Stages: 2, Layers: 2,
-			Start: rank, End: rank + 1, Hidden: 1, ContextLimit: 8192, PrefixCache: true}
+			Start: rank, End: rank + 1, Hidden: 1, ContextLimit: 8192, PrefixCache: true, PrefixSizing: rank == 0}
 		startPrefixTestWorker(t, socket, info)
 		bound := make(chan string, 1)
 		finished := make(chan error, 1)
@@ -80,7 +91,7 @@ func TestPromptPrefixAcrossStageSessions(t *testing.T) {
 		size int
 	}{
 		{"initial", 0, prefixStride*2 + 6},
-		{"extended", prefixStride * 2, prefixStride*3 + 6},
+		{"extended", extendedHit, prefixStride*3 + 6},
 		{"changed", 0, prefixStride*3 + 6},
 	} {
 		var tokens []inference.Event
@@ -169,17 +180,32 @@ func startPrefixTestWorker(t *testing.T, socket string, info stageInfo) {
 								}
 							}
 						}
+					case "prefix_size":
+						reply = frame{Kind: "prefix_size", ArtifactBytes: largePrefixFixtureBytes}
 					case "prefix_save":
-						if err := os.WriteFile(in.Text, []byte(strconv.Itoa(position)), 0600); err != nil {
+						if info.PrefixSizing && in.ArtifactBytes != largePrefixFixtureBytes {
+							reply.Kind = "prefix_miss"
+							break
+						}
+						if err := os.WriteFile(in.Text, fmt.Appendf(nil, "%04d", position), 0600); err != nil {
+							return
+						}
+						if info.PrefixSizing && os.Truncate(in.Text, largePrefixFixtureBytes) != nil {
 							return
 						}
 						reply.Kind = "prefix_ready"
 					case "prefix_load":
-						state, err := os.ReadFile(in.Text)
+						file, err := os.Open(in.Text)
 						if err != nil {
 							return
 						}
-						position, err = strconv.Atoi(string(state))
+						var state [4]byte
+						_, err = io.ReadFull(file, state[:])
+						_ = file.Close()
+						if err != nil {
+							return
+						}
+						position, err = strconv.Atoi(string(state[:]))
 						if err != nil || position != in.Position {
 							return
 						}

@@ -38,6 +38,7 @@ class Stage:
             "hidden": config["hidden_size"],
             "context_limit": config["max_position_embeddings"],
             "prefix_cache": True,
+            "prefix_sizing": True,
         }
         self.tokenizer = load_tokenizer(directory) if rank == 0 or self.last else None
 
@@ -151,6 +152,13 @@ class Session:
         _ = self.detokenizer.last_segment
         self.completion_tokens = 1
 
+    def prompt_prefix_size(self, position):
+        if self.completion_tokens or not 0 < position < self.stage.info["context_limit"]:
+            return 0
+        if any(cache.offset != position for cache in self.caches):
+            return 0
+        return sum(cache.nbytes for cache in self.caches)
+
     def prompt_prefix(self, message):
         position = message["position"]
         path = Path(message["text"])
@@ -158,7 +166,9 @@ class Session:
             if self.completion_tokens or not 0 < position < self.stage.info["context_limit"]:
                 return False
             if message["kind"] == "prefix_save":
-                if sum(cache.nbytes for cache in self.caches) > 128 << 20:
+                size = self.prompt_prefix_size(position)
+                # Older coordinators reserve for at most 128 MiB of tensor state.
+                if not 0 < size <= message.get("artifact_bytes", 128 << 20):
                     return False
                 save_checkpoint(path, self.caches, self.stage.identity, position, 0, None)
             else:

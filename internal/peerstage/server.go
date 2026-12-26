@@ -123,9 +123,10 @@ func serveWorker(ctx context.Context, address, scratchDir, model string, slots i
 		scratchDir = admission.Scratch.Dir
 	}
 	server.info.PrefixCache = false
+	server.info.PrefixSizing = false // Snapshot sizing is private to the local worker.
 	if info.PrefixCache && admission.Reserve != nil && (!admission.ManagedDisk || admission.Scratch != nil) {
 		if dir, err := os.MkdirTemp(scratchDir, "prompt-prefix-"); err == nil {
-			server.prefixes = &prefixCache{dir: dir, scratch: admission.Scratch}
+			server.prefixes = &prefixCache{dir: dir, scratch: admission.Scratch, sized: info.PrefixSizing}
 			defer server.prefixes.close()
 			server.info.PrefixCache = true
 		}

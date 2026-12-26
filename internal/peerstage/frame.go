@@ -30,6 +30,7 @@ type stageInfo struct {
 	Hidden       int    `json:"hidden"`
 	ContextLimit int    `json:"context_limit"`
 	PrefixCache  bool   `json:"prefix_cache,omitempty"`
+	PrefixSizing bool   `json:"prefix_sizing,omitempty"`
 }
 
 // PeerIdentity is diagnostic metadata returned over authenticated QUIC. The

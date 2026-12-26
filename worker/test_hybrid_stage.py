@@ -188,8 +188,14 @@ class HybridStageTest(unittest.TestCase):
                 frame["kind"] = "forward"
                 frame, payload = request(stream, frame, payload)
             for rank, stream in enumerate(streams):
-                path = str(self.root / f"prefix-{rank}.safetensors")
-                self.assertEqual(request(stream, dict(kind="prefix_save", text=path, position=len(prefix)))[0]["kind"],
+                path = self.root / f"prefix-{rank}.safetensors"
+                info, _ = request(stream, dict(kind="prefix_size", position=len(prefix)))
+                self.assertEqual(info["kind"], "prefix_size")
+                self.assertGreater(info["artifact_bytes"], 0)
+                save = dict(kind="prefix_save", text=str(path), position=len(prefix))
+                self.assertEqual(request(stream, dict(save, artifact_bytes=1))[0]["kind"], "prefix_miss")
+                self.assertFalse(path.exists())
+                self.assertEqual(request(stream, dict(save, artifact_bytes=info["artifact_bytes"]))[0]["kind"],
                                  "prefix_ready")
                 self.assertEqual(request(stream, {"kind": "end"})[0]["kind"], "ended")
                 sock = stack.enter_context(socket.socket(socket.AF_UNIX))
@@ -198,9 +204,9 @@ class HybridStageTest(unittest.TestCase):
                 resumed = stack.enter_context(sock.makefile("rwb"))
                 self.assertEqual(request(resumed, dict(kind="begin", generation=dict(
                     max_tokens=4, temperature=0, top_p=1)))[0]["kind"], "ready")
-                self.assertEqual(request(resumed, dict(kind="prefix_load", text=path, position=2))[0]["kind"],
+                self.assertEqual(request(resumed, dict(kind="prefix_load", text=str(path), position=2))[0]["kind"],
                                  "prefix_miss")
-                self.assertEqual(request(resumed, dict(kind="prefix_load", text=path, position=len(prefix)))[0]["kind"],
+                self.assertEqual(request(resumed, dict(kind="prefix_load", text=str(path), position=len(prefix)))[0]["kind"],
                                  "prefix_ready")
                 streams[rank] = resumed
             for tokens in ([5], [7]):
