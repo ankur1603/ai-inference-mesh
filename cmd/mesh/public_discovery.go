@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	_ "embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"log"
 	"net/http"
@@ -34,6 +35,30 @@ type publicDiscoveryView struct {
 	Tags, Models                                                             []string
 	Details                                                                  cluster.PublicListingDetails
 	Listings                                                                 []cluster.PublicListing
+}
+
+const publicDirectorySettings = "public-directory-url"
+
+func loadPublicDirectory(dir, configured string, override bool) (*meshregistry.Client, error) {
+	if !override {
+		path := filepath.Join(dir, publicDirectorySettings)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		configured = string(data)
+	}
+	if strings.TrimSpace(configured) == "" {
+		return nil, nil
+	}
+	client, err := meshregistry.NewClient(configured)
+	if err != nil && !override {
+		return nil, fmt.Errorf("%s: %w", publicDirectorySettings, err)
+	}
+	return client, err
 }
 
 func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {

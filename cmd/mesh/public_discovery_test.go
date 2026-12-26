@@ -115,3 +115,32 @@ func TestPublicDiscoveryPages(t *testing.T) {
 		t.Fatalf("saved listing details: %+v, %v", saved, err)
 	}
 }
+
+func TestLoadPublicDirectoryDeploymentSetting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, publicDirectorySettings)
+	client, err := loadPublicDirectory(dir, "", false)
+	if err != nil || client != nil {
+		t.Fatalf("missing setting should disable discovery, got %v, %v", client, err)
+	}
+	if err := os.WriteFile(path, []byte("https://directory.example.test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	client, err = loadPublicDirectory(dir, "", false)
+	if err != nil || client == nil {
+		t.Fatalf("saved directory should configure discovery, got %v, %v", client, err)
+	}
+	client, err = loadPublicDirectory(dir, "", true)
+	if err != nil || client != nil {
+		t.Fatalf("empty flag override should disable discovery, got %v, %v", client, err)
+	}
+	if err := os.WriteFile(path, []byte("http://directory.example.test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPublicDirectory(dir, "", false); err == nil {
+		t.Fatal("accepted a saved non-HTTPS directory URL")
+	}
+	if client, err := loadPublicDirectory(dir, "https://override.example.test", true); err != nil || client == nil {
+		t.Fatalf("override should take precedence over the saved URL, got %v, %v", client, err)
+	}
+}

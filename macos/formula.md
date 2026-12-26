@@ -67,6 +67,10 @@ to enabled after factory reset. Quit and reopen Mesh to activate a new version.
 
 The menu shows the running version and flags pending upgrades. Run `mesh-local --version` to see the installed version.
 
+## Public mesh discovery
+
+Set the tenant directory URL once in [the device’s public discovery configuration](../docs/public-discovery.md#run-the-directory). The Homebrew app reuses it when launched after an upgrade.
+
 ## WireGuard grant renewal
 
 Approve the macOS administrator prompt when Mesh first installs the background

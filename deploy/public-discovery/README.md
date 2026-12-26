@@ -46,6 +46,6 @@ terraform -chdir=deploy/public-discovery apply -var-file=/path/to/tenant.tfvars
 terraform -chdir=deploy/public-discovery output -raw public_directory_url
 ```
 
-Set `MESH_PUBLIC_DIRECTORY_URL` to the output URL on each Mesh portal, or use the `mesh portal -public-directory` flag. Open **Discover meshes** on a second device and check an owner-published listing and a purpose search. The WireGuard directory has its own configuration.
+Save the `public_directory_url` output in each portal’s [public discovery deployment setting](../../docs/public-discovery.md#run-the-directory). Open **Discover meshes** on a second device and check an owner-published listing and a purpose search. The WireGuard directory has its own configuration.
 
 The Firestore database has deletion protection and stays in Google Cloud if this Terraform stack is destroyed. To reuse it after removing it from Terraform state, import the existing database into the tenant's state before applying again.

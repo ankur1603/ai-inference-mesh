@@ -8,7 +8,9 @@ Use the [tenant Terraform configuration](../deploy/public-discovery/README.md) t
 
 Build the service from the repository root using `docker/mesh-directory/Dockerfile`. Run it on Cloud Run with public invocation and a service account that can read and write the Firestore database. Set `MESH_DIRECTORY_PROJECT` to the Firestore project. Set `MESH_DIRECTORY_DATABASE` if the database is named. The service uses the Cloud Run service identity and the `public_mesh_listings_v1` collection. Configure a Firestore TTL policy on `expires_at` to reclaim expired records. The service filters out expired entries before TTL deletion. To enable purpose searches, create a collection-scoped Firestore composite index on `public_mesh_listings_v1` with `purpose_tags` in Array contains mode and `visible_until` in Descending mode. Filtering happens before the 100-result limit.
 
-Set `MESH_PUBLIC_DIRECTORY_URL` in the Mesh portal process environment, or launch `mesh portal -public-directory https://your-directory.example`. Use the same directory URL on the owner and browsing devices.
+Save the tenant’s directory URL as a single line in `public-directory-url` inside the portal’s device directory. On macOS the default is `~/Library/Application Support/AI Inference Mesh/device/public-directory-url`. With `MESH_DATA_DIR` set, use `$MESH_DATA_DIR/device/public-directory-url`. With `mesh portal -dir`, use that directory directly. Homebrew upgrades keep this setting with the existing device data.
+
+Use the same directory URL on the owner and browsing devices. Restart Mesh after changing the file and open **Discover meshes** to check it. The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, which takes precedence over the saved URL. To disable discovery for one run, pass `-public-directory=""`; to disable it in the saved configuration, remove or empty the file.
 
 ## Publish and discover
 

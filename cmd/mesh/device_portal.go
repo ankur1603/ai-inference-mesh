@@ -122,14 +122,6 @@ func runDevicePortal(args []string) error {
 		*enrollPort < 1 || *enrollPort > 65535 || *dhtPort == *enrollPort || *peerPort < 0 || *peerPort > 65535 {
 		return errors.New("provide valid distinct discovery and enrollment ports and a valid QUIC port")
 	}
-	var publicDirectory *meshregistry.Client
-	if strings.TrimSpace(*publicDirectoryURL) != "" {
-		configured, err := meshregistry.NewClient(*publicDirectoryURL)
-		if err != nil {
-			return fmt.Errorf("public mesh directory: %w", err)
-		}
-		publicDirectory = configured
-	}
 	var containerQUIC string
 	var containerPort int
 	if *containerPeer != "" {
@@ -155,6 +147,20 @@ func runDevicePortal(args []string) error {
 				}
 			}
 		}
+	}
+
+	directoryOverride := strings.TrimSpace(*publicDirectoryURL) != ""
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "public-directory" {
+			directoryOverride = true
+		}
+	})
+	publicDirectory, err := loadPublicDirectory(*dir, *publicDirectoryURL, directoryOverride)
+	if err != nil {
+		if directoryOverride {
+			return fmt.Errorf("public mesh directory: %w", err)
+		}
+		log.Printf("Public mesh discovery disabled: %v", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
