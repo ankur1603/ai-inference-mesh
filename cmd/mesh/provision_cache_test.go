@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,38 @@ import (
 	"ai-inference-mesh/internal/artifact"
 	"ai-inference-mesh/internal/cluster"
 )
+
+func TestDownloadableCachesHubPlanForRevisionZero(t *testing.T) {
+	cache := t.TempDir()
+	plan := artifact.HubPlan{
+		Version: 1, Repo: "example/model", Revision: strings.Repeat("a", 40), Layers: 1,
+		Stages: []artifact.HubStage{{Rank: 0, Role: "all", Weights: 1}},
+	}
+	_, bundle, err := plan.Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cache, bundle+"-stage-000")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mesh-hub-plan.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var catalog cluster.Catalog
+	catalog.Body.Models = []cluster.Model{{
+		Alias: "test", HubRepo: plan.Repo, HubRevision: plan.Revision, Bundle: bundle, Stages: 1,
+	}}
+	p := provisioner{rank: -1, cache: cache, weights: 1024, disk: 1 << 20, adaptive: true}
+	stages, err := p.downloadable(t.Context(), catalog)
+	if err != nil || len(stages) != 1 || p.hubPlans[bundle].Repo != plan.Repo {
+		t.Fatalf("downloadable returned %d stages, err %v, cached plans %v", len(stages), err, p.hubPlans)
+	}
+}
 
 func TestReplicaPlacementPrefersLocalStageAfterCoverage(t *testing.T) {
 	cache := t.TempDir()

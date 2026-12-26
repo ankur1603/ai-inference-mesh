@@ -257,7 +257,7 @@ func (p *provisioner) preferredNative(weights, state, disk int64) *installedRunt
 }
 
 func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]assignment, error) {
-	if p.hubRevision != cat.Body.Revision {
+	if p.hubPlans == nil || p.hubRevision != cat.Body.Revision {
 		p.hubRevision = cat.Body.Revision
 		p.hubPlans = make(map[string]artifact.HubPlan)
 	}
