@@ -121,6 +121,10 @@ func TestFleetPortalUsesCurrentRecommendations(t *testing.T) {
 	}
 	monitor.latest.Store(&liveFleetReport{
 		Revision: 3, CheckedAt: time.Now(), Names: map[string]string{"host-a": "Owner", "host-b": "Worker"},
+		Coverage: map[string]liveModelPlacement{"alpha": {
+			State: "Ready", Redundancy: "Ready with backup",
+			Stages: []liveStagePlacement{{Rank: 0, State: "Ready", Layers: []int{0, 7}, ReadyHosts: []string{"Owner", "Replica"}}},
+		}},
 		Plan: placement.FleetPlan{Models: []placement.FleetRecommendation{{
 			Alias: "alpha", Status: "prewarm", CurrentRouteReady: true,
 			CurrentStages: []placement.FleetStage{{Rank: 0, Host: "host-a"}},
@@ -136,10 +140,30 @@ func TestFleetPortalUsesCurrentRecommendations(t *testing.T) {
 	response = httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest("GET", "/catalog/placement", nil))
 	page := response.Body.String()
-	if response.Code != 200 || !strings.Contains(page, "Stage 0 · Owner") || !strings.Contains(page, "Stage 0 · Worker") {
+	if response.Code != 200 || !strings.Contains(page, "Stage 0 · layers 0–7") ||
+		!strings.Contains(page, "2 ready hosts") || !strings.Contains(page, "Owner, Replica") ||
+		!strings.Contains(page, "Stage 0 · Worker") {
 		t.Fatalf("placement page does not show both assignments: %d %s", response.Code, page)
 	}
 
+}
+
+func TestLivePlacementCountsDistinctReadyHosts(t *testing.T) {
+	ready := func(id, host, name string) peerstage.PeerAvailability {
+		return peerstage.PeerAvailability{State: "Ready", Identity: &peerstage.PeerIdentity{ID: id, Host: host, Name: name}}
+	}
+	observed := livePlacementCoverage(cluster.Model{}, peerstage.Availability{State: "Ready", Stages: []peerstage.StageAvailability{{
+		Rank: 0, State: "Ready",
+		Peers: []peerstage.PeerAvailability{
+			ready("process-a1", "host-a", "Ash"), ready("process-a2", "host-a", "Ash"),
+			ready("process-b", "host-b", "Owner"), ready("unknown", "", "Unknown host"),
+			{State: "Busy", Identity: &peerstage.PeerIdentity{ID: "process-c", Host: "host-c"}},
+		},
+	}}})
+	stage := observed.Stages[0]
+	if strings.Join(stage.ReadyHosts, ",") != "Ash,Owner" || stage.ReadyUnknownHosts != 1 {
+		t.Fatalf("unexpected ready host coverage: %+v", stage)
+	}
 }
 
 func TestFleetStageChoicesRequireQwenMoECapability(t *testing.T) {

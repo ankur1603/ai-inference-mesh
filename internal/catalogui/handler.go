@@ -47,9 +47,20 @@ func New(dir string, store *cluster.Store, offers ...func(context.Context) []pla
 
 type livePlacementKey struct{}
 
-// WithLivePlacement shows the planning action on a managed owner portal.
-func WithLivePlacement(ctx context.Context) context.Context {
-	return context.WithValue(ctx, livePlacementKey{}, true)
+// LivePlacementModel is an observed catalog route for a pinned checkpoint.
+type LivePlacementModel struct {
+	Alias, Repo, Revision, State, Redundancy string
+	Stages                                   int
+}
+
+type LivePlacementSnapshot struct {
+	Revision uint64
+	Models   []LivePlacementModel
+}
+
+// WithLivePlacement enables placement links and shares the current route snapshot.
+func WithLivePlacement(ctx context.Context, snapshot LivePlacementSnapshot) context.Context {
+	return context.WithValue(ctx, livePlacementKey{}, snapshot)
 }
 
 type catalogView struct {
@@ -205,7 +216,13 @@ func (e editor) render(w http.ResponseWriter, r *http.Request, status int, view 
 		return
 	}
 	view.Name, view.ID, view.Token = desc.Body.Name, desc.Body.ID, e.token
-	view.LivePlacement, _ = r.Context().Value(livePlacementKey{}).(bool)
+	snapshot, hasPlacement := r.Context().Value(livePlacementKey{}).(LivePlacementSnapshot)
+	view.LivePlacement = hasPlacement
+	if hasPlacement && snapshot.Revision == cat.Body.Revision {
+		for i := range view.Previews {
+			view.Previews[i].Live = matchingPlacement(view.Previews[i].Model, snapshot.Models)
+		}
+	}
 	view.Revision, view.Models = cat.Body.Revision, cluster.StagedModels(cat)
 	view.Navigation = ClusterNavigation(r.Context(), desc.Body.Name, "Model catalog", true)
 	var body bytes.Buffer

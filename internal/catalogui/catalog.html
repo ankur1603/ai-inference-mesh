@@ -195,12 +195,19 @@
   {{if .Previews}}
   <div class="section-gap" aria-labelledby="placement-heading">
   <h3 id="placement-heading">Model fit</h3>
-  <p class="hint">This estimate uses current memory offers. Session counts size the cache; actual serving capacity also depends on available slots. Approval uses the catalog’s standard placement policy.</p>
+  <p class="hint">The fresh placement estimate uses spare memory offers and includes the weights and session cache. Approval uses the catalog’s standard placement policy.</p>
   <ul class="catalog-models">
   {{range .Previews}}
     <li class="catalog-model">
       <h3>{{.Model.Repo}}</h3>
       <p>{{.Model.Format}} {{.Model.Architecture}} {{if .Model.Bits}}· {{.Model.Bits}}-bit{{end}} {{if .Model.Layers}}· {{.Model.Layers}} layers · {{if .Model.WorkerContext}}{{.Model.WorkerContext}} planned tokens per session{{end}}{{if .Sessions}} · {{.Sessions}} session{{if ne .Sessions 1}}s{{end}}{{end}}{{end}}</p>
+      {{if .Live}}
+        <h4>Current routes for this checkpoint</h4>
+        <ul>{{range .Live}}<li><strong>{{.Alias}}</strong> · {{.State}} · {{.Stages}} stages{{if .Redundancy}} · {{.Redundancy}}{{end}}</li>{{end}}</ul>
+        <p class="hint">Loaded stages reuse their weights. Mesh checks available context memory and session slots when a request arrives.</p>
+        <p><a href="/catalog/placement">View ready replicas by stage</a></p>
+      {{end}}
+      <h4>Fresh placement</h4>
       {{if .Failure}}<p class="error">{{.Failure}}</p>
       {{else if .Model.Reason}}<p class="muted">{{.Model.Reason}}</p>
       {{else if .Waiting}}<p class="muted">{{.Waiting}}</p>

@@ -17,6 +17,20 @@ func gib(n int64) string { return fmt.Sprintf("%.2f GiB", float64(n)/(1<<30)) }
 type comparison struct {
 	artifact.RoutePreview
 	Failure string
+	Live    []LivePlacementModel
+}
+
+func matchingPlacement(checkpoint artifact.HubInspection, models []LivePlacementModel) []LivePlacementModel {
+	var matches []LivePlacementModel
+	if !artifact.ValidHubRevision(checkpoint.Revision) {
+		return matches
+	}
+	for _, model := range models {
+		if model.Repo == checkpoint.Repo && model.Revision == checkpoint.Revision {
+			matches = append(matches, model)
+		}
+	}
+	return matches
 }
 
 func fitWorkload(v *catalogView) (artifact.FitWorkload, error) {

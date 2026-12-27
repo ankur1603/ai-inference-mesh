@@ -23,10 +23,11 @@ type fleetTarget struct {
 }
 
 type liveFleetReport struct {
-	Revision  uint64              `json:"catalog_revision"`
-	CheckedAt time.Time           `json:"checked_at"`
-	Plan      placement.FleetPlan `json:"plan"`
-	Names     map[string]string   `json:"workers"`
+	Revision  uint64                        `json:"catalog_revision"`
+	CheckedAt time.Time                     `json:"checked_at"`
+	Plan      placement.FleetPlan           `json:"plan"`
+	Names     map[string]string             `json:"workers"`
+	Coverage  map[string]liveModelPlacement `json:"coverage"`
 	targets   map[fleetTarget]string
 	resident  map[fleetTarget]string
 	ready     map[discovery.Stage]map[string]bool
@@ -222,6 +223,7 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 	out := liveFleetReport{
 		Revision: catalog.Body.Revision, Names: names, targets: make(map[fleetTarget]string),
 		resident: make(map[fleetTarget]string), ready: make(map[discovery.Stage]map[string]bool),
+		Coverage: make(map[string]liveModelPlacement, len(catalog.Body.Models)),
 	}
 	models := make([]placement.FleetModel, len(catalog.Body.Models))
 	// Retain one peer per physical host for each cache hit. The worker's
@@ -232,12 +234,14 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 	for i, model := range catalog.Body.Models {
 		group.Go(func() error {
 			coverage := f.inspect(ctx, model)
+			observed := livePlacementCoverage(model, coverage)
 			current := fleetCurrent(model, coverage, hosts)
 			if len(current) == model.Stages && !coverage.Ready() && coverage.State != "Busy" {
 				// Individual ready ranks do not establish a compatible route.
 				current = nil
 			}
 			targets.Lock()
+			out.Coverage[model.Alias] = observed
 			for _, stage := range coverage.Stages {
 				id := discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: stage.Rank}
 				for _, p := range stage.Peers {

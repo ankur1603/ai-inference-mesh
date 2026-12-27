@@ -25,11 +25,25 @@
       <tr>
         <th scope="row">{{.Alias}}</th>
         <td>{{if eq .Status "prewarm"}}Warm replacement{{else if eq .Status "keep"}}Keep serving{{else}}Waiting for capacity or stage data{{end}}</td>
-        <td>{{if .CurrentRouteReady}}Available{{else}}Incomplete{{end}}
+        <td>{{with index $.Report.Coverage .Alias}}
+          <strong>{{.State}}{{if .Stages}} · {{len .Stages}} stages{{end}}</strong>
+          {{if .Redundancy}}<div class="muted">{{.Redundancy}}</div>{{end}}
+          {{range .Stages}}
+          <div>Stage {{.Rank}}{{with .Layers}} · layers {{index . 0}}–{{index . 1}}{{end}}
+            {{if .ReadyHosts}} · {{len .ReadyHosts}} ready {{if eq (len .ReadyHosts) 1}}host{{else}}hosts{{end}}{{else}} · {{.State}}{{end}}
+          </div>
+          {{if .ReadyHosts}}<div class="muted">{{range $i, $host := .ReadyHosts}}{{if $i}}, {{end}}{{$host}}{{end}}</div>{{end}}
+          {{if .ReadyUnknownHosts}}<div class="muted">{{.ReadyUnknownHosts}} ready with unknown host placement</div>{{end}}
+          {{end}}
+          {{else}}{{if .CurrentRouteReady}}Available{{else}}Incomplete{{end}}
           {{range .CurrentStages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}
+          {{end}}
         </td>
         <td>{{.DownloadBytes}}</td>
-        <td>{{range .Stages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}</td>
+        <td>{{if .Stages}}<strong>{{len .Stages}} stages</strong>
+          {{if ne .Status "keep"}}{{range .Stages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}{{end}}
+          {{else}}—{{end}}
+        </td>
       </tr>
     {{else}}<tr><td colspan="5">No models in the catalog.</td></tr>{{end}}
     </tbody>

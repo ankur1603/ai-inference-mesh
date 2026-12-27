@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -67,8 +69,24 @@ func newFleetMonitor(author string, worker workerNode) *fleetMonitor {
 
 func (m *fleetMonitor) editor(editor http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		report := m.latest.Load()
+		catalog, _ := m.current()
+		if report != nil && (report.Revision != catalog.Body.Revision || time.Since(report.CheckedAt) > 2*time.Minute) {
+			report = nil
+		}
 		if r.URL.Path != "/catalog/placement" {
-			editor.ServeHTTP(w, r.WithContext(catalogui.WithLivePlacement(r.Context())))
+			var snapshot catalogui.LivePlacementSnapshot
+			if report != nil {
+				snapshot.Revision = report.Revision
+				for alias, model := range report.Coverage {
+					snapshot.Models = append(snapshot.Models, catalogui.LivePlacementModel{
+						Alias: alias, Repo: model.Repo, Revision: model.Revision, State: model.State,
+						Redundancy: model.Redundancy, Stages: len(model.Stages),
+					})
+				}
+				slices.SortFunc(snapshot.Models, func(a, b catalogui.LivePlacementModel) int { return cmp.Compare(a.Alias, b.Alias) })
+			}
+			editor.ServeHTTP(w, r.WithContext(catalogui.WithLivePlacement(r.Context(), snapshot)))
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -76,12 +94,7 @@ func (m *fleetMonitor) editor(editor http.Handler) http.Handler {
 			Report     *liveFleetReport
 			AutoWarm   bool
 			Navigation catalogui.Navigation
-		}{m.latest.Load(), m.autoWarm, catalogui.ClusterNavigation(r.Context(), "", "Placement plan", true)}
-		catalog, _ := m.current()
-		if view.Report != nil && (view.Report.Revision != catalog.Body.Revision ||
-			time.Since(view.Report.CheckedAt) > 2*time.Minute) {
-			view.Report = nil
-		}
+		}{report, m.autoWarm, catalogui.ClusterNavigation(r.Context(), "", "Placement plan", true)}
 		if r.URL.Query().Get("format") == "json" {
 			w.Header().Set("Content-Type", "application/json")
 			if view.Report == nil {

@@ -53,6 +53,11 @@ type PeerAvailability struct {
 	stage          stageInfo
 }
 
+// LayerRange returns the half-open layer range reported by a staged provider.
+func (p PeerAvailability) LayerRange() (start, end int, ok bool) {
+	return p.stage.Start, p.stage.End, p.stage.End > p.stage.Start
+}
+
 type StatusQuery struct {
 	Model, Bundle string
 	Stages        int

@@ -72,6 +72,36 @@ func TestVariantSelectionRejectsMutableRevision(t *testing.T) {
 	}
 }
 
+func TestFitPreviewSeparatesCurrentRouteFromFreshPlacement(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "author")
+	if _, err := cluster.Create(dir, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	store, err := cluster.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := editor{dir: dir, store: store}
+	rev := strings.Repeat("a", 40)
+	preview := artifact.RoutePreview{Model: artifact.HubInspection{Repo: "org/test", Revision: rev},
+		Waiting: "no complete split fits"}
+	for _, revision := range []uint64{1, 2} {
+		snapshot := LivePlacementSnapshot{Revision: revision, Models: []LivePlacementModel{
+			{Alias: "running-model", Repo: "org/test", Revision: rev, State: "Ready", Stages: 2, Redundancy: "Ready without backup"},
+			{Alias: "other-revision", Repo: "org/test", Revision: strings.Repeat("b", 40)},
+		}}
+		req := httptest.NewRequest(http.MethodPost, "/catalog", nil)
+		req = req.WithContext(WithLivePlacement(req.Context(), snapshot))
+		w := httptest.NewRecorder()
+		e.render(w, req, http.StatusOK, catalogView{AddOpen: true, Previews: []comparison{{RoutePreview: preview}}})
+		body := w.Body.String()
+		if w.Code != http.StatusOK || !strings.Contains(body, "Fresh placement") || !strings.Contains(body, "no complete split fits") ||
+			strings.Contains(body, "running-model") != (revision == 1) || strings.Contains(body, "other-revision") {
+			t.Fatalf("inconsistent placement comparison for report revision %d", revision)
+		}
+	}
+}
+
 func TestFitWorkloadAcceptsLargerContextAndRejectsInvalidInputs(t *testing.T) {
 	workload, err := fitWorkload(&catalogView{FitContext: "131072", FitSessions: "2"})
 	if err != nil || workload.Context != 131072 || workload.Sessions != 2 {
