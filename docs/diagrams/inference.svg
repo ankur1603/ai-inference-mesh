@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 548" font-family="Arial, sans-serif" role="img" aria-labelledby="title desc">
+<title id="title">One request across three laptops</title><desc id="desc">A client on laptop A uses its local requester. A sends activations to B, B to C, and C returns each sampled token to A. Each laptop retains its own stage cache.</desc>
+<defs>
+<marker id="p2458AC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#2458AC" d="M0 0 10 5 0 10Z"/></marker>
+<marker id="p00735F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#00735F" d="M0 0 10 5 0 10Z"/></marker>
+<marker id="p994D0B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#994D0B" d="M0 0 10 5 0 10Z"/></marker>
+</defs>
+<rect x="1" y="1" width="1198" height="546" rx="20" fill="#F6F9FC" stroke="#D8E2EB" stroke-width="1.5"/>
+<text x="35" y="50" font-size="32" font-weight="700" fill="#142D41" text-anchor="start">One request across three laptops</text>
+<rect x="35" y="92" width="332" height="89" rx="14" fill="#E2F5EF" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="201.0" y="126" font-size="23" font-weight="700" fill="#00735F" text-anchor="middle">A  /  Local requester</text>
+<text x="201.0" y="158" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">OpenCode → Mesh API</text>
+<text x="405" y="116" font-size="22" font-weight="700" fill="#2458AC" text-anchor="start">Before prefill</text>
+<text x="405" y="149" font-size="22" font-weight="400" fill="#2458AC" text-anchor="start">Reserve the route in reverse order   C → B → A</text>
+<path d="M201 181V254" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<text x="214" y="214" font-size="20" font-weight="600" fill="#00735F" text-anchor="start">Prompt / token</text>
+<rect x="35" y="257" width="332" height="118" rx="14" fill="#E2F5EF" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="201.0" y="291" font-size="23" font-weight="700" fill="#00735F" text-anchor="middle">A  /  Ingress</text>
+<text x="201.0" y="323" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Layers 0–7</text>
+<text x="201.0" y="352" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Stage-local KV cache</text>
+<path d="M367 315h76" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<text x="405" y="242" font-size="18" font-weight="600" fill="#00735F" text-anchor="middle">Activations</text>
+<rect x="445" y="257" width="332" height="118" rx="14" fill="#E2F5EF" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="611.0" y="291" font-size="23" font-weight="700" fill="#00735F" text-anchor="middle">B  /  Middle</text>
+<text x="611.0" y="323" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Layers 8–15</text>
+<text x="611.0" y="352" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Stage-local KV cache</text>
+<path d="M777 315h76" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<text x="815" y="242" font-size="18" font-weight="600" fill="#00735F" text-anchor="middle">Activations</text>
+<rect x="855" y="257" width="310" height="118" rx="14" fill="#E2F5EF" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="1010.0" y="291" font-size="23" font-weight="700" fill="#00735F" text-anchor="middle">C  /  Output</text>
+<text x="1010.0" y="323" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Layers 16–23</text>
+<text x="1010.0" y="352" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Stage-local KV cache</text>
+<path d="M1010 375V463H17V136H34" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<text x="538" y="452" font-size="21" font-weight="700" fill="#00735F" text-anchor="middle">C samples a token. A streams text and starts the next step.</text>
+<text x="600" y="514" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Illustrative 24-layer split • Each worker loads only its part of the route.</text>
+</svg>

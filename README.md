@@ -2,11 +2,33 @@
 
 Peer-to-peer text inference over Safetensors stages. Workers serve contiguous ranges of transformer layers, and a local requester coordinates each session.
 
-Start with the [detailed cluster architecture](docs/cluster-overview.excalidraw). Its four frames cover cluster creation and trust, peer components, inference routing, and recovery. Public and private clusters can run on a LAN or over the internet. Each cluster signs its own catalog, and peers replicate it.
+## Architecture
 
-Use **Main menu → Open** in [Excalidraw](https://excalidraw.com/) to load a scene. The [private-LAN architecture sketch](docs/architecture.excalidraw) is the earlier design for a trusted peer group.
+An app sends a request to the Mesh API on its own device. The requester finds workers for the selected model and reserves one worker for each stage. The owner controls membership and signs the model catalog. A single device can fill all three roles.
 
-The [v0.7 reference architecture](docs/reference-architecture.excalidraw) recreates the shared-gateway diagram, including its model catalog, cluster manifests, model slots, and operational notes.
+![One mesh with N devices. Peers coordinate membership and stages, workers fetch weights from a model origin, and inference runs between enrolled devices.](docs/diagrams/architecture.svg)
+
+A LAN mesh can run without cloud services. For remote devices, the [mesh-wireguard companion](https://github.com/ankur1603/mesh-wireguard) can join the owner's network. The optional Google Cloud deployment uses separate Cloud Run services for public discovery and WireGuard coordination. Firestore holds listings and short-lived coordination records. Prompts, activations and generated tokens travel over the mesh.
+
+[Explore Cloud Run, Firestore and WireGuard](docs/journeys/networking.md) · [Browse all 33 sequence diagrams](docs/journeys/README.md)
+
+### One request across three laptops
+
+Suppose OpenCode runs on laptop A. For this illustrative 24-layer model, each laptop has eight layers. A reserves the route from C back to A, then sends the prompt through the stages in the opposite direction.
+
+![Laptop A runs ingress, B processes the middle layers and C samples a token. A streams the text to OpenCode and feeds the token into the next step.](docs/diagrams/inference.svg)
+
+Each laptop keeps its own attention cache. If B disconnects, recovery requires a compatible replacement and a usable checkpoint. [Follow the request step by step](docs/user-journey.md).
+
+| I want to… | Sequence diagrams |
+| --- | --- |
+| Start a cluster or join from another device | [Enrollment, public discovery and invitations](docs/journeys/enrollment.md) |
+| Understand which weights a worker downloads | [Model selection, placement and stage caching](docs/journeys/provisioning.md) |
+| Connect an app or coding agent | [Route selection, generation, batching and tools](docs/journeys/inference.md) |
+| Recover after a failure | [Worker loss, network changes and grant renewal](docs/journeys/recovery.md) |
+| Operate a cluster | [Grafana, resource limits and local cleanup](docs/journeys/administration.md) |
+
+For an editable view of cluster trust and routing, open the [four-frame architecture sketch](docs/cluster-overview.excalidraw) in [Excalidraw](https://excalidraw.com/).
 
 Review the [Mesh personal-use license](internal/meshterms/personal-use-license.md) and [acceptable use policy](internal/meshterms/acceptable-use.md) before creating or joining a cluster. It covers cluster participation. Check each model's own license before using it.
 

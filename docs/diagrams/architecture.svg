@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 802" font-family="Arial, sans-serif" role="img" aria-labelledby="title desc">
+<title id="title">One mesh, N devices</title><desc id="desc">The owner signs membership and model policy. A local requester uses a route across workers. Optional Google Cloud services coordinate discovery and tunnels. Workers download their own stages from a model origin.</desc>
+<defs>
+<marker id="p2458AC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#2458AC" d="M0 0 10 5 0 10Z"/></marker>
+<marker id="p00735F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#00735F" d="M0 0 10 5 0 10Z"/></marker>
+<marker id="p994D0B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#994D0B" d="M0 0 10 5 0 10Z"/></marker>
+</defs>
+<rect x="1" y="1" width="1198" height="800" rx="20" fill="#F6F9FC" stroke="#D8E2EB" stroke-width="1.5"/>
+<text x="35" y="50" font-size="32" font-weight="700" fill="#142D41" text-anchor="start">One mesh, N devices</text>
+<path d="M615 41h32" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<text x="657" y="48" font-size="19" font-weight="600" fill="#2458AC" text-anchor="start">Coordination</text>
+<path d="M829 41h32" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<text x="871" y="48" font-size="19" font-weight="600" fill="#00735F" text-anchor="start">Inference</text>
+<path d="M999 41h32" stroke="#994D0B" stroke-width="3" fill="none" marker-end="url(#p994D0B)"/>
+<text x="1041" y="48" font-size="19" font-weight="600" fill="#994D0B" text-anchor="start">Downloads</text>
+<rect x="32" y="82" width="1136" height="170" rx="14" fill="#EAF1FE" stroke="#BDD1F2" stroke-width="1.5"/>
+<text x="52" y="114" font-size="22" font-weight="700" fill="#2458AC" text-anchor="start">Google Cloud  /  optional hosted services</text>
+<rect x="50" y="130" width="394" height="89" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="247.0" y="164" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">Public discovery</text>
+<text x="247.0" y="196" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Cloud Run + Firestore</text>
+<rect x="488" y="130" width="660" height="89" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="818.0" y="164" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">WireGuard coordination</text>
+<text x="818.0" y="196" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Cloud Run gateway → private directory → Firestore</text>
+<path d="M247 252V302" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<path d="M818 252V302" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<rect x="32" y="305" width="1136" height="72" rx="14" fill="#EAF1FE" stroke="#BDD1F2" stroke-width="1.5"/>
+<text x="600" y="336" font-size="22" font-weight="700" fill="#2458AC" text-anchor="middle">Enrolled peers • signed catalog, stage claims and provider discovery</text>
+<text x="600" y="362" font-size="20" font-weight="400" fill="#2458AC" text-anchor="middle">Local network or managed WireGuard via mesh-wireguard</text>
+<path d="M161 377V415" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<path d="M451 377V415" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<path d="M741 377V415" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<path d="M1031 377V415" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<rect x="32" y="418" width="258" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="161.0" y="452" font-size="23" font-weight="700" fill="#142D41" text-anchor="middle">Owner</text>
+<text x="161.0" y="484" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Approves members</text>
+<text x="161.0" y="513" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Signs the catalog</text>
+<rect x="322" y="418" width="258" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="451.0" y="452" font-size="23" font-weight="700" fill="#142D41" text-anchor="middle">Requester</text>
+<text x="451.0" y="484" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Chat or OpenCode</text>
+<text x="451.0" y="513" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Local Mesh API</text>
+<rect x="612" y="418" width="258" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="741.0" y="452" font-size="23" font-weight="700" fill="#142D41" text-anchor="middle">Worker A</text>
+<text x="741.0" y="484" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">First stage</text>
+<text x="741.0" y="513" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Local runtime + KV</text>
+<rect x="902" y="418" width="258" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="1031.0" y="452" font-size="23" font-weight="700" fill="#142D41" text-anchor="middle">Worker N</text>
+<text x="1031.0" y="484" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Final stage</text>
+<text x="1031.0" y="513" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Local runtime + KV</text>
+<path d="M580 475H610" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<path d="M870 475H900" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<path d="M929 536V592H451V538" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<text x="600" y="582" font-size="20" font-weight="700" fill="#00735F" text-anchor="middle">Sampled tokens</text>
+<text x="33" y="573" font-size="20" font-weight="400" fill="#455D71" text-anchor="start">Roles can share a device.</text>
+<text x="33" y="603" font-size="20" font-weight="400" fill="#455D71" text-anchor="start">A route can add middle stages.</text>
+<rect x="32" y="690" width="1136" height="83" rx="14" fill="#FFF3E4" stroke="#EAC9A6" stroke-width="1.5"/>
+<text x="600" y="724" font-size="23" font-weight="700" fill="#994D0B" text-anchor="middle">Model origin • Hugging Face or a prepared stage bundle</text>
+<text x="600" y="754" font-size="20" font-weight="400" fill="#994D0B" text-anchor="middle">Each worker verifies its assigned weights and shared metadata before serving.</text>
+<path d="M1120 690V538" stroke="#994D0B" stroke-width="3" fill="none" marker-end="url(#p994D0B)"/>
+<path d="M780 690V538" stroke="#F6F9FC" stroke-width="10"/>
+<path d="M780 690V538" stroke="#994D0B" stroke-width="3" fill="none" marker-end="url(#p994D0B)"/>
+<text x="986" y="664" font-size="20" font-weight="700" fill="#994D0B" text-anchor="middle">Stage downloads</text>
+</svg>
