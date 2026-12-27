@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 685" font-family="Arial, sans-serif" role="img" aria-labelledby="title desc">
+<title id="title">How devices find one another</title><desc id="desc">Opt-in public discovery and managed WireGuard use different Cloud Run services. The WireGuard gateway calls the private directory using IAM. Enrolled peers carry inference over the network.</desc>
+<defs>
+<marker id="p2458AC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#2458AC" d="M0 0 10 5 0 10Z"/></marker>
+<marker id="p00735F" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#00735F" d="M0 0 10 5 0 10Z"/></marker>
+<marker id="p994D0B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path fill="#994D0B" d="M0 0 10 5 0 10Z"/></marker>
+</defs>
+<rect x="1" y="1" width="1198" height="683" rx="20" fill="#F6F9FC" stroke="#D8E2EB" stroke-width="1.5"/>
+<text x="35" y="50" font-size="32" font-weight="700" fill="#142D41" text-anchor="start">How devices find one another</text>
+<text x="40" y="99" font-size="22" font-weight="700" fill="#142D41" text-anchor="start">On the devices</text>
+<text x="439" y="99" font-size="22" font-weight="700" fill="#2458AC" text-anchor="start">Google Cloud  /  Cloud Run</text>
+<text x="897" y="99" font-size="22" font-weight="700" fill="#2458AC" text-anchor="start">Firestore</text>
+<rect x="34" y="120" width="298" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="183.0" y="154" font-size="23" font-weight="700" fill="#142D41" text-anchor="middle">Mesh portal</text>
+<text x="183.0" y="186" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Owner or applicant</text>
+<text x="183.0" y="215" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Public listing opt-in</text>
+<rect x="434" y="120" width="356" height="118" rx="14" fill="#EAF1FE" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="612.0" y="154" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">Public mesh directory</text>
+<text x="612.0" y="186" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Lists meshes</text>
+<text x="612.0" y="215" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Queues join requests</text>
+<rect x="889" y="120" width="277" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="1027.5" y="154" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">Discovery data</text>
+<text x="1027.5" y="186" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Expiring listings</text>
+<text x="1027.5" y="215" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Requests and invites</text>
+<rect x="34" y="298" width="298" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="183.0" y="332" font-size="23" font-weight="700" fill="#142D41" text-anchor="middle">Managed tunnel</text>
+<text x="183.0" y="364" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Mesh portal +</text>
+<text x="183.0" y="393" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">mesh-wireguard</text>
+<rect x="434" y="298" width="356" height="118" rx="14" fill="#EAF1FE" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="612.0" y="332" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">Grant gateway</text>
+<text x="612.0" y="364" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Public HTTPS entry</text>
+<text x="612.0" y="393" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Signed device requests</text>
+<rect x="434" y="478" width="356" height="118" rx="14" fill="#EAF1FE" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="612.0" y="512" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">Private directory</text>
+<text x="612.0" y="544" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Verifies proofs</text>
+<text x="612.0" y="573" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Stores short-lived state</text>
+<rect x="889" y="478" width="277" height="118" rx="14" fill="#fff" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="1027.5" y="512" font-size="23" font-weight="700" fill="#2458AC" text-anchor="middle">WireGuard data</text>
+<text x="1027.5" y="544" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Leases and nonces</text>
+<text x="1027.5" y="573" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Bootstrap and renewal</text>
+<path d="M332 177H432" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<text x="383" y="165" font-size="18" font-weight="700" fill="#2458AC" text-anchor="middle">HTTPS</text>
+<path d="M332 356H432" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<text x="383" y="344" font-size="18" font-weight="700" fill="#2458AC" text-anchor="middle">HTTPS</text>
+<path d="M790 177H887" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<path d="M790 536H887" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<path d="M612 416V476" stroke="#2458AC" stroke-width="3" fill="none" marker-end="url(#p2458AC)"/>
+<text x="630" y="454" font-size="19" font-weight="700" fill="#2458AC" text-anchor="start">IAM</text>
+<text x="1027" y="335" font-size="21" font-weight="700" fill="#142D41" text-anchor="middle">The owner approves</text>
+<text x="1027" y="364" font-size="21" font-weight="700" fill="#142D41" text-anchor="middle">membership and signs</text>
+<text x="1027" y="393" font-size="21" font-weight="700" fill="#142D41" text-anchor="middle">tunnel grants.</text>
+<path d="M183 416V476" stroke="#00735F" stroke-width="3" fill="none" marker-end="url(#p00735F)"/>
+<rect x="34" y="478" width="298" height="118" rx="14" fill="#E2F5EF" stroke="#CEDAE3" stroke-width="1.5"/>
+<text x="183.0" y="512" font-size="23" font-weight="700" fill="#00735F" text-anchor="middle">Enrolled peers</text>
+<text x="183.0" y="544" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">WireGuard tunnel</text>
+<text x="183.0" y="573" font-size="20" font-weight="400" fill="#455D71" text-anchor="middle">Mesh inference traffic</text>
+<text x="600" y="649" font-size="21" font-weight="400" fill="#455D71" text-anchor="middle">A LAN mesh can use local invitations and peer discovery without these hosted services.</text>
+</svg>
