@@ -99,6 +99,36 @@ func fleetCurrent(model cluster.Model, coverage peerstage.Availability, hosts ma
 	return stages
 }
 
+func fleetSoleReadyHosts(coverage peerstage.Availability, hosts map[string]string) map[int]string {
+	if !coverage.Ready() {
+		return nil
+	}
+	result := make(map[int]string)
+	for _, stage := range coverage.Stages {
+		var sole string
+		ready := false
+		for _, peer := range stage.Peers {
+			if peer.State != "Ready" && peer.State != "Busy" {
+				continue
+			}
+			host := ""
+			if peer.Identity != nil {
+				host = hosts[peer.Identity.ID]
+			}
+			if host == "" || (sole != "" && sole != host) {
+				sole = ""
+				break
+			}
+			sole = host
+			ready = ready || peer.State == "Ready"
+		}
+		if ready && sole != "" {
+			result[stage.Rank] = sole
+		}
+	}
+	return result
+}
+
 func fleetAlternatives(current []placement.FleetStage, choices [][]placement.FleetStage, spare map[string]placement.FleetCapacity) []placement.FleetRoute {
 	const maxChoices = 64
 	// A healthy route can swap one rank per round. An incomplete model
@@ -305,6 +335,7 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 				}
 				targets.Unlock()
 			}
+			input.SoleReadyHosts = fleetSoleReadyHosts(coverage, hosts)
 			input.Candidates = fleetAlternatives(current, choices, spare)
 			models[i] = input
 			return nil

@@ -24,7 +24,7 @@
     {{range .Plan.Models}}
       <tr>
         <th scope="row">{{.Alias}}</th>
-        <td>{{if eq .Status "prewarm"}}Warm replacement{{else if eq .Status "keep"}}Keep serving{{else}}Waiting for capacity or stage data{{end}}</td>
+        <td>{{if eq .Status "prewarm"}}Warm replacement{{else if .Backup}}Warm cached backup{{else if eq .Status "keep"}}Keep serving{{else}}Waiting for capacity or stage data{{end}}</td>
         <td>{{with index $.Report.Coverage .Alias}}
           <strong>{{.State}}{{if .Stages}} · {{len .Stages}} stages{{end}}</strong>
           {{if .Redundancy}}<div class="muted">{{.Redundancy}}</div>{{end}}
@@ -40,7 +40,8 @@
           {{end}}
         </td>
         <td>{{.DownloadBytes}}</td>
-        <td>{{if .Stages}}<strong>{{len .Stages}} stages</strong>
+        <td>{{if .Backup}}{{with .Backup}}<div>Backup for stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}
+          {{else if .Stages}}<strong>{{len .Stages}} stages</strong>
           {{if ne .Status "keep"}}{{range .Stages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}{{end}}
           {{else}}—{{end}}
         </td>

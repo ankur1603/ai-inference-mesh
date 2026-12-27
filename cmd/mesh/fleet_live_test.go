@@ -25,6 +25,7 @@ func TestFleetLiveWarmsOnlyTheCachedModelAndWaitsForReadyReplacement(t *testing.
 	// additional rank, and reports a cache hit only for model alpha.
 	spare := placement.FleetCapacity{MemoryBytes: 2 << 30, CacheBytes: 2 << 30, Sessions: 1}
 	var replacementState string
+	incumbentState := "Busy"
 	inspector := fleetInspector{
 		capacity: func(context.Context) []discovery.CapacityProvider {
 			return []discovery.CapacityProvider{
@@ -39,7 +40,7 @@ func TestFleetLiveWarmsOnlyTheCachedModelAndWaitsForReadyReplacement(t *testing.
 			return nil
 		},
 		inspect: func(_ context.Context, model cluster.Model) peerstage.Availability {
-			first := []peerstage.PeerAvailability{{State: "Busy", Identity: &peerstage.PeerIdentity{ID: "incumbent"}}}
+			first := []peerstage.PeerAvailability{{State: incumbentState, Identity: &peerstage.PeerIdentity{ID: "incumbent"}}}
 			if model.Alias == "alpha" && replacementState != "" {
 				first = append(first, peerstage.PeerAvailability{State: replacementState, Identity: &peerstage.PeerIdentity{ID: "returning"}})
 			}
@@ -105,6 +106,20 @@ func TestFleetLiveWarmsOnlyTheCachedModelAndWaitsForReadyReplacement(t *testing.
 			t.Fatal("did not retire the old rank after the replacement was ready")
 		}
 	}
+
+	incumbentState, replacementState = "Ready", ""
+	report, err = inspector.collect(t.Context(), cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report.Plan.Models[0]
+	if got.Status != "replica" || got.Backup == nil || got.Backup.Rank != 0 ||
+		got.Backup.Host != "host-b" || got.Stages[0].Host != "host-a" {
+		t.Fatalf("expected a backup recommendation for the ready route: %+v", got)
+	}
+	if pending, sent := monitor.warm(t.Context(), cat, report); sent || len(pending) != 0 || warmed != 1 || retired != 1 {
+		t.Fatal("an advisory backup triggered an automatic handoff")
+	}
 }
 
 func TestFleetPortalUsesCurrentRecommendations(t *testing.T) {
@@ -129,6 +144,9 @@ func TestFleetPortalUsesCurrentRecommendations(t *testing.T) {
 			Alias: "alpha", Status: "prewarm", CurrentRouteReady: true,
 			CurrentStages: []placement.FleetStage{{Rank: 0, Host: "host-a"}},
 			Stages:        []placement.FleetStage{{Rank: 0, Host: "host-b"}},
+		}, {
+			Alias: "beta", Status: "replica", CurrentRouteReady: true,
+			Backup: &placement.FleetStage{Rank: 1, Host: "host-b"},
 		}}},
 	})
 	response = httptest.NewRecorder()
@@ -142,10 +160,10 @@ func TestFleetPortalUsesCurrentRecommendations(t *testing.T) {
 	page := response.Body.String()
 	if response.Code != 200 || !strings.Contains(page, "Stage 0 · layers 0–7") ||
 		!strings.Contains(page, "2 ready hosts") || !strings.Contains(page, "Owner, Replica") ||
-		!strings.Contains(page, "Stage 0 · Worker") {
+		!strings.Contains(page, "Stage 0 · Worker") || !strings.Contains(page, "Warm cached backup") ||
+		!strings.Contains(page, "Backup for stage 1 · Worker") {
 		t.Fatalf("placement page does not show both assignments: %d %s", response.Code, page)
 	}
-
 }
 
 func TestLivePlacementCountsDistinctReadyHosts(t *testing.T) {
@@ -180,5 +198,21 @@ func TestFleetStageChoicesRequireQwenMoECapability(t *testing.T) {
 	got, targets := fleetStageChoices(asset, offers, []string{"old", "new"}, "", nil)
 	if len(got) != 1 || got[0].Host != "new-mac" || targets["new-mac"] != "new" || targets["old-mac"] != "" {
 		t.Fatalf("planned a MoE stage on the wrong worker: %+v, targets %v", got, targets)
+	}
+}
+func TestFleetSoleReadyHostsCountsPhysicalHosts(t *testing.T) {
+	peer := func(id, state string) peerstage.PeerAvailability {
+		return peerstage.PeerAvailability{State: state, Identity: &peerstage.PeerIdentity{ID: id}}
+	}
+	hosts := map[string]string{"first": "a", "second": "a", "other": "b"}
+	coverage := peerstage.Availability{State: "Ready", Stages: []peerstage.StageAvailability{
+		{Rank: 0, Peers: []peerstage.PeerAvailability{peer("first", "Ready"), peer("second", "Ready")}},
+		{Rank: 1, Peers: []peerstage.PeerAvailability{peer("first", "Ready"), peer("other", "Ready")}},
+		{Rank: 2, Peers: []peerstage.PeerAvailability{peer("first", "Ready"), peer("other", "Busy")}},
+		{Rank: 3, Peers: []peerstage.PeerAvailability{peer("first", "Ready"), peer("unknown", "Ready")}},
+	}}
+	got := fleetSoleReadyHosts(coverage, hosts)
+	if len(got) != 1 || got[0] != "a" {
+		t.Fatalf("expected only rank 0 to have one confirmed serving host, got %v", got)
 	}
 }

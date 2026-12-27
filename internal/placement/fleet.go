@@ -57,6 +57,8 @@ type FleetModel struct {
 	RankCount  int          `json:"-"`
 	Current    FleetRoute   `json:"current"`
 	Candidates []FleetRoute `json:"candidates"`
+	// SoleReadyHosts records ranks with one confirmed serving host.
+	SoleReadyHosts map[int]string `json:"-"`
 }
 
 type FleetRecommendation struct {
@@ -65,6 +67,7 @@ type FleetRecommendation struct {
 	CurrentRouteReady bool         `json:"current_route_ready"`
 	CurrentStages     []FleetStage `json:"current_stages,omitempty"`
 	Stages            []FleetStage `json:"stages,omitempty"`
+	Backup            *FleetStage  `json:"backup,omitempty"`
 	EstimatedMillis   int64        `json:"estimated_millis,omitempty"`
 	DownloadBytes     int64        `json:"download_bytes"`
 }
@@ -77,19 +80,21 @@ type FleetPlan struct {
 }
 
 type fleetChoice struct {
-	route FleetRoute
-	uses  map[string]FleetCapacity
-	score fleetScore
+	route  FleetRoute
+	backup *FleetStage
+	uses   map[string]FleetCapacity
+	score  fleetScore
 }
 
 type fleetScore struct {
-	covered, replacements, savedHops int
-	download, improvement            int64
+	covered, backups, replacements, savedHops int
+	download, improvement                     int64
 }
 
 func (s fleetScore) add(o fleetScore) fleetScore {
 	return fleetScore{
 		covered: s.covered + o.covered, replacements: s.replacements + o.replacements,
+		backups:   s.backups + o.backups,
 		savedHops: s.savedHops + o.savedHops, download: s.download + o.download,
 		improvement: s.improvement + o.improvement,
 	}
@@ -101,6 +106,9 @@ func (s fleetScore) compare(o fleetScore) int {
 	}
 	if s.download != o.download {
 		return cmp.Compare(o.download, s.download)
+	}
+	if s.backups != o.backups {
+		return cmp.Compare(s.backups, o.backups)
 	}
 	if s.improvement != o.improvement {
 		return cmp.Compare(s.improvement, o.improvement)
@@ -138,6 +146,7 @@ func prepareFleetChoices(model FleetModel, spare map[string]FleetCapacity) ([]fl
 		}
 		c := fleetChoice{route: route, uses: make(map[string]FleetCapacity), score: fleetScore{covered: 1}}
 		seen := make([]bool, model.RankCount)
+		var changed FleetStage
 		for _, s := range route.Stages {
 			if s.Rank < 0 || s.Rank >= model.RankCount || s.Host == "" || seen[s.Rank] ||
 				!s.Additional.valid() || s.DownloadBytes < 0 || s.DownloadBytes > 1<<46 {
@@ -156,9 +165,18 @@ func prepareFleetChoices(model FleetModel, spare map[string]FleetCapacity) ([]fl
 			c.uses[s.Host] = c.uses[s.Host].plus(s.Additional)
 			c.score.download += s.DownloadBytes
 			c.score.replacements++
+			changed = s
 		}
 		if c.score.replacements == 0 {
 			continue
+		}
+		if len(current) == model.RankCount && c.score.replacements == 1 &&
+			changed.DownloadBytes == 0 && changed.Additional.CacheBytes == 0 &&
+			model.SoleReadyHosts[changed.Rank] == current[changed.Rank] {
+			choices = append(choices, fleetChoice{
+				route: model.Current, backup: &changed, uses: c.uses,
+				score: fleetScore{covered: 1, backups: 1},
+			})
 		}
 		if model.Current.EstimatedMillis > 0 && route.EstimatedMillis > 0 && len(current) == model.RankCount {
 			c.score.improvement = model.Current.EstimatedMillis - route.EstimatedMillis
@@ -281,6 +299,11 @@ func PlanFleet(workers []FleetWorker, models []FleetModel) (FleetPlan, error) {
 			if choice.score.replacements > 0 {
 				r.Status = "prewarm"
 			}
+		}
+		if choice.backup != nil {
+			backup := *choice.backup
+			r.Backup = &backup
+			r.Status = "replica"
 		}
 		byRank := func(a, b FleetStage) int { return cmp.Compare(a.Rank, b.Rank) }
 		slices.SortFunc(r.CurrentStages, byRank)

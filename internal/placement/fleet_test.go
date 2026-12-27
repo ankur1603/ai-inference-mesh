@@ -2,6 +2,35 @@ package placement
 
 import "testing"
 
+func TestFleetPrefersCachedBackupAfterRestoringServingRoutes(t *testing.T) {
+	workers := []FleetWorker{{Host: "b", Spare: FleetCapacity{6, 8, 1}}}
+	current := FleetRoute{Stages: []FleetStage{{Rank: 0, Host: "a"}, {Rank: 1, Host: "b"}}}
+	cachedRank := FleetStage{Rank: 0, Host: "b", Additional: FleetCapacity{5, 0, 1}}
+	serving := FleetModel{Alias: "alpha", RankCount: 2, Current: current,
+		SoleReadyHosts: map[int]string{0: "a"},
+		Candidates:     []FleetRoute{{Stages: []FleetStage{cachedRank, current.Stages[1]}}}}
+
+	plan, err := PlanFleet(workers, []FleetModel{serving})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := plan.Models[0]
+	if got.Status != "replica" || got.Backup == nil || *got.Backup != cachedRank ||
+		got.Stages[0] != current.Stages[0] || plan.Remaining[0].Spare != (FleetCapacity{1, 8, 0}) {
+		t.Fatalf("expected cached backup without moving the current rank: %+v", plan)
+	}
+
+	missingRank := FleetStage{Rank: 0, Host: "b", Additional: FleetCapacity{5, 4, 1}, DownloadBytes: 4}
+	missing := FleetModel{Alias: "beta", RankCount: 1, Candidates: []FleetRoute{{Stages: []FleetStage{missingRank}}}}
+	plan, err = PlanFleet(workers, []FleetModel{serving, missing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Models[0].Status != "keep" || plan.Models[0].Backup != nil || plan.Models[1].Status != "prewarm" {
+		t.Fatalf("expected missing route to get the only spare slot: %+v", plan)
+	}
+}
+
 func TestFleetKeepsTwoServingModelsAndFavorsCachedHandoff(t *testing.T) {
 	workers := []FleetWorker{{Host: "returning", Spare: FleetCapacity{6, 8, 1}}}
 	current := FleetRoute{Stages: []FleetStage{{Rank: 0, Host: "old-a"}, {Rank: 1, Host: "old-b"}}, EstimatedMillis: 200}
