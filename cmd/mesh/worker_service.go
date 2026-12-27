@@ -295,6 +295,18 @@ for name in ("load", "unload", "open", "close", "forward"):
 	return true
 }
 
+// Probe the installed script and endpoint ABI together. Old packages keep
+// advertising middle-only placement through the existing profile.
+func (w stageWorker) supportsNativeEndpoints(ctx context.Context) bool {
+	if w.backend != "llama.cpp" || len(w.options) < 2 || w.options[0] != "--library" {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probe, w.python, w.script, "--probe-endpoints", w.options[1]).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "native_endpoints_v1"
+}
+
 func mlxAvailable(ctx context.Context, python, script string) bool {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || python == "" || script == "" {
 		return false

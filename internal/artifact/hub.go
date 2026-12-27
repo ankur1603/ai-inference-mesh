@@ -40,7 +40,7 @@ type HubStage struct {
 }
 
 type HubPlan struct {
-	native                          bool
+	native, nativeEndpoints         bool
 	hosts                           []placement.Offer
 	previewContext, previewSessions int
 	Hybrid                          *HybridLayout `json:"hybrid_text_v1,omitempty"`

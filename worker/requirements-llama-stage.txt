@@ -1,2 +1,4 @@
 gguf==0.19.0
 numpy>=1.26
+transformers==5.27.1
+tokenizers==0.23.3

@@ -181,7 +181,7 @@ func PreviewHubWorkload(ctx context.Context, repo, revision string, offers []pla
 	for i, o := range plan.hosts {
 		stage := plan.Stages[i]
 		disk, weights, download := plan.Sizes(i)
-		memory, scratch := placement.StageCost(o.MiddleOnly(), weights, plan.StateBytes(stage.Start, stage.End))
+		memory, scratch := placement.StageCost(o.Native(), weights, plan.StateBytes(stage.Start, stage.End))
 		out.Route = append(out.Route, RouteStage{
 			Rank: i, Start: stage.Start, Last: stage.End - 1, Host: displayHost(o), Runtime: o.RuntimeName(), OS: o.OS,
 			Download: download, Disk: disk + scratch, Memory: memory, OfferedMemory: o.Memory,

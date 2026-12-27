@@ -114,6 +114,47 @@ func TestRuntimeRoutes(t *testing.T) {
 	}
 }
 
+func TestNativeEndpointRoutes(t *testing.T) {
+	p := HubPlan{native: true, nativeEndpoints: true, Version: HubRangeVersion, KVBytesPerLayer: 1 << 20,
+		Layers: 6, Stages: []HubStage{
+			{Rank: 0, Start: 0, End: 3, Role: "ingress", Tensors: map[string]string{}},
+			{Rank: 1, Start: 3, End: 6, Role: "egress", Tensors: map[string]string{}},
+		}}
+	const size = 60 << 20
+	p.Shards = []File{{Name: "model.safetensors", Size: 6*size + 4096}}
+	for i := range 6 {
+		start := int64(4096 + i*size)
+		p.addTensor(i/3, fmt.Sprintf("model.layers.%d.weight", i), p.Shards[0].Name,
+			hubTensor{DType: "U8", Shape: []int64{size}, Offsets: []int64{start, start + size}})
+	}
+	first, last := modelHost("11", "llama.cpp"), modelHost("12", "llama.cpp")
+	first.NativeEndpoints, last.NativeEndpoints = true, true
+	route, _, err := placeHub(p, []placement.Offer{first, last})
+	if err != nil || len(route.hosts) != 2 || route.hosts[0].MiddleOnly() || route.hosts[1].MiddleOnly() {
+		t.Fatalf("two Windows endpoints: %v, %v", route.hosts, err)
+	}
+	route, _, err = placeHub(p, []placement.Offer{first, modelHost("13", "mlx")})
+	if err != nil || len(route.hosts) != 2 {
+		t.Fatalf("mixed endpoints: %v, %v", route.hosts, err)
+	}
+	weak := modelHost("13", "mlx")
+	weak.Weights = 1
+	route, _, err = placeHub(p, []placement.Offer{weak, first, last})
+	if err != nil || len(route.hosts) != 2 || route.hosts[0].Host == weak.Host || route.hosts[1].Host == weak.Host {
+		t.Fatalf("native endpoints must remain eligible when an undersized MLX worker is present: %v, %v", route.hosts, err)
+	}
+	middle := modelHost("14", "llama.cpp")
+	first.Disk, last.Disk, middle.Disk = 2250<<20, 2250<<20, 2250<<20
+	route, _, err = placeHub(p, []placement.Offer{middle, first, last})
+	if err != nil || len(route.hosts) != 3 || route.hosts[1].Host != middle.Host {
+		t.Fatalf("three Windows ranks with a legacy middle worker: %v, %v", route.hosts, err)
+	}
+	p.nativeEndpoints = false
+	if _, _, err := placeHub(p, []placement.Offer{first, middle, last}); err == nil {
+		t.Fatal("unsupported checkpoint was assigned to native endpoints")
+	}
+}
+
 func TestPublishedMixedLive(t *testing.T) {
 	if os.Getenv("MESH_TEST_VARIANT_METADATA") != "1" {
 		t.Skip("requires Hub metadata")

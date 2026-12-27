@@ -23,9 +23,9 @@ Upgrade all serving workers to a build that advertises Qwen3 MoE support. These 
 
 ### Mixed Mac and Windows routes
 
-MLX workers serve the first and last stages. A probed llama.cpp worker on Windows or Linux can serve standard Qwen3 middle layers from the same published Safetensors revision. It accepts supported floating-point tensors or MLX affine 2-, 4- or 8-bit matrices. The existing native adapter expands selected matrices locally for its temporary stage. The preview includes conservative expansion and scratch space. A published GGUF file cannot be substituted for one stage. No new conversion pipeline is required.
+MLX workers can serve the first and last stages. Upgraded llama.cpp workers on Windows or Linux can also serve those endpoints for supported standard Qwen3 checkpoints. Older llama.cpp workers can still serve middle layers from the same published Safetensors revision. It accepts supported floating-point tensors or MLX affine 2-, 4- or 8-bit matrices. The existing native adapter expands selected matrices locally for its temporary stage. The preview includes conservative expansion and scratch space. A published GGUF file cannot be substituted for one stage. No new conversion pipeline is required.
 
-When two MLX hosts cannot cover the model, the planner also considers compatible native middle workers. A managed MLX worker with two free slots can offer both endpoints around a native middle stage. Each endpoint can use at most half that host’s offered resources during planning. Windows-only offers cannot cover a complete staged route. For Qwen3.5 hybrid models the planner excludes all native middle workers.
+The planner considers compatible native and mixed routes when they fit the offered capacity. A managed MLX worker with two free slots can offer both endpoints around a native middle stage. Each endpoint can use at most half that host’s offered resources during planning. A Windows-only route needs two endpoint-capable workers and enough capacity across the full route. For Qwen3.5 hybrid models the planner excludes all native middle workers.
 
 Automatic placement uses stable capacity ordering and favors fewer stages, then MLX-only layouts at the same stage count. This bounded search can miss a feasible split. A preview neither reserves capacity nor checks actual generation or tool calling.
 
@@ -183,9 +183,9 @@ To exercise cluster creation, invite import, provisioning, status, and chat on o
 .venv/bin/python scripts/test_portal_mlx.py --bundle /path/to/qwen-stage-bundle
 ```
 
-## Qwen3 middle stages with llama.cpp
+## Qwen3 stages with llama.cpp
 
-A llama.cpp stage can join the same approved route as MLX stages. Use the exact same staged Safetensors bundle. The native worker converts its assigned Qwen3 blocks to a temporary GGUF and accepts the same float32 activations over Mesh's stage protocol. It supports standard full-attention Qwen3 and converts MLX affine weights to FP16. Leave tokenization and sampling on the route's MLX endpoints.
+A llama.cpp stage can join the same approved route as MLX stages. Use the exact same staged Safetensors bundle. The native worker converts its assigned Qwen3 blocks to a temporary GGUF and accepts the same float32 activations over Mesh's stage protocol. It supports standard full-attention Qwen3 and converts MLX affine weights to FP16. A compatible native ingress uses the approved tokenizer and chat template. A native egress samples and streams text over the same stage protocol. Automatic native endpoint placement uses supported pinned Hugging Face revisions with a JSON tokenizer.
 
 Run `python3 scripts/install.py --runtime llama.cpp` to install the native library and its Python environment. On Apple Silicon, use `--runtime both` to keep MLX available alongside it. For a manually managed environment, build against a matching llama.cpp and ggml installation (tested with llama.cpp 0.6.0 and ggml 0.26.0):
 
@@ -204,4 +204,4 @@ mesh -cluster-state "$WORKER_STATE" -model-id qwen3 \
   -peer-ca "$MESH_TLS/ca.pem" -peer-cert "$MESH_TLS/worker.pem" -peer-key "$MESH_TLS/worker.key"
 ```
 
-For stages downloaded by a worker, use the artifact cache and budgets above in place of `-stage-root`. Choose an explicit middle rank. On another machine, use the reachable peer listener and discovery addresses for that cluster. The built-in llama.cpp RPC server is separate from this stage worker.
+For stages downloaded by a worker, use the artifact cache and budgets above in place of `-stage-root`. Choose a rank that the installed runtime supports. Legacy native workers require a middle rank. On another machine, use the reachable peer listener and discovery addresses for that cluster. The built-in llama.cpp RPC server is separate from this stage worker.

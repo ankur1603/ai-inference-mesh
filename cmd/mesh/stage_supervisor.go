@@ -112,6 +112,7 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 	if err != nil {
 		return err
 	}
+	p.nativeEndpoints = p.middleOnly && w.supportsNativeEndpoints(ctx)
 	p.hybridText = w.supportsHybrid(ctx)
 	p.qwenMoE = w.supportsQwenMoE(ctx)
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
@@ -612,7 +613,7 @@ func (s *stageSupervisor) reconcileEvicted(ctx context.Context, catalog cluster.
 			digest = model.ArtifactHash
 		}
 		for rank := range model.Stages {
-			if s.plan.middleOnly && (rank == 0 || rank == model.Stages-1) {
+			if s.plan.middleOnly && (!s.plan.nativeEndpoints || model.HubRepo == "") && (rank == 0 || rank == model.Stages-1) {
 				continue
 			}
 			id := discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank}

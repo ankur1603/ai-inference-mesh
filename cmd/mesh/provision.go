@@ -22,29 +22,30 @@ import (
 )
 
 type provisioner struct {
-	native      *installedRuntime // Optional preferred middle adapter alongside MLX.
-	hybridText  bool
-	qwenMoE     bool
-	store       *cluster.Store
-	node        *discovery.Node
-	cache       string
-	disk        int64
-	download    int64
-	adaptive    bool
-	weights     int64
-	alias       string
-	rank        int
-	middleOnly  bool
-	hubRevision uint64
-	hubPlans    map[string]artifact.HubPlan
-	retry       map[discovery.Stage]time.Time
-	cachePolicy artifact.CachePolicy
-	cacheHealth func(error)
-	once        bool
-	exclude     func(discovery.Stage) bool
-	demand      func(discovery.Stage) bool
-	cacheOnly   func(discovery.Stage) bool
-	accept      func(assignment) bool
+	native          *installedRuntime // Optional preferred middle adapter alongside MLX.
+	hybridText      bool
+	qwenMoE         bool
+	store           *cluster.Store
+	node            *discovery.Node
+	cache           string
+	disk            int64
+	download        int64
+	adaptive        bool
+	weights         int64
+	alias           string
+	rank            int
+	middleOnly      bool
+	nativeEndpoints bool
+	hubRevision     uint64
+	hubPlans        map[string]artifact.HubPlan
+	retry           map[discovery.Stage]time.Time
+	cachePolicy     artifact.CachePolicy
+	cacheHealth     func(error)
+	once            bool
+	exclude         func(discovery.Stage) bool
+	demand          func(discovery.Stage) bool
+	cacheOnly       func(discovery.Stage) bool
+	accept          func(assignment) bool
 }
 
 var errNoAssignment = errors.New("no eligible stage assignment")
@@ -328,7 +329,7 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_artifact"})
 					continue
 				}
-				if p.middleOnly && !plan.NativeMiddle(rank) {
+				if p.middleOnly && !plan.NativeStage(rank, p.nativeEndpoints) {
 					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
 					continue
 				}
