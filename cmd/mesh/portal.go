@@ -225,8 +225,13 @@ func meshPages(requester, join, manualJoin, members http.Handler, clusterName st
 	mux.HandleFunc("GET /terms", catalogui.ServeTerms)
 	mux.Handle("/", requester)
 	home := func(w http.ResponseWriter, r *http.Request) {
+		details := r.URL.Path == "/cluster"
+		page := "Clusters"
+		if details {
+			page = "Cluster details"
+		}
 		view := meshHomeView{Cluster: clusterName, Join: join != nil, Members: members != nil, Status: true,
-			Details: r.URL.Path == "/cluster", Navigation: catalogui.PortalNavigation(r.Context(), "Clusters")}
+			Details: details, Navigation: catalogui.PortalNavigation(r.Context(), page)}
 		if pages, ok := requester.(*joinedCatalog); ok {
 			view.Cluster, view.Status = pages.connection()
 			if view.Status {

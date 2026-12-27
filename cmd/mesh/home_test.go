@@ -91,6 +91,12 @@ func TestPortalPagesShareNavigationForTheCurrentRole(t *testing.T) {
 					t.Fatalf("%s returned %d without a navigation menu", path, response.Code)
 				}
 				links = strings.ReplaceAll(links, ` aria-current="page"`, "")
+				if path == "/" {
+					if got := strings.TrimSpace(links); got != `<a href="/terms">Terms and usage</a>` {
+						t.Fatalf("the cluster picker should only show Terms and usage in the menu: %s", links)
+					}
+					continue
+				}
 				if header != "" && links != header {
 					t.Fatalf("%s changed the menu for %s: %s", path, role.name, links)
 				}
