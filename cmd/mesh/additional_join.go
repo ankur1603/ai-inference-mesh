@@ -13,8 +13,10 @@ import (
 )
 
 type membershipRow struct {
-	Key, Name, Role, ID string
-	dir                 string
+	Connection, Approval string
+	Shared, CanShare     bool
+	Key, Name, Role, ID  string
+	dir                  string
 }
 
 func (d *devicePortal) root() string {
@@ -47,6 +49,38 @@ func (d *devicePortal) savedMeshes() []membershipRow {
 		}
 		if strings.HasPrefix(key, "memberships/") && key != "memberships/"+row.ID {
 			return
+		}
+		row.Connection = "Separate connection"
+		if id, err := sharedSelection(dir); err != nil {
+			row.Connection = "Connection needs review"
+		} else if id != "" {
+			row.Connection = "Shared WireGuard"
+			row.Shared = true
+		}
+		if job, err := enrollment.ReadJob(p.joinState()); err == nil {
+			switch job.Status.State {
+			case enrollment.Approved:
+				row.Approval = "Approved"
+			case enrollment.Rejected:
+				row.Approval = "Rejected"
+			default:
+				if !time.Now().Before(job.Invite.Body.Expires) {
+					row.Approval = "Invite expired"
+				} else if job.Submitted {
+					row.Approval = "Awaiting approval"
+				} else {
+					row.Approval = "Invite saved"
+				}
+			}
+			if job.Status.GrantExpires != 0 {
+				expiry := time.Unix(job.Status.GrantExpires, 0)
+				if time.Now().Before(expiry) {
+					row.Approval += " · Grant expires " + expiry.UTC().Format("02 Jan 15:04 UTC")
+				} else {
+					row.Approval += " · Grant expired"
+				}
+			}
+			row.CanShare = job.Invite.Body.WireGuard && job.Status.State == enrollment.Approved && d.sharedService != nil
 		}
 		rows = append(rows, row)
 	}

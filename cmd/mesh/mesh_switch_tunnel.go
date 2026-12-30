@@ -17,6 +17,9 @@ const tunnelSuspendedFile = "tunnel-suspended"
 // Managed VPN services outlive their portal. Record only services we actually
 // suspend, leaving manually stopped and externally managed tunnels alone.
 func (d *devicePortal) switchTunnel(resume bool) error {
+	if d.shared {
+		return nil
+	}
 	marker := filepath.Join(d.dir, tunnelSuspendedFile)
 	if resume {
 		if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {

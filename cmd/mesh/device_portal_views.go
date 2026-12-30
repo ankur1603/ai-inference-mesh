@@ -67,6 +67,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		})
 	}
 	if !d.joinOnly {
+		mux.Handle("POST /cluster/connectivity", d.admin.protect(http.HandlerFunc(d.changeConnectivity)))
 		mux.Handle("GET /create-another", d.admin.protect(http.HandlerFunc(d.serveNewOwner)))
 		mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
 		mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
@@ -93,6 +94,11 @@ func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) 
 	view := d.clusterView(r.Host)
 	view.Navigation = catalogui.PortalNavigation(r.Context(), "Clusters")
 	view.Token = d.token
+	if d.shared {
+		view.Connection = "Shared WireGuard"
+	} else if view.WireGuardIP != "" {
+		view.Connection = "Separate WireGuard"
+	}
 	if !d.joinOnly {
 		for _, m := range d.savedMeshes() {
 			if m.dir != d.dir {
@@ -347,4 +353,35 @@ func (d *devicePortal) serveMembers(w http.ResponseWriter, r *http.Request) {
 	} else {
 		http.NotFound(w, r)
 	}
+}
+
+// Only change inactive profiles. Consent is local and cannot grant a route.
+func (d *devicePortal) changeConnectivity(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if r.ParseForm() != nil || d.token == "" || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
+		http.Error(w, "Reload Clusters before updating connectivity", 403)
+		return
+	}
+	mode := r.PostForm.Get("mode")
+	if mode != "isolated" && (mode != "shared" || r.PostForm.Get("consent") != "yes") {
+		http.Error(w, "Choose a connection mode", 400)
+		return
+	}
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+	for _, row := range d.savedMeshes() {
+		if row.dir == d.dir || row.Key != r.PostForm.Get("mesh") || row.ID != r.PostForm.Get("id") {
+			continue
+		}
+		if mode == "shared" && !row.CanShare {
+			break
+		}
+		if err := d.sharedService.consent(r.Context(), row.dir, row.ID, mode == "shared"); err != nil {
+			http.Error(w, "Could not verify the connection. Your settings have not changed.", 409)
+			return
+		}
+		http.Redirect(w, r, "/", 303)
+		return
+	}
+	http.Error(w, "Choose an eligible inactive mesh", 409)
 }

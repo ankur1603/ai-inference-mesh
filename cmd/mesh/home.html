@@ -48,7 +48,7 @@
         <li class="cluster-row">
           <div class="cluster-row-name">
             <a href="/cluster">{{if .Cluster}}{{.Cluster}}{{else}}Cluster enrollment{{end}}</a>
-            {{if .Role}}<span class="muted">{{.Role}} · Selected</span>{{end}}
+            {{if .Role}}<span class="muted">{{.Role}} · Selected{{if .Connection}} · {{.Connection}}{{end}}</span>{{end}}
           </div>
           {{template "cluster-state" .}}
           <div class="actions">
@@ -60,9 +60,26 @@
         {{end}}
         {{range .Memberships}}
         <li class="cluster-row">
-          <div class="cluster-row-name"><strong>{{.Name}}</strong><span class="muted">{{.Role}}</span></div>
+          <div class="cluster-row-name"><strong>{{.Name}}</strong><span class="muted">{{.Role}} · {{.Connection}}{{if .Approval}} · {{.Approval}}{{end}}</span></div>
           <span class="pill">Saved · Inactive</span>
           <div class="actions">
+            {{if or .CanShare .Shared}}
+            <details><summary>Connection settings</summary>
+              <form method="post" action="/cluster/connectivity">
+                <input type="hidden" name="token" value="{{$.Token}}">
+                <input type="hidden" name="mesh" value="{{.Key}}">
+                <input type="hidden" name="id" value="{{.ID}}">
+                {{if .Shared}}
+                  <p>Switching back uses this mesh’s saved connection and requires valid credentials.</p>
+                  <button name="mode" value="isolated">Use separate connection</button>
+                {{else}}
+                  <p>Sharing a WireGuard key can let different owners recognize your device. Memberships and permissions stay separate. Owner approval is required.</p>
+                  <label><input type="checkbox" name="consent" value="yes" required> Allow this mesh to reuse my device key</label>
+                  <button name="mode" value="shared">Check approval and save</button>
+                {{end}}
+              </form>
+            </details>
+            {{end}}
             <details><summary>Switch mesh</summary>
               <p>Disconnect from the current mesh and activate {{.Name}}.{{if $.Network}} Owner approvals and grant renewals will pause.{{end}}</p>
               <form method="post" action="/cluster/switch">

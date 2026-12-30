@@ -55,6 +55,8 @@ type ownerSettings struct {
 }
 
 type devicePortal struct {
+	sharedService                       *sharedDesktop
+	shared                              bool
 	discoveryURLOverride                bool
 	saveMu                              sync.Mutex
 	profileRoot                         string
@@ -258,7 +260,7 @@ func runDevicePortal(args []string) error {
 		var join, manualJoin http.Handler
 		if d.owner == nil {
 			var tunnel *wgservice.Companion
-			if !d.joinOnly {
+			if !d.joinOnly && !d.shared {
 				tunnel, err = wgservice.Open(*wireGuardCompanion)
 				if err != nil {
 					return nil, nil, fmt.Errorf("open WireGuard companion: %w", err)
