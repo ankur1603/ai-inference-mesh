@@ -37,6 +37,11 @@ func parseMembershipCertificate(data []byte) *x509.Certificate {
 	return cert
 }
 
+func (j *Job) MembershipExpired(now time.Time) bool {
+	cert := parseMembershipCertificate(j.Status.Certificate)
+	return j.Status.State == Approved && cert != nil && !now.Before(cert.NotAfter)
+}
+
 func (j *Job) MembershipRenewalDue(now time.Time) bool {
 	cert := parseMembershipCertificate(j.Status.Certificate)
 	return j.Status.State == Approved && cert != nil && !now.Add(membershipRenewalWindow).Before(cert.NotAfter)

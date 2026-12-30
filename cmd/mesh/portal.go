@@ -178,6 +178,7 @@ type meshHomeView struct {
 	Tools                                                                                clusterToolLinks
 	Serving                                                                              *workerServing
 	WireGuardIP                                                                          string
+	EnrollmentDetail                                                                     string
 }
 
 type clusterControl struct {

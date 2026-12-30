@@ -276,12 +276,11 @@ func (d *devicePortal) homeView() meshHomeView {
 	if joined, err := d.hasJoin(); err != nil {
 		return meshHomeView{Error: "Could not read this device’s cluster profile."}
 	} else if joined {
-		view := meshHomeView{Join: true, Role: "Joined", State: "Enrollment saved", CreateURL: createAnother}
+		view := meshHomeView{Join: true, Role: "Joined", State: "Connecting", CreateURL: createAnother,
+			EnrollmentDetail: "Open enrollment to see what this device is waiting for."}
 		if job, err := enrollment.ReadJob(d.joinState()); err == nil {
 			view.Cluster = job.Name
-			if job.Status.State == enrollment.Pending && time.Now().Before(job.Invite.Body.Expires) {
-				view.State = "Awaiting approval"
-			}
+			view.State, view.EnrollmentDetail = savedEnrollmentState(job, time.Now())
 		}
 		return view
 	}
@@ -289,6 +288,26 @@ func (d *devicePortal) homeView() meshHomeView {
 		createAnother = "/create"
 	}
 	return meshHomeView{CreateURL: createAnother, Join: true}
+}
+
+func savedEnrollmentState(job *enrollment.Job, now time.Time) (string, string) {
+	switch {
+	case job.Status.State == enrollment.Rejected:
+		return "Join declined", "Check enrollment for the owner’s decision."
+	case job.MembershipExpired(now):
+		if len(job.Invite.Body.Bootstrap) != 0 && job.Status.GrantExpires > 0 {
+			return "Credentials expired", "Keep Mesh open. This device can recover through its gateway when the owner is online."
+		}
+		return "Credentials expired", "Open enrollment to apply an updated invite from the owner."
+	case job.Status.State == enrollment.Approved:
+		return "Reconnecting", "Your membership is approved. Open enrollment to check the connection to the owner."
+	case !now.Before(job.Invite.Body.Expires):
+		return "Invite expired", "Ask the owner for a fresh invite and open enrollment to apply it."
+	case job.Status.State == enrollment.Pending:
+		return "Awaiting approval", "Keep Mesh open while the owner reviews your request."
+	default:
+		return "Connecting", "Open enrollment to check the connection to the owner."
+	}
 }
 
 func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) {

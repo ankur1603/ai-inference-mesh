@@ -116,6 +116,13 @@
         {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
       </div>
       {{end}}
+      {{if and .Join (not .Status) .EnrollmentDetail}}
+      <section aria-labelledby="connection-title">
+        <h2 id="connection-title">Connection to the mesh</h2>
+        <p>{{.EnrollmentDetail}}</p>
+        <div class="actions"><a class="button" href="/enroll">View enrollment</a></div>
+      </section>
+      {{end}}
       {{if .WireGuardIP}}<p>WireGuard address <code>{{.WireGuardIP}}</code></p>{{end}}
       {{if .Tools.Coverage}}
       <div class="action-grid">
@@ -213,7 +220,7 @@
       {{end}}
       {{if or .Join .Network}}
       <div class="actions">
-        {{if .Join}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
+        {{if and .Join (or .Status (not .EnrollmentDetail))}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
         {{if and .Network (not .Transitioning)}}<a href="/create#resources">Resource sharing</a><a href="/create#network-settings">Cluster network settings</a>{{end}}
       </div>
       {{end}}
