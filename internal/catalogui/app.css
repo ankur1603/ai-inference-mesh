@@ -139,6 +139,64 @@
   .budget-group:has(input[name="compute"]:not(:checked)) > .compute-resources { display: none; }
   .budget-group .custom-budget { margin-block: .5rem; }
   .budget-group fieldset:has(.choice input[value="custom"]):not(:has(.choice input[value="custom"]:checked)) .custom-budget { display: none; }
+  .discovery-page, .create-page { max-inline-size: 62rem; }
+  .discovery-heading { align-items: center; }
+  .discovery-filters {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, 15rem) auto;
+    align-items: end; gap: .75rem; margin-block-end: 1.3rem;
+  }
+  .discovery-filters input, .discovery-filters select { margin-block-start: .25rem; }
+  .discovery-filters button { min-block-size: 2.9rem; }
+  .discovery-results-heading, .discovery-request {
+    display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .65rem 1rem;
+  }
+  .discovery-results-heading { margin-block: 1.15rem .7rem; }
+  .discovery-results-heading h2 { font-size: 1.15rem; }
+  .discovery-request { margin-block-end: 1rem; }
+  .discovery-results {
+    margin: 0; padding: 0; list-style: none;
+    border: 1px solid var(--line); border-radius: var(--radius);
+    background: var(--surface); box-shadow: var(--shadow);
+  }
+  .discovery-results > li { padding: clamp(1rem, 3vw, 1.45rem); }
+  .discovery-results > li + li { border-block-start: 1px solid var(--line); }
+  .discovery-result-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .7rem 1.25rem; }
+  .discovery-result-copy { display: grid; gap: .45rem; overflow-wrap: anywhere; }
+  .discovery-result-copy h3 { font-size: 1.25rem; }
+  .discovery-result-copy p { color: var(--muted); }
+  .discovery-tags { display: flex; flex-wrap: wrap; gap: .35rem; list-style: none; margin: 0; padding: 0; }
+  .discovery-tags .pill { display: inline-block; text-decoration: none; }
+  .discovery-tags a:hover { text-decoration: underline; }
+  .discovery-join-action { display: grid; align-content: start; justify-items: end; gap: .45rem; }
+  .discovery-result-details { margin-block-start: .85rem; font-size: .92rem; }
+  .discovery-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .65rem 1rem; margin-block: .8rem; }
+  .discovery-detail-grid h4 { margin: 0 0 .35rem; }
+  .discovery-detail-grid ul { margin: 0; padding-inline-start: 1.15rem; overflow-wrap: anywhere; }
+  .discovery-result-details code { overflow-wrap: anywhere; }
+  .discovery-state > a, .discovery-limit { margin-block-start: .65rem; }
+  .discovery-settings { margin-block-start: 1.25rem; padding-block: .8rem; }
+  .discovery-settings-form { display: grid; gap: .45rem; max-inline-size: 33rem; margin-block-start: .85rem; }
+  .discovery-settings-form button { margin-block-start: .35rem; }
+  .cluster-create-form { display: grid; gap: 1rem; }
+  .cluster-create-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+  .cluster-create-grid .create-fields { display: grid; gap: .75rem; }
+  .cluster-create-grid .create-fields h2 { margin: 0; }
+  .cluster-create-grid .create-fields [hidden], .create-advanced[hidden] { display: none; }
+  .create-fields > :is(select, .details) { margin-block-start: -.45rem; }
+  .create-fields details > :not(summary), .create-advanced > :not(summary) { margin-block-start: .6rem; }
+  .create-fields details summary, .create-advanced summary { font-size: .94rem; }
+  .create-advanced { padding-block: .85rem; }
+  .create-advanced > .budget-group { max-inline-size: 40rem; }
+  .create-advanced > :is(input, label) { max-inline-size: 28rem; }
+  .create-submit { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; }
+  .create-submit > :not(.actions) { flex: 1 1 17rem; margin: 0; }
+  @media (max-width: 42rem) {
+    .cluster-create-grid, .discovery-result-main { grid-template-columns: minmax(0, 1fr); }
+    .discovery-join-action { justify-items: start; }
+  }
+  @media (max-width: 36rem) {
+    .discovery-filters { grid-template-columns: minmax(0, 1fr); }
+  }
   .members-page { max-inline-size: 62rem; }
   .members-page > :is(.heading, .breadcrumbs) { margin-block-end: .15rem; }
   .members-invite { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1rem; }

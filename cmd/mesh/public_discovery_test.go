@@ -82,15 +82,25 @@ func TestPublicDiscoveryPages(t *testing.T) {
 	if result.Code != http.StatusOK || !strings.Contains(result.Body.String(), "&lt;Example mesh&gt;") ||
 		!strings.Contains(result.Body.String(), "Import an invite") ||
 		!strings.Contains(result.Body.String(), "Review Go changes") ||
-		!strings.Contains(result.Body.String(), "Accepting new members by invite") ||
+		!strings.Contains(result.Body.String(), "Accepting members") ||
 		!strings.Contains(result.Body.String(), "4096 MiB model weight memory") ||
 		!strings.Contains(result.Body.String(), `/discover?purpose=Coding`) ||
 		!strings.Contains(result.Body.String(), `test-model <span class="pill">Coding`) {
 		t.Fatalf("unexpected discovery response %d: %s", result.Code, result.Body)
 	}
 	if result := req(http.MethodGet, "/discover?purpose=Translation", ""); result.Code != http.StatusOK ||
-		!strings.Contains(result.Body.String(), "No public meshes match Translation") {
+		!strings.Contains(result.Body.String(), "No meshes match your search") {
 		t.Fatalf("unexpected empty filter response %d: %s", result.Code, result.Body)
+	}
+	if result := req(http.MethodGet, "/discover?q=example&purpose=Coding", ""); result.Code != http.StatusOK ||
+		!strings.Contains(result.Body.String(), "&lt;Example mesh&gt;") ||
+		!strings.Contains(result.Body.String(), "/discover?purpose=Coding&amp;q=example") {
+		t.Fatalf("search did not preserve the matched listing and filters: %d", result.Code)
+	}
+	if result := req(http.MethodGet, "/discover?q=unmatched", ""); result.Code != http.StatusOK ||
+		!strings.Contains(result.Body.String(), "No meshes match your search") ||
+		strings.Contains(result.Body.String(), "&lt;Example mesh&gt;") {
+		t.Fatalf("search rendered a nonmatching listing: %d", result.Code)
 	}
 	d.owner = &ownerSettings{Name: "Example mesh", Mode: "private"}
 	if result := req(http.MethodPost, "/cluster/discovery", d.token); result.Code != http.StatusNotFound {

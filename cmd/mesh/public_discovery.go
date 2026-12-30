@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,17 +28,28 @@ var publicDiscoveryHTML string
 var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
-	DirectoryURL                                                             string
-	CanConfigure, DirectorySaved                                             bool
-	Navigation                                                               catalogui.Navigation
-	Owner, Configured, CanImport, AtLimit, Enabled, WithdrawPending, Running bool
-	CanPublicJoin, HasPublicJoin, ManagedTunnel                              bool
-	PublicJoinPool                                                           string
-	PublicJoinLimit                                                          int
-	Name, Token, Error, PublishedUntil, Purpose                              string
-	Tags, Models                                                             []string
-	Details                                                                  cluster.PublicListingDetails
-	Listings                                                                 []cluster.PublicListing
+	DirectoryURL                                                      string
+	CanConfigure, DirectorySaved                                      bool
+	Navigation                                                        catalogui.Navigation
+	Owner, Configured, AtLimit, Enabled, WithdrawPending, Running     bool
+	CanPublicJoin, HasPublicJoin, ManagedTunnel, DirectoryUnavailable bool
+	PublicJoinPool                                                    string
+	PublicJoinLimit                                                   int
+	Name, Token, Error, PublishedUntil, Purpose, Query, InviteURL     string
+	Tags, Models                                                      []string
+	Details                                                           cluster.PublicListingDetails
+	Listings                                                          []cluster.PublicListing
+}
+
+func (v publicDiscoveryView) SearchURL(purpose string) string {
+	query := url.Values{}
+	if v.Query != "" {
+		query.Set("q", v.Query)
+	}
+	if purpose != "" {
+		query.Set("purpose", purpose)
+	}
+	return (&url.URL{Path: "/discover", RawQuery: query.Encode()}).String()
 }
 
 const publicDirectorySettings = "public-directory-url"
@@ -74,7 +86,10 @@ func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 }
 
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
-	view := publicDiscoveryView{Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(), Purpose: r.URL.Query().Get("purpose")}
+	view := publicDiscoveryView{
+		Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(),
+		Purpose: r.URL.Query().Get("purpose"), Query: strings.TrimSpace(r.URL.Query().Get("q")),
+	}
 	view.CanConfigure = !d.joinOnly && !d.discoveryURLOverride
 	if view.CanConfigure {
 		view.Token = d.token
@@ -84,11 +99,17 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.mu.Lock()
-	view.CanImport = d.owner == nil
+	owner := d.owner != nil
 	d.mu.Unlock()
-	if view.CanImport && d.canJoinPublic {
-		joined, _ := d.hasJoin()
-		view.CanPublicJoin = !joined
+	joined, joinErr := d.hasJoin()
+	switch {
+	case !d.joinOnly && (owner || joined):
+		view.InviteURL = "/join-worker"
+	case !owner && joinErr == nil && !joined:
+		view.InviteURL = "/enroll"
+	}
+	if !owner && d.canJoinPublic && joinErr == nil && !joined {
+		view.CanPublicJoin = true
 		_, err := os.Stat(filepath.Join(d.dir, "public-join-attempt.json"))
 		view.HasPublicJoin = view.CanPublicJoin && err == nil
 	}
@@ -100,12 +121,19 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := d.publicDirectory.List(r.Context(), view.Purpose)
 		if err != nil {
-			view.Error = "The public mesh directory is temporarily unavailable."
+			view.DirectoryUnavailable = true
+			view.Error = "Mesh couldn’t reach the public directory. Try again in a moment."
 			renderPublicDiscovery(w, r, http.StatusBadGateway, view)
 			return
 		}
-		view.Listings = items
 		view.AtLimit = len(items) == meshregistry.PageLimit
+		if view.Query != "" {
+			query := strings.ToLower(view.Query)
+			items = slices.DeleteFunc(items, func(item cluster.PublicListing) bool {
+				return !strings.Contains(strings.ToLower(item.Body.Name), query)
+			})
+		}
+		view.Listings = items
 	}
 	renderPublicDiscovery(w, r, http.StatusOK, view)
 }

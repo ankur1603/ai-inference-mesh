@@ -8,15 +8,24 @@
 <script src="/create/network.js" defer></script>
 </head>
 <body>
-{{template "shell" .Navigation}}<main id="main">
+{{template "shell" .Navigation}}<main id="main" class="mesh-home create-page">
 <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span>{{if .Saved}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{if .Saved}}Settings{{else}}Create cluster{{end}}</span></nav>
 
-<h1>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}}</h1>
+<header class="heading">
+  <div>
+    <h1>{{if .Saved}}Cluster settings{{else}}Create a cluster{{end}}</h1>
+    {{if .Saved}}<p>{{.Name}}</p>{{end}}
+  </div>
+</header>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .GrantPolicySaved}}<p class="notice" role="status">Grant policy saved. Existing devices use it at their next renewal.</p>{{end}}
 {{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
-{{if .Starting}}<p role="status">Starting {{.Name}}…</p>
+{{if .Starting}}
+<section class="create-starting">
+  <h2 role="status">Starting {{.Name}}…</h2>
+  <p>{{if .ManagedTunnel}}If macOS asks to install the WireGuard background service, approve the prompt to continue.{{else}}Keep Mesh open while it starts the cluster.{{end}}</p>
+</section>
 {{else if .Saved}}
   <form class="wide section-gap" id="network-settings" action="/create" method="post">
     <h2>Network</h2>
@@ -61,26 +70,44 @@
     <button type="submit">Save resource limits</button>
   </form>
 {{else if not .Joined}}
-  <form class="wide" action="/create" method="post">
+  <form class="cluster-create-form" action="/create" method="post" data-create-flow>
     <input type="hidden" name="token" value="{{.Token}}">
-    <label for="name">Cluster name</label>
-    <input id="name" name="name" maxlength="80" value="{{.Name}}" required>
-    <label for="mode">Who can join</label>
-    <select id="mode" name="mode">
-      <option value="private" {{if eq .Mode "private"}}selected{{end}}>Private · Approve each request</option>
-      <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Automatically approve holders of the invite</option>
-    </select>
-    {{template "peer-address" .}}
-    <details class="details"{{if .WireGuard}} open{{end}}>
-      <summary>Advanced settings · WireGuard directory (optional)</summary>
-      <p class="hint">A backup URL is optional. Only existing tunnels need a manually entered authority key.</p>
+    <div class="cluster-create-grid">
+      <section class="create-fields" aria-labelledby="cluster-basics">
+        <h2 id="cluster-basics">Cluster details</h2>
+        <div class="field">
+          <label for="name">Cluster name</label>
+          <input id="name" name="name" maxlength="80" value="{{.Name}}" placeholder="e.g. Home lab" required>
+        </div>
+        <div class="field">
+          <label for="mode">Who can join</label>
+          <select id="mode" name="mode" aria-describedby="membership-help">
+            <option value="private" {{if eq .Mode "private"}}selected{{end}}>Private · Approve each request</option>
+            <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Approve invite holders automatically</option>
+          </select>
+          <p class="hint" id="membership-help">You can share invites after the cluster starts. Listing a public cluster in Discover meshes is a separate choice.</p>
+        </div>
+      </section>
+      <section class="create-fields" aria-labelledby="cluster-connection">
+        <h2 id="cluster-connection">Device connection</h2>
+        {{template "peer-address" .}}
+      </section>
+    </div>
+    <details class="panel create-advanced"{{if .Error}} open{{end}}>
+      <summary>Resource limits</summary>
+      {{template "worker-resources" .Resources}}
+    </details>
+    <details class="panel create-advanced" data-advanced-directory{{if and .WireGuard (not .ManagedTunnel)}} open{{end}}>
+      <summary>Advanced settings · WireGuard directory</summary>
+      <p class="hint">Set a backup URL if you have one. Enter a public key only when using an existing tunnel.</p>
       {{template "directory-fields" .}}
     </details>
-    {{template "worker-resources" .Resources}}
-    {{template "terms-note"}}
-    <button type="submit">Create cluster</button>
+    <div class="create-submit">
+      {{template "terms-note"}}
+      <div class="actions"><button type="submit">Create cluster</button><a class="button secondary" href="/">Cancel</a></div>
+    </div>
   </form>
-  {{if .Managed}}<p class="home-settings"><a href="/new">Create a local cluster with Grafana</a></p>{{end}}
+  {{if .Managed}}<p class="home-settings"><a href="/new">Create a local demo with Grafana</a></p>{{end}}
 {{end}}
 {{define "directory-fields"}}
   {{if .Saved}}{{template "directory-origin" .Directory}}{{end}}
@@ -98,12 +125,12 @@
 {{end}}
 {{define "peer-address"}}
   <label for="network">How devices connect</label>
-  <select id="network" name="network">
-    <option value="lan" {{if not (or .WireGuard .ManagedTunnel)}}selected{{end}}>Local network (LAN)</option>
-    {{if .CanManageTunnel}}<option value="managed" {{if .ManagedTunnel}}selected{{end}}>WireGuard · Set up automatically</option>{{end}}
-    <option value="wireguard" {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
+  <select id="network" name="network" aria-describedby="network-help">
+    <option value="lan" data-hint="Use this when your devices are on the same local network." {{if not (or .WireGuard .ManagedTunnel)}}selected{{end}}>Local network (LAN)</option>
+    {{if .CanManageTunnel}}<option value="managed" data-hint="Use this for devices on different networks. macOS may ask for administrator approval to install the background tunnel." {{if .ManagedTunnel}}selected{{end}}>WireGuard · Set up automatically</option>{{end}}
+    <option value="wireguard" data-hint="Start the existing tunnel on this device, then enter its WireGuard IPv4 address." {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
   </select>
-  {{if .CanManageTunnel}}<p class="hint">Choose WireGuard for devices on different networks. Automatic setup may ask for local administrator approval to install the background tunnel.</p>{{end}}
+  <p class="hint" id="network-help">{{if .ManagedTunnel}}Use this for devices on different networks. macOS may ask for administrator approval to install the background tunnel.{{else if .WireGuard}}Start the existing tunnel on this device, then enter its WireGuard IPv4 address.{{else}}Use this when your devices are on the same local network.{{end}}</p>
   {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey)) .Directory.Configured}}
   <details class="details" data-directory-fields{{if or .WireGuard .ManagedTunnel .Error}} open{{end}}>
     <summary>WireGuard directory</summary>
