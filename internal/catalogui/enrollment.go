@@ -56,7 +56,8 @@ type enrollmentView struct {
 	CanEnableRecovery                         bool
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
-	NextStep                                  string
+	NextStep, ActionBy                        string
+	Joined                                    bool
 	ClusterID                                 string
 	Resources                                 resourceView
 	Directory                                 cluster.WireGuardDirectory
@@ -168,6 +169,7 @@ func describeInstalledGrant(view *enrollmentView, waitingForOwner bool) {
 		return
 	}
 	view.Status = "WireGuard grant installed"
+	view.ActionBy = "Cluster owner"
 	view.NextStep = "Waiting for the cluster owner’s enrollment connection. Keep Mesh open. There’s no need to import the invite again."
 	view.Error = ""
 	view.Waiting = true
@@ -610,30 +612,39 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		switch job.Status.State {
 		case enrollment.Rejected:
 			view.Status = "Join request declined"
+			view.ActionBy, view.NextStep = "You", "Ask the owner for a new invite if you still want to join."
 		case enrollment.Approved:
 			view.CanRefresh = true
 			view.Resources.WorkerResources = job.Resources()
 			view.Status = "Approved · Installing credentials"
-			view.NextStep = j.membershipNotice
 			view.Waiting = !j.started
+			view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it installs your credentials."
+			if j.membershipNotice != "" {
+				view.ActionBy, view.NextStep = "Cluster owner", j.membershipNotice
+			}
 			if j.waitingForTunnel {
 				view.Status, view.Waiting = "Waiting for WireGuard", true
+				view.ActionBy, view.NextStep = "You", "Check the tunnel controls below and start the tunnel if it is stopped."
 			} else if j.restart {
 				view.Status, view.Waiting = "Updating cluster connection", true
+				view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it reconnects."
 			} else if j.started && j.err == "" {
-				view.Status = "Joined"
+				view.Status, view.Joined = "Joined", true
+				view.ActionBy, view.NextStep = "", ""
 				if j.worker != nil && view.Resources.WeightsMiB > 0 {
 					view.Status += " · Worker running"
 				}
 			}
 		case enrollment.Pending:
 			view.Status, view.Waiting = "Waiting for owner approval", true
-			view.NextStep = "Ask the cluster owner to review this device’s request."
+			view.ActionBy, view.NextStep = "Cluster owner", "The owner can review this device in the Approvals inbox."
 		default:
 			view.Status, view.Waiting = "Connecting to the cluster", !view.CanJoin
+			view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it contacts the owner and submits your request."
 		}
 		if expired {
-			view.Status, view.Waiting = "Invitation expired · Import a new invite", false
+			view.Status, view.Waiting = "Invitation expired", false
+			view.ActionBy, view.NextStep = "You", "Ask the owner for a fresh invite and import it below."
 		}
 	}
 	setup, available := j.tunnelSetup()
@@ -673,24 +684,25 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			switch {
 			case retry:
 				view.Status = "WireGuard setup needs attention"
+				view.ActionBy, view.NextStep = "You", "Review the WireGuard message below, then retry setup."
 				view.Waiting = false
 			case view.Tunnel.PublicKey == "":
 				view.Status = "Preparing this device"
-				view.NextStep = "Keep Mesh open while it creates this device’s signing key."
+				view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it creates this device’s signing key."
 			case bootstrapMessage != "" && publicJoin:
 				view.Status = "Approved · Waiting for WireGuard grant"
-				view.NextStep = "Keep Mesh open. Setup continues when the owner delivers the grant."
+				view.ActionBy, view.NextStep = "Cluster owner", "Keep Mesh open. Setup continues when the owner delivers the grant."
 			case bootstrapMessage != "":
 				view.Status = "Waiting for owner approval"
-				view.NextStep = "Ask the cluster owner to review this device’s request. Compare the signing key below."
+				view.ActionBy, view.NextStep = "Cluster owner", "The owner can review this device in the Approvals inbox. Compare the signing key below."
 			default:
 				view.Status = "Setting up WireGuard"
-				view.NextStep = "Approve the macOS administrator prompt if it appears. Mesh continues enrollment automatically."
+				view.ActionBy, view.NextStep = "Mesh", "If an administrator prompt appears, approve it to continue setup."
 			}
 		}
 		if view.WireGuard && !bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Running && view.Status == "Connecting to the cluster" {
 			view.Status = "Waiting for WireGuard"
-			view.NextStep = "Start the tunnel using the controls below so Mesh can submit the join request."
+			view.ActionBy, view.NextStep = "You", "Start the tunnel using the controls below so Mesh can submit the join request."
 		}
 	}
 	view.Waiting = view.Waiting || view.Tunnel.Busy

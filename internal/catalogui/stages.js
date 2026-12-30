@@ -27,7 +27,7 @@
     const known = downloading && total > 0 && bytes <= total;
     const detail = [];
     if (known) detail.push(size(bytes + reused) + " of ~" + size(total + reused) + " · " +
-      Math.min(99, Math.floor(100 * (bytes + reused) / (total + reused))) + "%");
+      Math.floor(100 * (bytes + reused) / (total + reused)) + "%");
     else if (bytes || reused) detail.push(size(bytes + reused) + " downloaded");
     if (known) detail.push(size(total - bytes) + " remaining");
     if (reused) detail.push(size(reused) + " reused from verified cache");
@@ -38,7 +38,7 @@
     if (detail.length) line.append(element("p", detail.join(" · "), "hint"));
     if (downloading && !stale) {
       const bar = element("progress");
-      bar.setAttribute("aria-label", worker + " stage download");
+      bar.setAttribute("aria-label", worker + " stage " + s.rank + " download");
       if (known) { bar.max = total + reused; bar.value = bytes + reused; }
       line.append(bar);
     }
@@ -88,6 +88,7 @@
     if (modelState && pending.some(node => node.querySelector("[data-stage-label][hidden]"))) {
       modelState.textContent = "Preparing model";
     }
+    const focused = box.contains(document.activeElement);
     if (summary) {
       const link = element("a", "Stage details");
       link.href = "/catalog/status?page=" + box.dataset.page + "#model-" + encodeURIComponent(name);
@@ -110,14 +111,17 @@
         return row;
       });
       const warning = model.querySelector(".stage-warning");
-      if (!box.contains(document.activeElement)) box.replaceChildren(...rows, ...(warning ? [warning] : []), link);
-    } else if (!box.contains(document.activeElement)) {
+      const readyActions = model.querySelector("[data-ready-actions]");
+      if (!focused) {
+        box.replaceChildren(...rows, ...(warning ? [warning] : []), ...(readyActions ? [readyActions] : []), link);
+      }
+    } else if (!focused) {
       const expanded = [...box.querySelectorAll("details")].map(node => node.open);
       model.querySelectorAll("details").forEach((node, i) => { node.open = !!expanded[i]; });
       box.replaceChildren(...model.childNodes);
     }
     return {
-      pending: pending.length > 0,
+      pending: focused || pending.length > 0,
       active: pending.some(node => node.querySelector("progress, [data-stage-label][hidden]"))
     };
   }

@@ -34,7 +34,7 @@ func TestConnectivitySeparatesReachabilityFromReadiness(t *testing.T) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"Open chat →", "Manage catalog", "/debug/stage-history"} {
+	for _, forbidden := range []string{"Open chat →", "Try a prompt", "Connect OpenCode", "Manage catalog", "/debug/stage-history"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("unexpected %q", forbidden)
 		}
@@ -56,5 +56,29 @@ func TestStageMapGroupsLargeProviderLists(t *testing.T) {
 	if response.Code != http.StatusOK || strings.Count(graph, "data-stage-link") != 1 ||
 		!strings.Contains(graph, "1000 ready") || strings.Contains(graph, "worker-") {
 		t.Fatal("overview should contain one stage link and summarize its providers")
+	}
+}
+
+func TestReadyModelHasFirstInferenceActions(t *testing.T) {
+	status := NewStaticStatus("Sample Mesh", peerstage.PeerIdentity{Name: "Requester"}, func(context.Context) peerstage.Availability {
+		return peerstage.Availability{Model: "coding", State: "Ready", Stages: []peerstage.StageAvailability{{Rank: 0, State: "Ready"}}}
+	})
+	for _, test := range []struct {
+		path string
+		want []string
+	}{
+		{"/catalog/status", []string{"Try a prompt", "Connect OpenCode", "model=coding#connect-opencode"}},
+		{"/catalog/status?view=chat&model=coding", []string{"Use a sample prompt", "Connect OpenCode 1.x", "data-opencode-config", `value="coding" selected`}},
+	} {
+		response := httptest.NewRecorder()
+		status.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s returned %d", test.path, response.Code)
+		}
+		for _, want := range test.want {
+			if !strings.Contains(response.Body.String(), want) {
+				t.Errorf("%s missing %q", test.path, want)
+			}
+		}
 	}
 }

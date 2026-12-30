@@ -103,7 +103,7 @@
     {{if .CanManageTunnel}}<option value="managed" {{if .ManagedTunnel}}selected{{end}}>WireGuard · Set up automatically</option>{{end}}
     <option value="wireguard" {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
   </select>
-  {{if .CanManageTunnel}}<p class="hint">Choose WireGuard for devices on different networks.</p>{{end}}
+  {{if .CanManageTunnel}}<p class="hint">Choose WireGuard for devices on different networks. Automatic setup may ask for local administrator approval to install the background tunnel.</p>{{end}}
   {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey)) .Directory.Configured}}
   <details class="details" data-directory-fields{{if or .WireGuard .ManagedTunnel .Error}} open{{end}}>
     <summary>WireGuard directory</summary>

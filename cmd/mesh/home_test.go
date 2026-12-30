@@ -49,8 +49,13 @@ func TestMenuDashboardOpensStatusOnlyForConnectedCluster(t *testing.T) {
 		return response
 	}
 	response := getDashboard()
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Create cluster") {
-		t.Fatalf("dashboard without a cluster returned %d, expected the cluster picker", response.Code)
+	if response.Code != http.StatusOK {
+		t.Fatalf("dashboard without a cluster returned %d", response.Code)
+	}
+	for _, label := range []string{"Set up Mesh", "Create a mesh", "Join with an invite"} {
+		if !strings.Contains(response.Body.String(), label) {
+			t.Errorf("first dashboard missing %q", label)
+		}
 	}
 	portal.pages.cluster = "Joined cluster"
 	portal.pages.handler = http.NotFoundHandler()

@@ -19,10 +19,12 @@
   {{if or .Status .Error}}
   <section class="enrollment-status" aria-label="Enrollment status">
     {{if .Status}}<h2 role="status">{{.Status}}</h2>{{end}}
-    {{if .NextStep}}<p>{{.NextStep}}</p>{{end}}
+    {{if .NextStep}}
+    <p>{{if .ActionBy}}<strong>Next action · {{.ActionBy}}</strong><br>{{end}}{{.NextStep}}</p>
+    {{end}}
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     {{if .Waiting}}<a data-enrollment-refresh href="/enroll">Refresh status</a>{{end}}
-    {{if and .CanRefresh (not .Waiting) (not .Error)}}<a class="button" href="/cluster">Open cluster</a>{{end}}
+    {{if .Joined}}<a class="button" href="/catalog/status">View model readiness</a>{{end}}
   </section>
   {{end}}
   {{if .Tunnel.Available}}

@@ -7,8 +7,10 @@ and the WireGuard command-line tools. When you enable a managed WireGuard
 tunnel, macOS asks for administrator approval to install its background service.
 
 Once `mesh-v0.1.0` is available on the [releases page](https://github.com/ankur1603/ai-inference-mesh/releases),
-install Mesh and open it from Applications. Use the Mesh menu bar icon to open
-the dashboard, turn on Launch at Login, or check for Homebrew updates.
+install Mesh and open it from Applications. The dashboard opens the first time
+Mesh starts successfully. Create a mesh or import an invite there. Use the Mesh
+menu bar icon to reopen the dashboard, turn on Launch at Login, or check for
+Homebrew updates.
 
 ```sh
 brew tap ankur1603/tap

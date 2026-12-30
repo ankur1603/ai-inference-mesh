@@ -6,6 +6,9 @@ import ServiceManagement
 
 final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let files = FileManager.default
+    #if MESH_CASK
+    private static let openedFirstDashboard = "OpenedFirstDashboard"
+    #endif
     private let login = SMAppService.mainApp
     private var portal: URL? {
         didSet { dashboard.isEnabled = portal != nil }
@@ -372,7 +375,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.portal = URL(string: "http://127.0.0.1:\(port)/")
                     self.report("Portal · \(port)")
                     #if MESH_FORMULA
-                    if self.revealDashboard {
+                    #if MESH_CASK
+                    let showFirstDashboard = !UserDefaults.standard.bool(forKey: Self.openedFirstDashboard)
+                    #else
+                    let showFirstDashboard = false
+                    #endif
+                    if self.revealDashboard || showFirstDashboard {
                         self.revealDashboard = false
                         self.openPortal()
                     }
@@ -527,7 +535,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openPortal() {
         if let portal, child?.isRunning == true,
            let dashboard = URL(string: "/?dashboard=1", relativeTo: portal)?.absoluteURL {
-            NSWorkspace.shared.open(dashboard)
+            let opened = NSWorkspace.shared.open(dashboard)
+            #if MESH_CASK
+            if opened { UserDefaults.standard.set(true, forKey: Self.openedFirstDashboard) }
+            #else
+            _ = opened
+            #endif
         }
     }
     @objc private func showLogs() {

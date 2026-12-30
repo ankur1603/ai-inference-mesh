@@ -34,7 +34,7 @@
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
     <nav class="actions" aria-label="Cluster management">
-      <a href="?view=chat&amp;page={{.Page}}">Open chat and API details</a>
+      <a href="?view=chat&amp;page={{.Page}}">Chat and API setup</a>
       {{if .CanEdit}}
       <a href="/catalog">Model catalog</a>
       {{if .Members}}<a href="/members#join-requests">Review join requests</a>{{if not .LAN}}<a href="/members/network">Network health</a>{{end}}{{end}}
@@ -53,7 +53,12 @@
         <span class="state{{if eq .State "Ready"}} ready{{end}}" data-model-state="{{.State}}">{{if eq .State "Missing coverage"}}Not ready{{else}}{{.State}}{{end}}</span>
         {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
-      {{if and .CanStart (not .Kind.IsSpeech)}}<a class="model-action" href="?view=chat&amp;page={{$.Page}}&amp;model={{urlquery .Model}}">Open chat →</a>{{end}}
+      {{if and .CanStart (not .Kind.IsSpeech)}}
+      <div class="actions" {{if .Ready}}data-ready-actions{{end}}>
+        <a class="button{{if not .Ready}} secondary{{end}}" href="/catalog/status?view=chat&amp;page={{$.Page}}&amp;model={{urlquery .Model}}">{{if .Ready}}Try a prompt{{else}}Open chat →{{end}}</a>
+        {{if .Ready}}<a class="button secondary" href="/catalog/status?view=chat&amp;page={{$.Page}}&amp;model={{urlquery .Model}}#connect-opencode">Connect OpenCode</a>{{end}}
+      </div>
+      {{end}}
       {{if .Kind}}<p class="muted bundle">{{if eq .Kind "whole_text"}}Whole text model{{else}}{{.Kind}}{{end}}</p>{{end}}{{if .Bundle}}<details class="details"><summary>Bundle hash</summary><code>{{.Bundle}}</code></details>{{end}}
       {{if and $.LAN (eq .Redundancy "Ready without backup")}}<p class="stage-warning">LAN · No backup route. Moving a required worker to another network can interrupt chat. <a href="/create#network-settings">Network settings</a></p>{{end}}
       {{$model := .}}

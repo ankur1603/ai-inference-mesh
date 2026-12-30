@@ -2,7 +2,7 @@
 
 const panel = document.querySelector(".mesh-chat");
 const form = panel.querySelector("[data-chat]");
-const button = form.querySelector("button");
+const button = form.querySelector('button[type="submit"]');
 const reply = panel.querySelector("[data-reply]");
 const status = panel.querySelector("[data-result]");
 const requestLabel = panel.querySelector("[data-request]");
@@ -25,14 +25,44 @@ function traceURL(base, traceID) {
 
 const timing = panel.querySelector("[data-timing]");
 const modelInput = form.elements.model;
+const openCode = panel.querySelector("#connect-opencode");
+const openCodeConfig = openCode.querySelector("[data-opencode-config]");
+const openCodeStatus = openCode.querySelector("[data-opencode-status]");
+if (window.location.hash === "#connect-opencode") openCode.open = true;
 function updateExample() {
   panel.querySelector("[data-example]").textContent = JSON.stringify({
     model:modelInput.value, messages:[{role:"user",content:"Hello"}]
   }, null, 2);
   panel.querySelector("[data-copy-status]").textContent = "";
+  const model = modelInput.value;
+  openCode.querySelector("[data-opencode-model]").textContent = "mesh/" + model;
+  openCodeConfig.textContent = JSON.stringify({
+    provider: {
+      mesh: {
+        npm: "@ai-sdk/openai-compatible",
+        name: "Mesh",
+        options: {baseURL: window.location.origin + "/v1", apiKey: "local-mesh"},
+        models: {[model]: {name: model}}
+      }
+    }
+  }, null, 2);
+  openCodeStatus.textContent = "";
 }
 modelInput.addEventListener("change", updateExample);
 updateExample();
+panel.querySelector("[data-sample]").addEventListener("click", () => {
+  const prompt = form.elements.prompt;
+  if (!prompt.value.trim()) prompt.value = "What are three practical uses for a local AI mesh?";
+  prompt.focus();
+});
+panel.querySelector("[data-copy-opencode]").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(openCodeConfig.textContent);
+    openCodeStatus.textContent = "Copied";
+  } catch {
+    openCodeStatus.textContent = "Select and copy the settings above.";
+  }
+});
 panel.querySelector("[data-copy]").addEventListener("click", async () => {
   const result = panel.querySelector("[data-copy-status]");
   try { await navigator.clipboard.writeText(modelInput.value); result.textContent = " Copied"; }
