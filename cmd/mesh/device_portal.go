@@ -326,7 +326,7 @@ func renderCreatePage(w http.ResponseWriter, r *http.Request, status int, view c
 func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP()}
+	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP(), EnrollmentPort: d.enrollPort}
 	view.SetResources(enrollment.WorkerResources{DiskMiB: 32768})
 	view.Resources.Runtimes = d.runtimeOptions
 	if d.owner != nil {
@@ -334,6 +334,7 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 		view.ResourceSaved = r.URL.Query().Get("resources") == "saved"
 		view.DirectorySaved = r.URL.Query().Get("directory") == "saved"
 		view.GrantPolicySaved = r.URL.Query().Get("grant_policy") == "saved"
+		view.EnrollmentPortSaved = r.URL.Query().Get("enrollment_port") == "saved"
 	} else {
 		view.Managed = d.managed != nil
 		joined, err := d.hasJoin()
@@ -358,6 +359,10 @@ func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.Creat
 		view.IP = settings.IP
 	}
 	view.ManagedTunnel = settings.ManagedTunnel
+	view.EnrollmentPort = settings.EnrollmentPort
+	if view.EnrollmentPort == 0 {
+		view.EnrollmentPort = d.enrollPort
+	}
 	view.GrantDays = enrollment.WireGuardGrantDays(settings.WireGuardGrantDays)
 	view.MaxGrantDays = enrollment.MaxWireGuardGrantDays
 	if settings.ManagedTunnel {
@@ -397,6 +402,9 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	automatic := r.PostForm.Get("network") == "managed"
 	if d.owner != nil {
 		switch r.PostForm.Get("action") {
+		case "enrollment-port":
+			d.updateOwnerEnrollmentPort(w, r)
+			return
 		case "resources":
 			d.updateOwnerResources(w, r)
 			return
@@ -491,6 +499,10 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	view.ManagedTunnel = automatic
 	view.Resources.Runtimes = d.runtimeOptions
 	resources, err := view.ReadResources(r.PostForm)
+	view.EnrollmentPort = d.enrollPort
+	if err == nil && r.PostForm.Get("enrollment_port") != "" {
+		view.EnrollmentPort, err = parseEnrollmentPort(r.PostForm.Get("enrollment_port"), d.discoveryPort)
+	}
 	var settings ownerSettings
 	if err == nil {
 		if automatic {
@@ -505,7 +517,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		settings.DiscoveryPort, settings.EnrollmentPort, settings.QUICPort = d.discoveryPort, d.enrollPort, d.peerPort
+		settings.DiscoveryPort, settings.EnrollmentPort, settings.QUICPort = d.discoveryPort, view.EnrollmentPort, d.peerPort
 		err = d.saveOwner(settings)
 	}
 	if err != nil {
@@ -517,6 +529,60 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	d.owner = &settings
 	d.startOwner()
 	http.Redirect(w, r, "/create", http.StatusSeeOther)
+}
+
+// updateOwnerEnrollmentPort is called with the device lock held.
+func (d *devicePortal) updateOwnerEnrollmentPort(w http.ResponseWriter, r *http.Request) {
+	if d.starting || d.stopping {
+		http.Error(w, "Wait for the cluster to finish its current operation.", http.StatusConflict)
+		return
+	}
+	settings := *d.owner
+	view := d.ownerSettingsView(settings)
+	discoveryPort := settings.DiscoveryPort
+	if discoveryPort == 0 {
+		discoveryPort = d.discoveryPort
+	}
+	port, err := parseEnrollmentPort(r.PostForm.Get("enrollment_port"), discoveryPort)
+	if err == nil && port != view.EnrollmentPort {
+		if ip := net.ParseIP(settings.IP); ip != nil && ipCanBind(ip) {
+			probe, bindErr := net.Listen("tcp", net.JoinHostPort(settings.IP, strconv.Itoa(port)))
+			if bindErr != nil {
+				err = fmt.Errorf("Mesh could not listen on port %d. Choose an available port.", port)
+			} else {
+				_ = probe.Close()
+			}
+		}
+	}
+	if err != nil {
+		view.Error = err.Error()
+		renderCreatePage(w, r, http.StatusUnprocessableEntity, view)
+		return
+	}
+	if port != view.EnrollmentPort {
+		settings.EnrollmentPort = port
+		if err := writeOwnerSettings(d.author(), settings); err != nil {
+			http.Error(w, "Could not save the enrollment port.", http.StatusInternalServerError)
+			return
+		}
+		d.owner = &settings
+		if d.members != nil {
+			d.starting = true
+			d.stopOwner()
+		}
+	}
+	http.Redirect(w, r, "/create?enrollment_port=saved#enrollment-port", http.StatusSeeOther)
+}
+
+func parseEnrollmentPort(value string, discoveryPort int) (int, error) {
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, errors.New("Enter an enrollment port from 1 to 65535.")
+	}
+	if port == discoveryPort {
+		return 0, errors.New("The enrollment and peer discovery ports must be different.")
+	}
+	return port, nil
 }
 
 func (d *devicePortal) updateOwnerResources(w http.ResponseWriter, r *http.Request) {

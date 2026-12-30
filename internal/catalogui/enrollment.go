@@ -53,7 +53,7 @@ type enrollmentView struct {
 	TunnelExpiry                              string
 	TunnelNotice                              string
 	TunnelHealth                              tunnelHealth
-	CanEnableRecovery                         bool
+	CanEnableRecovery, CanUpdateProbe         bool
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
 	NextStep, ActionBy                        string
@@ -657,7 +657,8 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
 	view.TunnelNotice = j.tunnelNotice
 	view.TunnelHealth = j.health
-	view.CanEnableRecovery = runtime.GOOS == "darwin" && view.CanRefresh && view.TunnelExpiry != "" && os.Getuid() > 0
+	view.CanUpdateProbe = runtime.GOOS == "darwin" && view.CanRefresh && os.Getuid() > 0
+	view.CanEnableRecovery = view.CanUpdateProbe && view.TunnelExpiry != ""
 	bootstrap := j.job != nil && len(j.job.Invite.Body.Bootstrap) != 0
 	publicJoin := j.job != nil && j.job.PublicJoin
 	bootstrapMessage, retry := j.bootstrapMessage, j.bootstrapNeedsRetry
@@ -737,7 +738,7 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.mu.Unlock()
 		http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
 		return
-	case "wireguard-enable-recovery", "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-refresh", "wireguard-start", "wireguard-stop":
+	case "wireguard-enable-recovery", "wireguard-update-probe", "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-refresh", "wireguard-start", "wireguard-stop":
 		j.configureTunnel(w, r)
 		return
 	}
@@ -895,11 +896,16 @@ func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 		err = errors.New("wait for the tunnel operation to finish before refreshing the invitation")
 	} else if j.job != nil {
 		previous := *j.job
+		oldSetup, hadSetup := j.tunnelSetup()
 		err = j.job.RefreshInvite(j.dir, raw, time.Now())
 		if err == nil {
 			j.health = tunnelHealth{}
 			j.renewalNext, j.membershipNext, j.membershipNotice = time.Time{}, time.Time{}, ""
 			j.applyWorkerUpdate(previous)
+			if newSetup, ok := j.tunnelSetup(); ok && hadSetup && newSetup.PeerIP == oldSetup.PeerIP &&
+				newSetup.PeerProbePort != oldSetup.PeerProbePort {
+				j.updateRefreshedTunnelProbe(newSetup)
+			}
 		}
 	}
 	j.mu.Unlock()

@@ -69,6 +69,16 @@
         <button class="secondary" name="action" value="wireguard-refresh">Refresh grant</button>
         {{end}}
       </form>
+      {{if .CanUpdateProbe}}
+      <details{{if .Tunnel.Error}} open{{end}}>
+        <summary>Update tunnel health check</summary>
+        <p>Apply the enrollment endpoint from your saved invite to the WireGuard service.</p>
+        <form method="post" action="/enroll" enctype="multipart/form-data">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <button class="secondary" name="action" value="wireguard-update-probe">Update tunnel health check</button>
+        </form>
+      </details>
+      {{end}}
       {{if .CanEnableRecovery}}
       <details>
         <summary>Automatic recovery on macOS</summary>

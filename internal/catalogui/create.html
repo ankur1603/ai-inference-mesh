@@ -18,6 +18,7 @@
   </div>
 </header>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .EnrollmentPortSaved}}<p class="notice" role="status">Enrollment port saved. Share an updated invite from <a href="/members">Members and invites</a> after the cluster starts.</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .GrantPolicySaved}}<p class="notice" role="status">Grant policy saved. Existing devices use it at their next renewal.</p>{{end}}
 {{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
@@ -37,6 +38,16 @@
     <p class="hint">If you change the peer network, share a fresh invite with members so they can reconnect.</p>
     <button type="submit">Apply network settings</button>
   </form>
+  <details class="details" id="enrollment-port"{{if or .EnrollmentPortSaved .Error}} open{{end}}>
+    <summary>Advanced settings · Enrollment port</summary>
+    <form class="wide section-gap" action="/create" method="post">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <input type="hidden" name="action" value="enrollment-port">
+      {{template "enrollment-port-fields" .}}
+      <p class="hint">Changing the port restarts a running cluster. Members need an updated invite to refresh their saved connection.</p>
+      <button type="submit">Save enrollment port</button>
+    </form>
+  </details>
   {{if .ManagedTunnel}}
   <p class="hint">The managed service keeps its verified directory for renewals.</p>
   {{else}}
@@ -102,6 +113,10 @@
       <p class="hint">Set a backup URL if you have one. Enter a public key only when using an existing tunnel.</p>
       {{template "directory-fields" .}}
     </details>
+    <details class="panel create-advanced"{{if .Error}} open{{end}}>
+      <summary>Advanced settings · Enrollment port</summary>
+      {{template "enrollment-port-fields" .}}
+    </details>
     <div class="create-submit">
       {{template "terms-note"}}
       <div class="actions"><button type="submit">Create cluster</button><a class="button secondary" href="/">Cancel</a></div>
@@ -149,4 +164,10 @@
     <p class="hint" id="peer-ip-hint">Leave this blank to use the detected address <code>{{.DetectedIP}}</code> in automatic mode.</p>
     {{if eq .DetectedIP "127.0.0.1"}}<p class="hint">The detected address is reachable from this laptop only.</p>{{end}}
   </details>
+{{end}}
+
+{{define "enrollment-port-fields"}}
+  <label for="enrollment-port-input">Enrollment HTTPS port</label>
+  <input id="enrollment-port-input" name="enrollment_port" type="number" min="1" max="65535" value="{{or .EnrollmentPort 8094}}" aria-describedby="enrollment-port-hint" required>
+  <p class="hint" id="enrollment-port-hint">Use a TCP port permitted between the owner and workers. The default is 8094.</p>
 {{end}}
