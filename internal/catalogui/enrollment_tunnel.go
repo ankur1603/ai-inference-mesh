@@ -110,11 +110,12 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	job := *j.job
-	if action == "wireguard-refresh" && (job.Status.State != enrollment.Approved || job.Status.GrantExpires == 0) {
+	if (action == "wireguard-refresh" || action == "wireguard-enable-recovery") && (job.Status.State != enrollment.Approved || job.Status.GrantExpires == 0) {
 		j.mu.Unlock()
 		http.Error(w, "Grant refresh requires an approved managed WireGuard enrollment", http.StatusConflict)
 		return
 	}
+	j.health = tunnelHealth{}
 	j.tunnelBusy, j.tunnelError, j.tunnelNotice = true, "", ""
 	done := make(chan struct{})
 	j.tunnelDone = done
@@ -126,6 +127,8 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		var err error
 		var expiry int64
 		switch action {
+		case "wireguard-enable-recovery":
+			err = j.tunnel.EnableRecovery(ctx, setup)
 		case "wireguard-prepare":
 			err = j.tunnel.Prepare(ctx, setup)
 		case "wireguard-install":
@@ -153,6 +156,10 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
+		if err == nil && action == "wireguard-enable-recovery" {
+			j.tunnelNotice = "Automatic renewal enabled for this macOS user. A running service may take a moment to reconnect."
+			j.renewalNext = time.Now().Add(30 * time.Second)
+		}
 		if err == nil && action == "wireguard-renew" && j.job.Claim == job.Claim && j.job.Status.GrantExpires > 0 {
 			var applied struct {
 				Body struct{ Expires int64 }
@@ -247,7 +254,8 @@ func (j *joining) startWireGuardBootstrap() {
 func (j *joining) renewTunnelIfDue() {
 	now := time.Now()
 	expiry := j.job.Status.GrantExpires
-	if expiry == 0 || j.tunnelBusy || now.Before(j.renewalNext) || now.Add(4*time.Hour).Unix() < expiry ||
+	if expiry == 0 || j.tunnelBusy || j.tunnelContext == nil || j.tunnelContext.Err() != nil ||
+		now.Before(j.renewalNext) || now.Add(4*time.Hour).Unix() < expiry ||
 		(j.job.TunnelRunRequested != nil && !*j.job.TunnelRunRequested) {
 		return
 	}
@@ -262,7 +270,7 @@ func (j *joining) renewTunnelIfDue() {
 	j.tunnelDone = done
 	go func() {
 		defer close(done)
-		ctx, cancel := context.WithTimeout(j.tunnelContext, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(wgservice.Unattended(j.tunnelContext), 2*time.Minute)
 		defer cancel()
 		state := j.tunnel.Status(ctx, setup)
 		var next int64
@@ -283,6 +291,7 @@ func (j *joining) renewTunnelIfDue() {
 			return
 		}
 		if next != 0 {
+			j.health = tunnelHealth{}
 			err = errors.Join(err, j.job.SaveGrantExpiry(j.dir, next))
 		}
 		if errors.Is(err, enrollment.ErrGrantRecoveryPending) {

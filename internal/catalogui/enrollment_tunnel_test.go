@@ -102,3 +102,89 @@ func TestInviteAutomaticallyRequestsWireGuardGrant(t *testing.T) {
 		t.Fatal("invite polling did not create the local identity")
 	}
 }
+
+func TestTunnelMonitorChecksBeforeRenewalAndRespectsStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell fixture")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "mesh-vpn")
+	script := "#!/bin/sh\n[ \"$1 $2\" = 'service status' ] || exit 1\necho '{\"state\":\"stopped\"}'\n"
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	companion, err := wgservice.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requested := true
+	job := &enrollment.Job{ClusterID: strings.Repeat("a", 64), TunnelRunRequested: &requested}
+	job.Invite.Body.WireGuard = true
+	job.Invite.Body.Endpoint = "https://10.77.0.10:8094"
+	job.Invite.Body.Directory = cluster.WireGuardDirectory{PrimaryURL: "https://seed.example.com"}
+	job.Status.State = enrollment.Approved
+	job.Status.IP = "10.77.0.11"
+	job.Status.GrantExpires = time.Now().Add(24 * time.Hour).Unix()
+	j := &joining{job: job, started: true, tunnel: companion, tunnelContext: t.Context(), dir: dir}
+	run := func() <-chan struct{} {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.monitorTunnel()
+		return j.healthDone
+	}
+	select {
+	case <-run():
+	case <-time.After(5 * time.Second):
+		t.Fatal("health check never completed")
+	}
+	if !strings.Contains(j.health.Problem, "stopped") || j.health.Checked.IsZero() || j.tunnelBusy {
+		t.Fatalf("unexpected health result: %+v", j.health)
+	}
+	if run() != nil {
+		t.Fatal("second check inside interval")
+	}
+	j.health.Checked = time.Now().Add(-time.Minute)
+	requested = false
+	job.Status.GrantExpires = time.Now().Add(-time.Minute).Unix()
+	j.step(t.Context())
+	if j.healthDone != nil || j.tunnelDone != nil {
+		t.Fatal("monitor ran or attempted renewal after Stop")
+	}
+	setup, ok := j.tunnelSetup()
+	if !ok {
+		t.Fatal("missing verified setup")
+	}
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	deviceDir := filepath.Join(dir, "wireguard", setup.ClusterID)
+	if err := os.MkdirAll(deviceDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity := `{"SigningKey":"` + base64.StdEncoding.EncodeToString(key) + `"}`
+	if err := os.WriteFile(filepath.Join(deviceDir, "device.json"), []byte(identity), 0600); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	j.page(response, httptest.NewRequest(http.MethodGet, "/enroll", nil), 200, "")
+	if strings.Contains(response.Body.String(), "Enable automatic recovery") != (runtime.GOOS == "darwin" && os.Getuid() > 0) {
+		t.Fatal("unexpected automatic recovery control for this platform")
+	}
+	if !strings.Contains(response.Body.String(), "Background check") || !strings.Contains(response.Body.String(), "service is stopped") {
+		t.Fatal("health diagnosis missing from enrollment page")
+	}
+}
+
+func TestTunnelHealthDistinguishesFailureCauses(t *testing.T) {
+	var job enrollment.Job
+	job.Status.IP = "10.77.0.11"
+	job.Status.GrantExpires = time.Now().Add(-time.Minute).Unix()
+	for _, test := range []struct{ state, message string }{
+		{"waiting", "expired"},
+		{"not installed", "missing"},
+		{"unavailable", "Unable to read"},
+		{"inactive", "stopped"},
+	} {
+		if result := checkTunnel(t.Context(), wgservice.Setup{}, job, test.state); !strings.Contains(result, test.message) {
+			t.Fatalf("%s reported %q", test.state, result)
+		}
+	}
+}

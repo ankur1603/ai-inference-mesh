@@ -125,12 +125,17 @@ func (c *Companion) Status(ctx context.Context, setup Setup) string {
 // ProbePeer checks the authenticated enrollment listener from the local tunnel
 // address. The caller supplies only addresses and certificates from a verified invite.
 func (s Setup) ProbePeer(ctx context.Context, localIP string) bool {
+	return s.CheckPeer(ctx, localIP) == nil
+}
+
+// CheckPeer reports the failed step without exposing keys or invitation data.
+func (s Setup) CheckPeer(ctx context.Context, localIP string) error {
 	if !cluster.ValidWireGuardIP(localIP) || !cluster.ValidWireGuardIP(s.PeerIP) || s.PeerProbePort < 1 || s.PeerProbePort > 65535 {
-		return false
+		return errors.New("invalid tunnel address or owner port")
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(s.PeerProbeCA) {
-		return false
+		return errors.New("invalid owner certificate authority")
 	}
 	dialer := tls.Dialer{
 		NetDialer: &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(localIP)}},
@@ -140,11 +145,11 @@ func (s Setup) ProbePeer(ctx context.Context, localIP string) bool {
 	defer cancel()
 	conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(s.PeerIP, strconv.Itoa(s.PeerProbePort)))
 	if err != nil {
-		return false
+		return fmt.Errorf("owner TLS probe failed: %w", err)
 	}
 	_ = conn.SetWriteDeadline(time.Now())
 	_ = conn.Close()
-	return true
+	return nil
 }
 
 func (c *Companion) Install(ctx context.Context, setup Setup, grant json.RawMessage) error {
@@ -180,6 +185,9 @@ func (c *Companion) Renew(ctx context.Context, setup Setup, grant json.RawMessag
 		if supported, err := renewRunningService(ctx, path, grant); supported || err != nil {
 			return err
 		}
+	}
+	if runtime.GOOS == "darwin" && ctx.Value(unattendedKey{}) == true && os.Geteuid() != 0 {
+		return errors.New("WireGuard renewal service unavailable. Check local approval for automatic recovery")
 	}
 	return c.apply(ctx, setup, "renew", "-grant", grant)
 }
