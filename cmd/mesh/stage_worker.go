@@ -68,8 +68,8 @@ func serveStageProcess(ctx context.Context, python string, args []string, slots 
 }
 
 type stagePublication struct {
-	stage discovery.Stage
-	drain func() <-chan struct{}
+	unpublish func()
+	drain     func() <-chan struct{}
 }
 
 type pendingContextLeases struct {
@@ -168,7 +168,11 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 				if err := w.node.Publish(stage, address); err != nil {
 					return err
 				}
-				published <- stagePublication{stage, reg.Drain}
+				withdraw := telemetry.PublishStage(ctx, stage.Model, stage.Bundle, stage.Rank)
+				published <- stagePublication{unpublish: func() {
+					withdraw()
+					w.node.Unpublish(stage)
+				}, drain: reg.Drain}
 				if ready != nil {
 					ready(reg)
 				}
@@ -179,7 +183,7 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 		unpublish := func() {
 			select {
 			case p := <-published:
-				w.node.Unpublish(p.stage)
+				p.unpublish()
 			default:
 			}
 		}
@@ -190,7 +194,7 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 		case <-retire:
 			select {
 			case p := <-published:
-				w.node.Unpublish(p.stage)
+				p.unpublish()
 				select {
 				case <-p.drain():
 				case <-ctx.Done():

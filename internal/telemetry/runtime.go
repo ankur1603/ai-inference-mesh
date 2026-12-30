@@ -54,6 +54,7 @@ type Runtime struct {
 	coverageMu                       sync.Mutex
 	coverageSeen                     map[[2]string]time.Time
 	coverageState, coverageTimestamp *prometheus.GaugeVec
+	publishedStages                  *prometheus.GaugeVec
 	kvMu                             sync.Mutex
 	kvLiveBytes                      int64
 	kvPeakBytes                      int64
@@ -99,7 +100,8 @@ func newRuntime(out io.Writer) *Runtime {
 	rt.coverageSeen = make(map[[2]string]time.Time)
 	rt.coverageState = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "mesh_stage_coverage_state", Help: "Latest on-demand requester check by model and rank (0 unknown, 1 unavailable, 2 cold, 3 busy, 4 ready)."}, []string{"model", "rank"})
 	rt.coverageTimestamp = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "mesh_stage_coverage_checked_timestamp_seconds", Help: "Unix time of the latest completed on-demand stage coverage check."}, []string{"model", "rank"})
-	registry.MustRegister(rt.coverageState, rt.coverageTimestamp)
+	rt.publishedStages = prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "mesh_worker_stage_published", Help: "Stages currently advertised by this worker. Does not indicate available session slots."}, []string{"model", "rank", "bundle"})
+	registry.MustRegister(rt.coverageState, rt.coverageTimestamp, rt.publishedStages)
 	go rt.serveLogs()
 	return rt
 }

@@ -51,3 +51,15 @@ func ObserveCoverage(ctx context.Context, model string, stages []StageCoverage) 
 		rt.coverageSeen[key] = now
 	}
 }
+
+// PublishStage tracks the local discovery registration, independently of
+// requester checks. Stop reporting as soon as the registration is withdrawn.
+func PublishStage(ctx context.Context, model, bundle string, rank int) func() {
+	rt := runtimeFrom(ctx)
+	if rt == nil {
+		return func() {}
+	}
+	labels := []string{model, strconv.Itoa(rank), bundle}
+	rt.publishedStages.WithLabelValues(labels...).Set(1)
+	return func() { rt.publishedStages.DeleteLabelValues(labels...) }
+}

@@ -25,3 +25,30 @@ func TestStageCoverageUpdatesAndExpires(t *testing.T) {
 		t.Fatal("coverage metrics did not remove the expired observation or report the busy rank")
 	}
 }
+
+func TestPublishedStagesFollowWorkerRegistration(t *testing.T) {
+	rt := newRuntime(io.Discard)
+	defer rt.Close()
+	ctx := rt.Context(t.Context())
+	first := PublishStage(ctx, "coding", "old", 0)
+	next := PublishStage(ctx, "coding", "new", 0)
+	other := PublishStage(ctx, "coding", "new", 1)
+	first()
+	ObserveCoverage(ctx, "elsewhere", []StageCoverage{{Rank: 2, State: "Ready"}})
+	var b bytes.Buffer
+	if err := rt.WriteMetrics(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), `bundle="old"`) || strings.Count(b.String(), "mesh_worker_stage_published{") != 2 {
+		t.Fatal("expected only the two active local registrations")
+	}
+	next()
+	other()
+	b.Reset()
+	if err := rt.WriteMetrics(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "mesh_worker_stage_published{") {
+		t.Fatal("withdrawn registration is still reported")
+	}
+}

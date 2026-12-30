@@ -4,6 +4,18 @@ Install a runtime on devices that will run model stages.
 
 For planned changes to multi-mesh enrollment, see the [federated connectivity proposal](federated-connectivity.md).
 
+## Join another cluster from the device portal
+
+The desktop portal remembers multiple meshes and selects one at a time. Existing profiles keep their files. On restart, the portal opens the last selected mesh. With no previous selection, it opens the original profile.
+
+1. Use **Clusters → Join cluster** and import the next signed invitation. Choose **Save mesh**. This step keeps the current connection open.
+2. Before the invitation expires, choose **Switch mesh** beside the saved name and confirm. Enrollment begins when you switch. Check approval under **View enrollment**.
+3. Switch back from **Clusters** to reuse the previous identity, settings and cached layers. Each profile has its own disk budget. Inactive caches still occupy disk space.
+
+Switching waits for open portal requests and gives the worker up to 90 seconds to drain. If it stays busy, try again later. The local API address stays the same during a switch. New requests after the switch go to the selected mesh, so pause any automated clients first. The selected mesh can still be pending approval, stopped or waiting for its tunnel.
+
+When an owner switches away, this device stops handling approvals and grant renewals for that mesh. Switching can prompt for administrator permission to stop or resume Mesh-managed VPN services. Manage external VPN clients separately. The optional development launcher and standalone daemons run independently of the desktop selection.
+
 ## Check local runtimes before enrollment
 
 Run `mesh runtimes` for a local JSON report. Use `mesh runtimes -cache PATH` to measure free space on the intended cache volume. This runs local dependency checks without joining a cluster, installing software or fetching model weights.

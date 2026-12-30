@@ -27,6 +27,8 @@ var publicDiscoveryHTML string
 var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
+	DirectoryURL                                                             string
+	CanConfigure, DirectorySaved                                             bool
 	Navigation                                                               catalogui.Navigation
 	Owner, Configured, CanImport, AtLimit, Enabled, WithdrawPending, Running bool
 	CanPublicJoin, HasPublicJoin, ManagedTunnel                              bool
@@ -64,12 +66,23 @@ func loadPublicDirectory(dir, configured string, override bool) (*meshregistry.C
 
 func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /discover", d.discoverMeshes)
+	if !d.joinOnly {
+		mux.Handle("POST /discover/settings", d.admin.protect(http.HandlerFunc(d.saveDiscoveryURL)))
+	}
 	mux.Handle("GET /cluster/discovery", d.admin.protect(http.HandlerFunc(d.managePublicListing)))
 	mux.Handle("POST /cluster/discovery", d.admin.protect(http.HandlerFunc(d.changePublicListing)))
 }
 
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 	view := publicDiscoveryView{Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(), Purpose: r.URL.Query().Get("purpose")}
+	view.CanConfigure = !d.joinOnly && !d.discoveryURLOverride
+	if view.CanConfigure {
+		view.Token = d.token
+		view.DirectorySaved = r.URL.Query().Get("directory") == "saved"
+		if raw, err := os.ReadFile(filepath.Join(d.root(), publicDirectorySettings)); err == nil {
+			view.DirectoryURL = strings.TrimSpace(string(raw))
+		}
+	}
 	d.mu.Lock()
 	view.CanImport = d.owner == nil
 	d.mu.Unlock()
@@ -95,6 +108,30 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 		view.AtLimit = len(items) == meshregistry.PageLimit
 	}
 	renderPublicDiscovery(w, r, http.StatusOK, view)
+}
+
+func (d *devicePortal) saveDiscoveryURL(w http.ResponseWriter, r *http.Request) {
+	if d.discoveryURLOverride {
+		http.Error(w, "The launch configuration controls the directory URL.", http.StatusConflict)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8192)
+	if r.ParseForm() != nil || d.token == "" || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
+		http.Error(w, "Invalid directory settings form", http.StatusForbidden)
+		return
+	}
+	url := strings.TrimSpace(r.PostForm.Get("url"))
+	if url != "" {
+		if _, err := meshregistry.NewClient(url); err != nil {
+			renderPublicDiscovery(w, r, http.StatusUnprocessableEntity, publicDiscoveryView{Error: err.Error(), Token: d.token, CanConfigure: true, DirectoryURL: url})
+			return
+		}
+	}
+	if err := cluster.WritePrivate(filepath.Join(d.root(), publicDirectorySettings), []byte(url+"\n")); err != nil {
+		http.Error(w, "Could not save the directory URL", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/discover?directory=saved", http.StatusSeeOther)
 }
 
 func (d *devicePortal) publicListingView() (publicDiscoveryView, bool) {

@@ -17,6 +17,18 @@
       <h1>{{if .Owner}}Public directory{{else}}Discover meshes{{end}}</h1>
     </header>
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if .DirectorySaved}}<p role="status">Directory settings saved. Reopen Mesh to apply them.</p>{{end}}
+    {{if .CanConfigure}}
+    <details class="details"{{if not .Configured}} open{{end}}><summary>Directory settings</summary>
+      <form method="post" action="/discover/settings">
+        <input type="hidden" name="token" value="{{.Token}}">
+        <label for="directory-url">Public mesh directory URL</label>
+        <input id="directory-url" type="url" name="url" value="{{.DirectoryURL}}" placeholder="https://">
+        <button type="submit">Save directory URL</button>
+        <p class="hint">Leave blank to disable discovery. Reopen Mesh after saving.</p>
+      </form>
+    </details>
+    {{end}}
     {{if not .Configured}}
     <p>A public mesh directory URL has not been configured on this device.</p>
     {{else if .Owner}}
