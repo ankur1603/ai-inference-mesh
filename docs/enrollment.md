@@ -2,6 +2,12 @@
 
 Install a runtime on devices that will run model stages.
 
+## Join another cluster from the device portal
+
+Choose **Clusters → Join cluster** to open a new invitation form. Use **View enrollment** on an existing cluster to check its approval or update that connection. The first enrollment keeps its original location. On desktop, additional invitation requests appear as separate entries on the Clusters page and resume when the portal restarts.
+
+Each additional cluster has its own credentials, cache, resource limits and loopback API. Check the cluster details for its current API port after restarting Mesh. Budget storage and compute across all memberships. The portal rejects duplicate enrollments and invitations that reuse a known WireGuard owner address. Check for overlapping tunnel routes before using two private networks together.
+
 ## Check local runtimes before enrollment
 
 Run `mesh runtimes` for a local JSON report. Use `mesh runtimes -cache PATH` to measure free space on the intended cache volume. This runs local dependency checks without joining a cluster, installing software or fetching model weights.

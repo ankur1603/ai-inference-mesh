@@ -55,6 +55,8 @@ type ownerSettings struct {
 }
 
 type devicePortal struct {
+	additional                          additionalJoins
+	parentHome                          string
 	publicDirectory                     *meshregistry.Client
 	publicListingMu                     sync.Mutex
 	publicJoinMu                        sync.Mutex
@@ -287,6 +289,14 @@ func runDevicePortal(args []string) error {
 		}
 		defer closeJoin()
 		manualJoin = catalogui.JoinPortal(d.joinState())
+	}
+	if !d.joinOnly {
+		d.additional.home = "http://" + listener.Addr().String() + "/"
+		d.additional.wan = *wan
+		defer func() { stop(); d.additional.wait() }()
+		if err := d.restoreMemberships(); err != nil {
+			return err
+		}
 	}
 	if *openBrowser && !d.joinOnly {
 		openWindowsDashboard(listener.Addr().String())
