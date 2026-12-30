@@ -292,6 +292,18 @@ func (s Setup) SignEnrollment(payload []byte) ([]byte, error) {
 
 // BindOwner sends only signed public peer information to the privileged service.
 func BindOwner(ctx context.Context, name string, data []byte) error {
+	return bindOwner(ctx, name, data, false)
+}
+
+// BindSavedOwner persists a signed peer on a stopped owner service.
+func BindSavedOwner(ctx context.Context, name string, data []byte) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("saved owner WireGuard bindings require macOS")
+	}
+	return bindOwner(ctx, name, data, true)
+}
+
+func bindOwner(ctx context.Context, name string, data []byte, savedOnly bool) error {
 	if name == "" || len(name) > 11 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
 		return errors.New("invalid owner service name")
 	}
@@ -299,7 +311,14 @@ func BindOwner(ctx context.Context, name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return elevate(ctx, c.binary, "service", "bind-peer", "-name", name, "-binding", base64.StdEncoding.EncodeToString(data))
+	if c == nil {
+		return errors.New("Mesh VPN companion missing")
+	}
+	args := []string{"service", "bind-peer", "-name", name, "-binding", base64.StdEncoding.EncodeToString(data)}
+	if savedOnly {
+		args = append(args, "-saved-only")
+	}
+	return elevate(ctx, c.binary, args...)
 }
 
 // InstallOwner starts a managed interface before the first worker is enrolled.

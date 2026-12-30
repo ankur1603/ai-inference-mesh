@@ -174,17 +174,15 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 				if !tunnel.Pending && !tunnel.Retry {
 					continue
 				}
-				// A saved decision can only be delivered after the owner tunnel is
-				// available. Keep it out of the actionable count while inactive.
-				if tunnel.Retry && !active {
-					group.Notice = "An approved WireGuard invitation is waiting for its owner tunnel to resume."
-					continue
-				}
 				label := "Approve Mesh and WireGuard"
 				if tunnel.Retry {
 					label = "Finish grant delivery"
 				}
-				group.Rows = append(group.Rows, approvalRow{Name: tunnel.Label, Detail: "WireGuard enrollment · " + tunnel.Address, Key: tunnel.Key,
+				detail := "WireGuard enrollment · " + tunnel.Address
+				if !active {
+					detail += " · Owner tunnel stays stopped"
+				}
+				group.Rows = append(group.Rows, approvalRow{Name: tunnel.Label, Detail: detail, Key: tunnel.Key,
 					Value: approvalValue(approvalRef{Profile: row.Key, Kind: "tunnel", ID: tunnel.ID, Public: tunnel.Key, Wire: tunnel.WireKey}), Label: label})
 			}
 			return nil
@@ -255,7 +253,7 @@ func (d *devicePortal) decideApproval(ctx context.Context, ref approvalRef, appr
 			return issuer.Decide(ref.ID, approve)
 		case "tunnel":
 			if approve && !active {
-				return issuer.QueueTunnelApproval(ctx, ref.ID, ref.Public, ref.Wire)
+				return issuer.DecideSavedTunnel(ctx, ref.ID, ref.Public, ref.Wire)
 			}
 			return issuer.DecideTunnel(ctx, ref.ID, ref.Public, ref.Wire, approve)
 		default:
