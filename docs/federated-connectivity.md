@@ -2,7 +2,7 @@
 
 **Option B · Proposed design and security review · 2026-12-30**
 
-[Delivery tracker](https://github.com/ankur1603/ai-inference-mesh/issues/27) · [First protocol milestone](https://github.com/ankur1603/ai-inference-mesh/issues/28)
+[Delivery tracker](https://github.com/ankur1603/ai-inference-mesh/issues/27) · [Draft permission contract](federated-permissions-v1.md) · [First protocol milestone](https://github.com/ankur1603/ai-inference-mesh/issues/28)
 
 Each mesh owner controls admission to their own mesh. A device can save multiple memberships and select one for inference. The local companion should reuse one WireGuard interface wherever it can enforce isolation. Conflicts must leave the current connection intact. This document describes proposed behavior. See [enrollment](enrollment.md) for today's workflow.
 
