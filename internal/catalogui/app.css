@@ -324,3 +324,6 @@ meter { display:block; width:min(100%,28rem); height:1rem; }
 .fit-workload { min-inline-size: 0; margin: 0; border: 1px solid var(--line); border-radius: .6rem; padding: .7rem; }
 .fit-workload legend { font-weight: 650; }
 .fit-workload input::placeholder { color: var(--muted); }
+
+.app-nav .approval-bell { display: inline-flex; align-items: center; gap: .35rem; }
+.approval-count { padding: .1rem .4rem; border: 1px solid var(--accent); border-radius: 1rem; color: var(--text); font-variant-numeric: tabular-nums; }

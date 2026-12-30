@@ -50,6 +50,11 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.Handle("/enroll", d.admin.protect(enroll))
 	mux.Handle("POST /cluster/start", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
 	mux.Handle("POST /cluster/stop", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	if d.approvals != nil && !d.joinOnly {
+		mux.Handle("GET /approvals", d.admin.protect(http.HandlerFunc(d.serveApprovals)))
+		mux.Handle("POST /approvals", d.admin.protect(http.HandlerFunc(d.serveApprovals)))
+		mux.Handle("GET /approvals/count", d.admin.protect(http.HandlerFunc(d.serveApprovalCount)))
+	}
 	mux.Handle("GET /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
 	mux.Handle("POST /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
 	mux.Handle("POST /worker/serving", d.admin.protect(http.HandlerFunc(d.changeServing)))
@@ -86,6 +91,9 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		d.mu.Unlock()
 		_, connected := d.pages.connection()
 		ctx := catalogui.WithPortalNavigation(r.Context(), ownerOnline || connected, ownerOnline)
+		if d.approvals != nil && !d.joinOnly {
+			ctx = catalogui.WithApprovals(ctx, d.approvals.count())
+		}
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))
 }

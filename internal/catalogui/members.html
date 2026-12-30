@@ -21,6 +21,13 @@
   </header>
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 
+  {{if .Navigation.ShowApprovals}}
+  <section id="join-requests" aria-labelledby="requests-heading">
+    <h2 id="requests-heading">Join requests</h2>
+    <p>Review requests for this mesh in the shared approvals inbox.</p>
+    <div class="actions"><a class="button secondary" href="/approvals">Open approvals</a></div>
+  </section>
+  {{else}}
   <section id="join-requests" aria-labelledby="requests-heading">
     <div class="section-heading">
       <h2 id="requests-heading">Join requests</h2>
@@ -58,6 +65,7 @@
     <p class="muted">No pending requests.</p>
     {{end}}
   </section>
+  {{end}}
 
   <section class="members-invite" aria-labelledby="invite-heading">
     <div>

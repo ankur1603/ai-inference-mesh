@@ -64,6 +64,9 @@ type devicePortal struct {
 	publicListingMu                     sync.Mutex
 	publicJoinMu                        sync.Mutex
 	publicJoinIssuer                    *enrollment.Issuer
+	approvalIssuer                      *enrollment.Issuer
+	approvalOps                         sync.Mutex
+	approvals                           *approvalInbox
 	canJoinPublic                       bool
 	publicListingWake                   chan struct{}
 	ownerCompanion, tunnelError         string
@@ -245,8 +248,9 @@ func runDevicePortal(args []string) error {
 
 	options := runtimeOptions(ctx, rt)
 	switcher := &meshSwitcher{ctx: ctx, root: *dir}
+	inbox := &approvalInbox{}
 	switcher.makePortal = func(ctx context.Context, profile string) *devicePortal {
-		d := &devicePortal{publicDirectory: publicDirectory, publicListingWake: make(chan struct{}, 1), ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: profile, profileRoot: *dir, managed: managed, managedUnavailable: managedUnavailable, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
+		d := &devicePortal{approvals: inbox, publicDirectory: publicDirectory, publicListingWake: make(chan struct{}, 1), ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: profile, profileRoot: *dir, managed: managed, managedUnavailable: managedUnavailable, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
 			discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 			joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 		d.runtimeOptions = options
@@ -287,6 +291,9 @@ func runDevicePortal(args []string) error {
 		return err
 	}
 	defer func() { switcher.mu.Lock(); defer switcher.mu.Unlock(); switcher.close() }()
+	if containerQUIC == "" {
+		go switcher.watchApprovals(ctx, inbox)
+	}
 	if *openBrowser && containerQUIC == "" {
 		openWindowsDashboard(listener.Addr().String())
 	}
@@ -871,7 +878,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	return config.runAutomatic(ctx, execution, func(service context.Context, worker workerNode, workerCache func() map[string]string) (func(), error) {
 		store, node := worker.store, worker.node
 		var enrolled func() []enrollment.Entry
-		var publicJoinIssuer *enrollment.Issuer
+		var publicJoinIssuer, approvalIssuer *enrollment.Issuer
 		editor, err := catalogui.New(author, store, node.CapacityOffers)
 		if err != nil {
 			return nil, err
@@ -894,6 +901,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 			}},
 			onIssuer: func(issuer *enrollment.Issuer) {
 				enrolled = issuer.Entries
+				approvalIssuer = issuer
 				if settings.Mode == "public" && settings.ManagedTunnel && d.publicDirectory != nil {
 					publicJoinIssuer = issuer
 					go issuer.RunPublicJoinGrants(service)
@@ -917,6 +925,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		go placementPage.run(service)
 		d.mu.Lock()
 		d.members, d.starting, d.publicJoinIssuer = members, false, publicJoinIssuer
+		d.approvalIssuer = approvalIssuer
 		d.wakePublicListing()
 		d.readPeerLogs = func(ctx context.Context, peerID string) ([]telemetry.NodeLogEntry, error) {
 			return node.ReadNodeLogs(ctx, author, store.Descriptor, peerID)
@@ -957,11 +966,14 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		}
 		d.mu.Unlock()
 		return func() {
+			d.approvalOps.Lock()
+			defer d.approvalOps.Unlock()
 			d.mu.Lock()
 			d.readPeerLogs = nil
 			d.stageHistory = nil
 			d.controlPeerServing = nil
 			d.publicJoinIssuer = nil
+			d.approvalIssuer = nil
 			d.mu.Unlock()
 			closeIssuer()
 			detach()

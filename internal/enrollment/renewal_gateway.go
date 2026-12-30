@@ -183,6 +183,13 @@ func (i *Issuer) RunGatewayRenewals(ctx context.Context) {
 	}
 }
 
+// PollGatewayRenewals processes one bounded batch for a saved owner whose
+// inference portal and tunnel may be inactive.
+func (i *Issuer) PollGatewayRenewals(ctx context.Context) error {
+	_, err := i.pollGatewayRenewals(ctx)
+	return err
+}
+
 func (i *Issuer) pollGatewayRenewals(ctx context.Context) (fullBatch bool, err error) {
 	i.mu.Lock()
 	if !i.configured() || len(i.bootstrap.records) == 0 {

@@ -11,6 +11,12 @@
       <a href="/catalog/status?view=devices"{{if eq .Page "Devices"}} aria-current="page"{{end}}>Devices</a>
       {{end}}
       {{end}}
+      {{if .ShowApprovals}}
+      <a class="approval-bell" data-approval-bell href="/approvals"{{if eq .Page "Approvals"}} aria-current="page"{{end}} aria-label="Approvals{{if .ApprovalCount}}, {{.ApprovalCount}} waiting{{end}}">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2.1 2.1 0 0 0 4 0"/></svg>
+        <span class="approval-count" data-approval-count aria-hidden="true"{{if not .ApprovalCount}} hidden{{end}}>{{.ApprovalCount}}</span>
+      </a>
+      {{end}}
       <a href="{{.HomeURL}}terms"{{if eq .Page "Terms and usage"}} aria-current="page"{{end}}>Terms and usage</a>
     </nav>
     {{template "theme-picker"}}

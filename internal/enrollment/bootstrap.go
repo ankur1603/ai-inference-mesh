@@ -345,6 +345,17 @@ func (i *Issuer) Tunnels(ctx context.Context, probe bool) TunnelView {
 }
 
 func (i *Issuer) DecideTunnel(ctx context.Context, id, public, wire string, approve bool) error {
+	return i.decideTunnel(ctx, id, public, wire, approve, true)
+}
+
+// QueueTunnelApproval verifies and saves the approval without changing a
+// stopped owner's host routes. The live owner delivers it when it returns.
+func (i *Issuer) QueueTunnelApproval(ctx context.Context, id, public, wire string) error {
+	return i.decideTunnel(ctx, id, public, wire, true, false)
+}
+
+func (i *Issuer) decideTunnel(ctx context.Context, id, public, wire string, approve, deliver bool) error {
+
 	i.mu.Lock()
 	if !i.configured() {
 		i.mu.Unlock()
@@ -389,6 +400,9 @@ func (i *Issuer) DecideTunnel(ctx context.Context, id, public, wire string, appr
 	}
 	owner, _ := url.Parse(i.invite.Body.Endpoint)
 	i.mu.Unlock()
+	if !deliver {
+		return nil
+	}
 	if name := s.service; name != "" {
 		binding := signRecord(s.key, "peer-binding", ownerBinding{owner.Hostname(), r.Ticket.Body.Address, wire, time.Now().Add(5 * time.Minute).Unix()})
 		data, _ := json.Marshal(binding)

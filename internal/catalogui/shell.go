@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"html/template"
 	"net/http"
+	"strings"
 )
 
 //go:embed shell.html
@@ -43,6 +44,8 @@ func ParseDevicePage(t *template.Template, html string) (*template.Template, err
 type Navigation struct {
 	Home, Cluster, ClusterURL, Page, Grafana string
 	Connected, CanEdit                       bool
+	ShowApprovals                            bool
+	ApprovalCount                            int
 }
 
 func (n Navigation) HomeURL() string {
@@ -59,6 +62,13 @@ func WithPortalNavigation(ctx context.Context, connected, canEdit bool) context.
 	return context.WithValue(ctx, portalNavigationKey{}, Navigation{Connected: connected, CanEdit: canEdit})
 }
 
+func WithApprovals(ctx context.Context, count int) context.Context {
+	n, _ := ctx.Value(portalNavigationKey{}).(Navigation)
+	n.ShowApprovals = true
+	n.ApprovalCount = count
+	return context.WithValue(ctx, portalNavigationKey{}, n)
+}
+
 func PortalNavigation(ctx context.Context, page string) Navigation {
 	n, _ := ctx.Value(portalNavigationKey{}).(Navigation)
 	n.Page = page
@@ -73,8 +83,10 @@ func ClusterNavigation(ctx context.Context, cluster, page string, canEdit bool) 
 		home = config.Setup + "/"
 		clusterURL = config.ClusterURL
 	}
-	return Navigation{Home: home, Cluster: cluster, ClusterURL: clusterURL, Page: page,
-		Connected: true, CanEdit: canEdit, Grafana: config.Grafana}
+	n := PortalNavigation(ctx, page)
+	n.Home, n.Cluster, n.ClusterURL = home, cluster, clusterURL
+	n.Connected, n.CanEdit, n.Grafana = true, canEdit, config.Grafana
+	return n
 }
 
 // ServeAppCSS serves the stylesheet also used by the local setup portal.
@@ -95,9 +107,14 @@ func RenderDevicePage(w http.ResponseWriter, code int, page *template.Template, 
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if w.Header().Get("Content-Security-Policy") == "" {
-		w.Header().Set("Content-Security-Policy", devicePageCSP)
+	policy := w.Header().Get("Content-Security-Policy")
+	if policy == "" {
+		policy = devicePageCSP
 	}
+	if !strings.Contains(policy, "connect-src ") {
+		policy += "; connect-src 'self'"
+	}
+	w.Header().Set("Content-Security-Policy", policy)
 	w.WriteHeader(code)
 	_, _ = w.Write(body.Bytes())
 }
