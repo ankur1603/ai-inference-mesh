@@ -55,7 +55,7 @@ Stage-to-stage activation streams require the updated attach protocol. Upgrade a
 
 The Grafana overview puts **Decode speed** next to **Time to first text**. Decode speed uses the inverse of the mean request-level seconds per token in a five-minute window. The requester writes exact per-request timing to `decode.summary` in its structured log. Find the record using the API's `X-Request-ID`. Both measurements use the interval from the first emitted token to the last. **Where startup time goes** breaks out discovery, route reservation, prompt processing, and checkpoint saves. **Where decode time goes by worker** shows local worker time and downstream wait. Downstream waits overlap, so adding them across workers would double-count time.
 
-**Worker activity and storage** shows one row per monitored target across the cluster. The model, checking device and stage filters apply to stage checks. The worker table always shows the whole cluster.
+**Worker activity and storage** shows one row per monitored target across the cluster. The model and stage filters apply to the Model stages table. The worker table always shows the whole cluster.
 
 | Column | How to read it |
 | --- | --- |
@@ -63,6 +63,8 @@ The Grafana overview puts **Decode speed** next to **Time to first text**. Decod
 | Active sessions | Current local stage and speech sessions. One distributed request can appear on several devices. Zero means idle. |
 | CPU and GPU | Utilization across the device, including other apps. A dash means no measurement. |
 | Cache used and Cache limit | Local stage files and temporary storage compared with the configured limit. Open **Model cache** on the device to inspect individual stages. |
+
+**Model stages** distinguishes current worker advertisements from past route checks. **Serving on** names the device advertising a stage through `mesh_worker_stage_published`. A busy worker can still advertise a stage. When no worker report is available, **Checked by** identifies the device that most recently tested that stage in the last 24 hours. The result applies to the time shown. Open Cluster status for a new check. A worker can serve requests without checking the route itself.
 
 For deeper investigation, query the metrics above in Grafana Explore with the Mesh Prometheus data source. For example, `sum by (path) (rate(mesh_peer_streams_total{purpose="activation"}[5m])) * 60` shows new direct and relayed activation streams per minute. A stream can carry many tokens, so a zero rate may mean a connection is being reused. The placement metric describes the assignment process. A worker waiting for another assignment can still serve an existing stage. Use **Cluster status** to check readiness.
 
