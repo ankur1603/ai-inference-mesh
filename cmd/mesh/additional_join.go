@@ -23,8 +23,8 @@ import (
 // Each additional enrollment has its own credentials, worker and loopback API.
 // Never replace the handler serving requests for the primary cluster.
 type membershipRow struct {
-	Name, URL, Enrollment, Status string
-	Online                        bool
+	Name, URL, Enrollment, Status, Role string
+	Online                              bool
 }
 
 type membership struct {
@@ -33,6 +33,7 @@ type membership struct {
 }
 
 type additionalJoins struct {
+	owner    *membership
 	mu       sync.Mutex
 	profiles map[string]membership
 	home     string
@@ -81,9 +82,15 @@ func (a *additionalJoins) rows() []membershipRow {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var rows []membershipRow
+	if a.owner != nil {
+		view := a.owner.portal.homeView()
+		if view.Network {
+			rows = append(rows, membershipRow{Name: view.Cluster, URL: a.owner.base + "/cluster", Role: "Owner", Status: view.State, Online: view.Status})
+		}
+	}
 	for _, m := range a.profiles {
 		view := m.portal.homeView()
-		row := membershipRow{Name: m.name, Enrollment: m.base + "/enroll", Online: view.Status, Status: view.State}
+		row := membershipRow{Name: m.name, Role: "Joined", Enrollment: m.base + "/enroll", Online: view.Status, Status: view.State}
 		row.URL = row.Enrollment
 		if row.Online {
 			row.URL = m.base + "/cluster"

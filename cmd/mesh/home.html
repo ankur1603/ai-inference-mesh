@@ -51,9 +51,9 @@
         {{end}}
         {{range .Memberships}}
         <li class="cluster-row">
-          <div class="cluster-row-name"><a href="{{.URL}}">{{.Name}}</a><span class="muted">Joined</span></div>
+          <div class="cluster-row-name"><a href="{{.URL}}">{{.Name}}</a><span class="muted">{{.Role}}</span></div>
           <span class="pill{{if .Online}} online{{end}}" role="status">{{.Status}}</span>
-          <div class="actions"><a class="button secondary" href="{{.Enrollment}}">View enrollment</a></div>
+          {{if .Enrollment}}<div class="actions"><a class="button secondary" href="{{.Enrollment}}">View enrollment</a></div>{{end}}
         </li>
         {{end}}
         {{range .Managed.Rows}}

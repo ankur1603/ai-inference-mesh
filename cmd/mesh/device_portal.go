@@ -55,6 +55,7 @@ type ownerSettings struct {
 }
 
 type devicePortal struct {
+	discoveryURLOverride                bool
 	additional                          additionalJoins
 	parentHome                          string
 	publicDirectory                     *meshregistry.Client
@@ -226,6 +227,7 @@ func runDevicePortal(args []string) error {
 		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
 		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
 	d.runtimeOptions = runtimeOptions(ctx, rt)
+	d.discoveryURLOverride = directoryOverride
 	d.owner, err = readOwnerSettings(d.author())
 	if err == nil {
 		if d.joinOnly {
@@ -296,6 +298,11 @@ func runDevicePortal(args []string) error {
 		defer func() { stop(); d.additional.wait() }()
 		if err := d.restoreMemberships(); err != nil {
 			return err
+		}
+		if _, err := os.Stat(filepath.Join(d.dir, "hosted", "owner", ownerSettingsFile)); err == nil {
+			if err := d.openAdditionalOwner(); err != nil {
+				log.Printf("open saved additional owner: %v", err)
+			}
 		}
 	}
 	if *openBrowser && !d.joinOnly {
