@@ -64,12 +64,12 @@ func TestPortalPagesShareNavigationForTheCurrentRole(t *testing.T) {
 	portal := &devicePortal{dir: t.TempDir(), admin: localAdmin{disabled: true}}
 	handler := portal.routes(nil, nil)
 	for _, role := range []struct {
-		name, modelsURL string
-		connected       bool
+		name      string
+		connected bool
 	}{
 		{name: "setup"},
-		{name: "requester", connected: true, modelsURL: "/catalog/status#models"},
-		{name: "owner", connected: true, modelsURL: "/catalog"},
+		{name: "requester", connected: true},
+		{name: "owner", connected: true},
 	} {
 		t.Run(role.name, func(t *testing.T) {
 			if role.connected {
@@ -105,8 +105,8 @@ func TestPortalPagesShareNavigationForTheCurrentRole(t *testing.T) {
 			if hasStatus := strings.Contains(header, `href="/catalog/status"`); hasStatus != role.connected {
 				t.Fatalf("unexpected status link for %s: %s", role.name, header)
 			}
-			if role.connected && !strings.Contains(header, `href="`+role.modelsURL+`">Models</a>`) {
-				t.Fatalf("incorrect model destination for %s: %s", role.name, header)
+			if strings.Contains(header, ">Models</a>") || strings.Contains(header, ">Chat &amp; API</a>") {
+				t.Fatalf("duplicate menu entry for %s: %s", role.name, header)
 			}
 		})
 	}

@@ -33,10 +33,13 @@
     {{range $runtime, $problem := .CacheProblems}}
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
-    {{if .CanEdit}}<nav class="actions" aria-label="Cluster management">
+    <nav class="actions" aria-label="Cluster management">
+      <a href="?view=chat&amp;page={{.Page}}">Open chat and API details</a>
+      {{if .CanEdit}}
+      <a href="/catalog">Model catalog</a>
       {{if .Members}}<a href="/members#join-requests">Review join requests</a>{{end}}
       <a href="/catalog?add=1#add-model">Add model</a>
-    </nav>{{end}}
+    {{end}}</nav>
     <details class="details status-details">
       <summary>Status diagnostics</summary>
       <p>{{if .Static}}Configured stage route{{else if .Revision}}Signed catalog revision {{.Revision}}{{else}}Waiting for a signed catalog{{end}} · <a href="?page={{.Page}}&amp;format=json">View JSON</a></p>
