@@ -96,6 +96,16 @@ def verify_runtime(package, config):
     else:
         run(python, "-I", "-c", "import ctypes, gguf, numpy, sys; ctypes.CDLL(sys.argv[1]).mesh_stage_load",
             package / config["library"])
+        run(python, "-I", "-c",
+            "from transformers.utils.chat_template_utils import render_jinja_template; "
+            "text, _ = render_jinja_template(conversations=[[{'role':'user','content':'ok'}]], "
+            "chat_template='{{ messages[0].content }}'); "
+            "raise SystemExit(text != ['ok'])")
+        script = package / config["script"]
+        if output(python, script, "--probe-endpoints", package / config["library"]) != "native_endpoints_v1":
+            raise ValueError("Missing native stage endpoint support.")
+        if output(python, script, "--probe-q8") != "native_q8_v1":
+            raise ValueError("Missing Q8 stage conversion support.")
     run(python, package / config["script"], "--help")
 
 
