@@ -205,3 +205,21 @@ mesh -cluster-state "$WORKER_STATE" -model-id qwen3 \
 ```
 
 For stages downloaded by a worker, use the artifact cache and budgets above in place of `-stage-root`. Choose a rank that the installed runtime supports. Legacy native workers require a middle rank. On another machine, use the reachable peer listener and discovery addresses for that cluster. The built-in llama.cpp RPC server is separate from this stage worker.
+
+### Test cached Q8 conversion on a managed llama.cpp worker
+
+Set `MESH_NATIVE_Q8=1` in the managed worker's process environment before
+launching Mesh. The worker must have the current native stage runtime. Other
+workers choose their own runtime and can participate in the same route.
+
+The worker verifies its approved Safetensors stage, then encodes
+block-aligned matrices as Q8_0 in small batches. Small vectors and unaligned
+matrices retain floating-point storage. The worker writes the Q8 GGUF directly
+without creating a full FP16 intermediate. Mesh stores it beside the source
+stage in the worker's cache and verifies its checksum before reuse. Evicting
+the source stage also evicts the converted file.
+
+A cache miss reserves conversion memory and disk before conversion. Serving
+uses a separate memory reservation based on the verified GGUF size and the
+number of fixed-size KV contexts that fit. These are Mesh admission estimates.
+The worker logs conversion time and reports when it reuses the cached file.

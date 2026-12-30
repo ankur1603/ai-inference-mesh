@@ -135,3 +135,48 @@ func TestHybridStageKeepsNativeLimitAndBudgetsRecurrentMemory(t *testing.T) {
 		t.Fatalf("changed layout accepted: %v", err)
 	}
 }
+
+func TestQ8AdmissionUsesActualGGUFSizeAndFitsOneSession(t *testing.T) {
+	t.Setenv("MESH_MAX_STAGE_SESSIONS", "2")
+	root := t.TempDir()
+	dir := filepath.Join(root, "stage-000")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"head_dim":64,"num_key_value_heads":4,"max_position_embeddings":8192}`
+	for name, data := range map[string]string{"config.json": config, "partition.json": `{"start_layer":0,"end_layer":2}`, "model.safetensors": "weights"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage := provisionedStage{root: root, nativeQ8: true}
+	kv, err := placement.KVAtContext([]byte(config), placement.ContextTokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const quantizedBytes = 128 << 20
+	budget := placement.NativeQ8ResidentCost(quantizedBytes, 2*kv)
+	attempts := 0
+	reserve := func(_ context.Context, bytes, disk int64) (io.Closer, error) {
+		attempts++
+		if disk != 0 {
+			t.Fatal("re-reserved the disk space of a committed cached artifact")
+		}
+		if bytes > budget {
+			return nil, placement.ErrCapacity
+		}
+		if bytes != budget {
+			t.Fatalf("used %d bytes instead of the verified file plus one KV session: %d", bytes, budget)
+		}
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	if _, _, err := reserveStage(t.Context(), &stage, "llama.cpp", reserve); err == nil || attempts != 0 {
+		t.Fatal("serving was admitted without a verified GGUF")
+	}
+	stage.nativeGGUF = artifact.NativeQ8Stage{Path: "stage.gguf", Bytes: quantizedBytes}
+	lease, slots, err := reserveStage(t.Context(), &stage, "llama.cpp", reserve)
+	if err != nil || slots != 1 || attempts != 2 {
+		t.Fatalf("admission should fit one session: slots=%d attempts=%d err=%v", slots, attempts, err)
+	}
+	lease.Close()
+}

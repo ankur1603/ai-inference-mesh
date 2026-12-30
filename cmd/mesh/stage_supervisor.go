@@ -113,6 +113,7 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 		return err
 	}
 	p.nativeEndpoints = p.middleOnly && w.supportsNativeEndpoints(ctx)
+	p.nativeQ8 = p.nativeEndpoints && w.supportsNativeQ8(ctx)
 	p.hybridText = w.supportsHybrid(ctx)
 	p.qwenMoE = w.supportsQwenMoE(ctx)
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
@@ -376,7 +377,13 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 		}
 		if a.hub != nil && (a.hub.Hybrid != nil || p.middleOnly) {
 			weights, state := a.memoryInputs()
-			if memory, _ := placement.StageCost(p.middleOnly, weights, state); memory > p.weights {
+			memory, _ := placement.StageCost(p.middleOnly, weights, state)
+			if p.nativeQ8 {
+				// Actual Q8 size and KV are reserved after conversion.
+				// Avoid rejecting a cached stage on a source-byte estimate.
+				memory = 0
+			}
+			if memory > p.weights {
 				return false
 			}
 		}
@@ -500,7 +507,7 @@ func (l *budgetLease) Close() (err error) {
 
 func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *managedStage) error {
 	prepared := stage.prepared
-	lease, slots, err := reserveStage(ctx, &prepared, worker.backend, func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
+	reserve := func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
 		for {
 			used := s.used.Load()
 			if bytes > s.budget-used {
@@ -516,7 +523,11 @@ func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *
 			return nil, err
 		}
 		return &budgetLease{Closer: file, release: func() { s.used.Add(-bytes) }}, nil
-	})
+	}
+	if err := worker.prepareNativeQ8(ctx, &prepared, reserve); err != nil {
+		return err
+	}
+	lease, slots, err := reserveStage(ctx, &prepared, worker.backend, reserve)
 	if err != nil {
 		return err
 	}

@@ -36,6 +36,7 @@ type provisioner struct {
 	rank            int
 	middleOnly      bool
 	nativeEndpoints bool
+	nativeQ8        bool
 	hubRevision     uint64
 	hubPlans        map[string]artifact.HubPlan
 	retry           map[discovery.Stage]time.Time
@@ -67,6 +68,8 @@ func (a assignment) stage() discovery.Stage {
 }
 
 type provisionedStage struct {
+	nativeQ8            bool
+	nativeGGUF          artifact.NativeQ8Stage
 	native              *installedRuntime
 	cacheDir            string
 	cacheBudget         int64
@@ -128,6 +131,11 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 					disk = 0
 				}
 				memory, scratch := placement.StageCost(p.middleOnly || choice.native != nil, weights, kv)
+				if p.nativeQ8 {
+					// The converted output is reserved separately against the
+					// managed cache after the source has been installed.
+					memory, scratch = placement.Memory(weights, 0, 0), 0
+				}
 				lease, budgetErr = host.ReserveInstall(ctx, memory, disk+scratch, p.cache)
 				if budgetErr == nil {
 					budgetErr = p.install(ctx, choice, &root)
@@ -151,7 +159,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 					}
 					telemetry.Placement(ctx, telemetry.PlacementLoading)
 					prepared := provisionedStage{native: choice.native, root: root, stage: choice.stage(), claim: claim, model: choice.model,
-						cacheDir: p.cache, cacheBudget: p.disk}
+						cacheDir: p.cache, cacheBudget: p.disk, nativeQ8: p.nativeQ8}
 					if choice.hub != nil {
 						prepared.selectedWeightBytes = weights
 						prepared.hybrid = choice.hub.Hybrid

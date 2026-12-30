@@ -34,6 +34,7 @@ func (n *Node) AdvertiseNativeEndpointCapacity(ctx context.Context, offer func(c
 	n.AdvertiseMiddleCapacity(ctx, func(ctx context.Context) (placement.Offer, error) {
 		legacy, err := offer(ctx)
 		legacy.NativeEndpoints = false
+		legacy.NativeQ8 = false
 		return legacy, err
 	})
 }

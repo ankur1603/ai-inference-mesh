@@ -65,7 +65,7 @@ class NativeModel:
 
 
 class Stage:
-    def __init__(self, root, rank, library, threads, working_dir):
+    def __init__(self, root, rank, library, threads, working_dir, *, gguf_path=None):
         manifest_path = root / "bundle-manifest.json"
         bundle = read_json(manifest_path)
         size = bundle["stage_count"]
@@ -97,8 +97,9 @@ class Stage:
                 eos = config.get("eos_token_id", self.tokenizer.eos_token_id)
             self.stop_tokens.update(eos if isinstance(eos, list) else [eos])
             self.stop_tokens.discard(None)
-        write_stage_gguf(converted, directory, index, config, start, end, role=role)
-        self.model = NativeModel(library, converted, role)
+        if gguf_path is None:
+            write_stage_gguf(converted, directory, index, config, start, end, role=role)
+        self.model = NativeModel(library, gguf_path or converted, role)
 
     def close(self):
         self.model.close()
@@ -194,7 +195,38 @@ class Session:
         return reply, result.astype("<f4", copy=False).tobytes()
 
 
+def prepare_q8(args, *, estimate=False):
+    from llama_stage_quantize import write_q8_stage
+
+    parser = argparse.ArgumentParser(description="Convert a verified Qwen3 stage to Q8_0")
+    parser.add_argument("stage_root", type=Path)
+    parser.add_argument("rank", type=int)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("limit", type=int)
+    options = parser.parse_args(args)
+    root = options.stage_root.resolve()
+    size = read_json(root / "bundle-manifest.json")["stage_count"]
+    if not 0 <= options.rank < size or size < 2:
+        parser.error("stage rank outside the bundle")
+    manifest, config, directory, index = verify_stage(root, options.rank, size, isolated=True)
+    role = "ingress" if options.rank == 0 else "egress" if options.rank == size - 1 else "middle"
+    if manifest["role"] != role:
+        raise ValueError("native stage role does not match its rank")
+    size = write_q8_stage(options.output, directory, index, config, manifest["start_layer"],
+                          manifest["end_layer"], role, options.limit, estimate=estimate)
+    if estimate:
+        print(size)
+
+
 def main():
+    if sys.argv[1:2] in (["--prepare-q8"], ["--estimate-q8"]):
+        prepare_q8(sys.argv[2:], estimate=sys.argv[1] == "--estimate-q8")
+        return
+    if sys.argv[1:] == ["--probe-q8"]:
+        import llama_stage_quantize
+        if llama_stage_quantize.Q8 and callable(llama_stage_quantize.gguf.quantize):
+            print("native_q8_v1")
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     if len(sys.argv) == 3 and sys.argv[1] == "--probe-endpoints":
         from tokenizers.decoders import DecodeStream
@@ -210,12 +242,13 @@ def main():
     parser.add_argument("--library", required=True, type=Path)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--context-limit", type=int)
+    parser.add_argument("--gguf", type=Path)
     parser.add_argument("--socket", required=True, type=Path)
     args = parser.parse_args()
     if not 0 < args.threads <= 256:
         parser.error("--threads must be between 1 and 256")
     with tempfile.TemporaryDirectory(dir=args.socket.parent) as directory:
-        stage = Stage(args.stage_root.resolve(), args.stage_index, args.library.resolve(), args.threads, Path(directory))
+        stage = Stage(args.stage_root.resolve(), args.stage_index, args.library.resolve(), args.threads, Path(directory), gguf_path=args.gguf)
         if args.context_limit is not None:
             stage.info["context_limit"] = min(stage.info["context_limit"], args.context_limit)
         try:

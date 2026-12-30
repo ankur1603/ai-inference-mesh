@@ -130,6 +130,9 @@ func (w stageWorker) serveAdmitted(ctx context.Context, prepared provisionedStag
 		args = append(args, "--hybrid-text")
 	}
 	args = append(args, w.options...)
+	if prepared.nativeGGUF.Path != "" {
+		args = append(args, "--gguf", prepared.nativeGGUF.Path)
+	}
 	var pending pendingContextLeases
 	defer pending.close()
 	admission := peerstage.ContextAdmission{Reserve: prepared.reserveContext, Retain: pending.retain, ManagedDisk: prepared.cacheDir != ""}
@@ -219,7 +222,7 @@ func (w stageWorker) advertiseRuntime(ctx context.Context, p provisioner, capaci
 	}
 	publish(ctx, func(ctx context.Context) (placement.Offer, error) {
 		o, err := capacity(ctx)
-		o.RuntimeProfile = placement.RuntimeProfile{Name: w.identity.Name, DualEndpoint: o.DualEndpoint, NativeEndpoints: p.nativeEndpoints, Version: 1, Runtime: backend, OS: runtime.GOOS, Download: p.download}
+		o.RuntimeProfile = placement.RuntimeProfile{Name: w.identity.Name, DualEndpoint: o.DualEndpoint, NativeEndpoints: p.nativeEndpoints, NativeQ8: p.nativeQ8, Version: 1, Runtime: backend, OS: runtime.GOOS, Download: p.download}
 		o.HybridText = p.hybridText
 		o.QwenMoE = p.qwenMoE
 		o.Prefill = w.timings.Snapshot()

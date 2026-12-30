@@ -229,7 +229,7 @@ func validateRoute(source HubPlan, cuts []int, order []placement.Offer) (HubPlan
 	plan := repartition(source, cuts)
 	for rank, host := range order {
 		disk, weights, download := plan.Sizes(rank)
-		_, scratch := placement.StageCost(host.Native(), weights, 0)
+		_, scratch := host.StageCost(weights, 0)
 		if (host.Native() && !plan.NativeStage(rank, host.NativeEndpoints)) || disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
 			return HubPlan{}, false
 		}
@@ -242,7 +242,9 @@ func validateRoute(source HubPlan, cuts []int, order []placement.Offer) (HubPlan
 // offer can still have little room for a native stage or a bounded download.
 func usableWeights(o placement.Offer) int64 {
 	bound := min(o.Weights, o.Memory, o.Disk)
-	if o.Native() {
+	if o.NativeQ8 {
+		bound = min(bound, o.Memory/6, o.Disk/6)
+	} else if o.Native() {
 		bound = min(bound, o.Memory/25, o.Disk/17)
 	}
 	if o.Download > 0 {
@@ -385,7 +387,7 @@ func limitedPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []plac
 				}
 			}
 			weights := prefix[end] - prefix[start] + overhead
-			memory, scratch := placement.StageCost(host.Native(), weights, plan.StateBytes(start, end))
+			memory, scratch := host.StageCost(weights, plan.StateBytes(start, end))
 			return weights <= host.Weights && weights+scratch <= host.Disk && memory <= host.Memory*fraction/1024
 		}
 		if i == len(hosts)-1 && !fits(end) {

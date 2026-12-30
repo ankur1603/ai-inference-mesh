@@ -22,6 +22,32 @@ TENSORS = {
 }
 
 
+def add_stage_metadata(writer, config, start, end, role):
+    hidden = config["hidden_size"]
+    writer.add_name(f"Qwen3 Mesh {role} stage")
+    writer.add_context_length(config["max_position_embeddings"])
+    writer.add_embedding_length(hidden)
+    writer.add_block_count(end - start)
+    writer.add_feed_forward_length(config["intermediate_size"])
+    writer.add_head_count(config["num_attention_heads"])
+    writer.add_head_count_kv(config["num_key_value_heads"])
+    head_dim = config["head_dim"]
+    writer.add_key_length(head_dim)
+    writer.add_value_length(head_dim)
+    writer.add_rope_dimension_count(head_dim)
+    writer.add_rope_freq_base(config.get("rope_theta", 10000))
+    writer.add_layer_norm_rms_eps(config["rms_norm_eps"])
+    # Token IDs on the wire come from the signed Hugging Face tokenizer.
+    # llama.cpp only uses this vocabulary to size the embedding and logits.
+    vocab = config["vocab_size"] if role != "middle" else 3
+    writer.add_tokenizer_model("llama")
+    writer.add_token_list(["<unk>", "<s>", "</s>"] + [f"mesh_{i}" for i in range(3, vocab)])
+    writer.add_token_types([2, 3, 3] + [1] * (vocab - 3))
+    writer.add_unk_token_id(0)
+    writer.add_bos_token_id(1)
+    writer.add_eos_token_id(2)
+
+
 def write_stage_gguf(path, directory, index, config, start, end, *, role="middle"):
     validate_qwen_stage(config)
     if role not in ("ingress", "middle", "egress"):
@@ -31,28 +57,8 @@ def write_stage_gguf(path, directory, index, config, start, end, *, role="middle
     quantization = config.get("quantization", {})
     writer = gguf.GGUFWriter(path, "qwen3", use_temp_file=True)
     try:
-        writer.add_name(f"Qwen3 Mesh {role} stage")
-        writer.add_context_length(config["max_position_embeddings"])
-        writer.add_embedding_length(hidden)
-        writer.add_block_count(end - start)
-        writer.add_feed_forward_length(config["intermediate_size"])
-        writer.add_head_count(config["num_attention_heads"])
-        writer.add_head_count_kv(config["num_key_value_heads"])
-        head_dim = config["head_dim"]
-        writer.add_key_length(head_dim)
-        writer.add_value_length(head_dim)
-        writer.add_rope_dimension_count(head_dim)
-        writer.add_rope_freq_base(config.get("rope_theta", 10000))
-        writer.add_layer_norm_rms_eps(config["rms_norm_eps"])
-        # Token IDs on the wire come from the signed Hugging Face tokenizer.
-        # llama.cpp only uses this vocabulary to size the embedding and logits.
+        add_stage_metadata(writer, config, start, end, role)
         vocab = config["vocab_size"] if role != "middle" else 3
-        writer.add_tokenizer_model("llama")
-        writer.add_token_list(["<unk>", "<s>", "</s>"] + [f"mesh_{i}" for i in range(3, vocab)])
-        writer.add_token_types([2, 3, 3] + [1] * (vocab - 3))
-        writer.add_unk_token_id(0)
-        writer.add_bos_token_id(1)
-        writer.add_eos_token_id(2)
         if role == "middle":
             embedding = np.zeros((3, hidden), dtype=np.float16)
         else:
