@@ -122,20 +122,22 @@ available, logical file size and usage. The page checks local file leases.
 An in-use stage can be loading, serving or finishing a request. A busy cache
 can be inspected after the install or cleanup finishes.
 
-**Clear unused cache** asks for confirmation and checks leases again before
-deleting unused stages and interrupted downloads. **Automatic cleanup** is
-off by default. When enabled, the running supervisor periodically removes
-unused stages and keeps resumable transfers subject to the disk budget.
-Reusing a removed stage requires another download.
+Idle stages remain available for reuse. When a download would exceed the
+cache budget, Mesh reclaims interrupted transfers first, except the one
+being resumed. It then selects the least recently used inactive stages
+across models until the download fits. An active stage protects its own
+files. Other stages of the same model remain eligible. **Clear unused
+cache** provides a manual override with confirmation and a fresh lease
+check.
 
-A separate check runs under the cache lock during managed installation,
-even with automatic cleanup off. If a new stage would complete a bundle,
-Mesh removes unused sibling stages before transferring weights. If the
-remaining stages are in use and would complete the bundle, Mesh rejects the
-assignment. For a different partition of the same Hub repository, the old
-layout must first leave the cache. A verification-only lookup rejects a
-conflict without changing files. Existing complete stage sets are flagged
-on the page and checked on reuse. Viewing the page does not clear them.
+If a new download would complete a model, Mesh must free a rank of that
+model even if disk space is plentiful. It selects the least recently used
+eligible sibling rank. For a different partition of the same Hub repository,
+the old layout must first leave the cache. Mesh checks eligibility and
+capacity before deleting selected stages. If either check fails, the
+download is blocked and the cached stages remain available. Cache hits
+never trigger stage eviction. Existing complete sets are flagged and
+blocked on reuse until the conflict is cleared.
 
 This check applies independently to each managed stage cache. It cannot
 prevent a device operator from copying files, retaining backups, using

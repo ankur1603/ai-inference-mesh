@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -93,7 +92,6 @@ type stageSupervisor struct {
 	checking       bool
 	offer          placement.WorkerOffer
 	nextTry        time.Time
-	lastCacheTrim  time.Time
 	lastCacheOffer time.Time
 	lastColdScan   time.Time
 	workers        sync.WaitGroup
@@ -263,7 +261,6 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 		}
 	}
 	s.enforceStageLimit(ctx)
-	s.trimCacheIfNeeded()
 	if time.Since(s.lastCacheOffer) >= 30*time.Second {
 		s.lastCacheOffer = time.Now()
 		used, _, _, err := artifact.StageCacheDisk(s.plan.cache)
@@ -408,26 +405,16 @@ func protectActiveCache(policy artifact.CachePolicy, active map[discovery.Stage]
 	if policy == nil {
 		return nil
 	}
-	return func(digest string, remove func() error) (bool, error) {
-		for _, item := range active {
+	return func(digest string, rank int) bool {
+		for id, item := range active {
+			if id.Rank != rank {
+				continue
+			}
 			if model := item.prepared.model; model.Bundle == digest || model.ArtifactHash == digest {
-				return false, nil
+				return false
 			}
 		}
-		return policy(digest, remove)
-	}
-}
-
-func (s *stageSupervisor) trimCacheIfNeeded() {
-	if s.plan.cachePolicy == nil || s.selecting != nil || time.Since(s.lastCacheTrim) < time.Minute {
-		return
-	}
-	s.lastCacheTrim = time.Now()
-	err := artifact.TrimStageCache(s.plan.cache, s.plan.disk, protectActiveCache(s.plan.cachePolicy, s.active))
-	if errors.Is(err, artifact.ErrCacheFull) && s.plan.cacheHealth != nil {
-		s.plan.cacheHealth(err)
-	} else if err != nil {
-		log.Printf("trim model cache: %v", err)
+		return policy(digest, rank)
 	}
 }
 

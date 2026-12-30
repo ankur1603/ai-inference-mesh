@@ -96,12 +96,17 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if err := filelock.Acquire(ctx, lock); err != nil {
 		return "", err
 	}
-	managed := len(policy) > 0 && policy[0] != nil
-	guard := func(readOnly bool) error {
-		if !managed {
+	var incoming *incomingStage
+	var evict CachePolicy
+	if len(policy) > 0 && policy[0] != nil {
+		evict = policy[0]
+		incoming = &incomingStage{key: key, repo: repo, bundle: bundle, rank: rank, count: count}
+	}
+	checkHit := func() error {
+		if incoming == nil {
 			return nil
 		}
-		return guardCoverage(cache, key, rank, count, repo, bundle, readOnly)
+		return incoming.checkHit(cache)
 	}
 	if ctx.Value(verifiedCacheOnlyKey{}) == true {
 		if needed > budget {
@@ -112,7 +117,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		if err := verify(target); err != nil {
 			return "", fmt.Errorf("verified stage cache required: %w", err)
 		}
-		if err := guard(true); err != nil {
+		if err := checkHit(); err != nil {
 			return "", err
 		}
 		telemetry.ArtifactStart(ctx, 0)
@@ -144,7 +149,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if statErr == nil {
 		telemetry.Placement(ctx, telemetry.PlacementVerifying)
 		if err := verify(target); err == nil {
-			if err := guard(false); err != nil {
+			if err := checkHit(); err != nil {
 				return "", err
 			}
 			clearStageEvicted(cache, filepath.Base(target))
@@ -191,14 +196,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 			return "", err
 		}
 	}
-	if err := guard(false); err != nil {
-		return "", err
-	}
-	var evict CachePolicy
-	if len(policy) != 0 {
-		evict = policy[0]
-	}
-	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName, key)
+	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName, incoming)
 	if err != nil {
 		return "", err
 	}

@@ -12,7 +12,8 @@
       <div><h1>Model cache</h1><p>Stage files on this device</p></div>
       <a class="button secondary" href="/model-cache">Refresh</a>
     </header>
-    <p>Before a managed download would complete a model in one cache, Mesh removes unused stages or blocks the download. Stages in use stay protected.</p>
+    <p>Mesh keeps unused stages for reuse. When a download needs space, Mesh clears interrupted transfers first, then the least recently used stages. Stages in use stay protected.</p>
+    <p class="hint">If a download would complete a model in this cache, Mesh removes the least recently used eligible stage of that model or blocks the download.</p>
     {{range .Caches}}
     <section class="stack">
       <header class="section-heading"><h2>{{.Name}}</h2>{{if not .Problem}}<strong>{{size .Total}} on disk</strong>{{end}}</header>
@@ -32,11 +33,6 @@
       <form method="post" action="/model-cache" class="stack">
         <input type="hidden" name="token" value="{{$.Token}}">
         <input type="hidden" name="cache" value="{{.ID}}">
-        <div class="section-heading">
-          <h3>Automatic cleanup · {{if .Automatic}}On{{else}}Off{{end}}</h3>
-          {{if .Automatic}}<button class="secondary" name="action" value="disable">Turn off</button>{{else}}<button class="secondary" name="action" value="enable">Turn on</button>{{end}}
-        </div>
-        <p class="hint">While the worker runs, remove unused stages during periodic cache checks. Keep interrupted downloads for resuming. Reassigned stages may need to download again.</p>
         {{if .Reclaimable}}<details class="details">
           <summary>Clear unused cache</summary>
           <p>This removes all currently unused stages and interrupted downloads in this cache. Mesh checks again for active stages before deleting files.</p>

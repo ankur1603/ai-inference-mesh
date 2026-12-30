@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"ai-inference-mesh/internal/filelock"
 )
 
 func TestCacheEvictsOnlyEligibleArtifacts(t *testing.T) {
@@ -39,11 +37,8 @@ func TestCacheEvictsOnlyEligibleArtifacts(t *testing.T) {
 		if _, err := fitCache(root, 10, 25, stage, nil); !errors.Is(err, ErrCacheFull) {
 			t.Fatalf("expected a full cache, got %v", err)
 		}
-		available, err := fitCache(root, 10, 25, stage, func(digest string, remove func() error) (bool, error) {
-			if digest != obsolete {
-				return false, nil
-			}
-			return true, remove()
+		available, err := fitCache(root, 10, 25, stage, func(digest string, rank int) bool {
+			return digest == obsolete
 		})
 		if err != nil || available != 12 {
 			t.Fatalf("available: %d, error: %v", available, err)
@@ -73,7 +68,7 @@ func TestCacheCountsCheckpointsAndKeepsTheStageBeingResumed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	available, err := fitCacheExcluding(root, 18, 26, true, nil, current)
+	available, err := fitCacheExcluding(root, 18, 26, true, nil, current, nil)
 	if err != nil || available != 18 {
 		t.Fatalf("resume budget = %d, err = %v", available, err)
 	}
@@ -87,7 +82,7 @@ func TestCacheCountsCheckpointsAndKeepsTheStageBeingResumed(t *testing.T) {
 	}
 }
 
-func TestRollingCacheReclaimsLeastRecentlyUsedModelAsAGroup(t *testing.T) {
+func TestRollingCacheReclaimsOnlyLeastRecentlyUsedEligibleStage(t *testing.T) {
 	old, recent := strings.Repeat("b", 64), strings.Repeat("a", 64)
 	for _, pinOld := range []bool{false, true} {
 		root := t.TempDir()
@@ -111,56 +106,100 @@ func TestRollingCacheReclaimsLeastRecentlyUsedModelAsAGroup(t *testing.T) {
 		stale := put(old, 0, time.Now().Add(-2*time.Hour))
 		put(old, 1, time.Now().Add(-time.Hour))
 		put(recent, 0, time.Now())
-		want := old
 		if pinOld {
 			pin, err := PinStage(t.Context(), stale)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer pin.Close()
-			want = recent
 		}
-		var removed string
-		if _, err := fitCache(root, 10, 30, true, func(digest string, remove func() error) (bool, error) {
-			removed = digest
-			return true, remove()
-		}); err != nil || removed != want {
-			t.Fatalf("pinOld=%v removed %q want %q: %v", pinOld, removed, want, err)
+		if _, err := fitCache(root, 10, 30, true, allowManaged); err != nil {
+			t.Fatal(err)
 		}
-		if StageEvicted(root, old, 0) == pinOld || StageEvicted(root, old, 1) == pinOld ||
-			StageEvicted(root, recent, 0) != pinOld {
-			t.Fatalf("pinOld=%v eviction split a model or missed its durable marker", pinOld)
+		if StageEvicted(root, old, 0) == pinOld || StageEvicted(root, old, 1) != pinOld || StageEvicted(root, recent, 0) {
+			t.Fatalf("wrong stage evicted with oldest pinned=%v", pinOld)
 		}
 	}
 }
 
-func TestTrimStageCacheSkipsActiveInstall(t *testing.T) {
+func TestDownloadEvictionPreflight(t *testing.T) {
 	root := t.TempDir()
-	digest := strings.Repeat("a", 64)
-	stage := filepath.Join(root, digest+"-"+stageDir(0))
-	if err := os.Mkdir(stage, 0700); err != nil {
+	key := strings.Repeat("a", 64)
+	for rank := range 3 {
+		dir := filepath.Join(root, key+"-"+stageDir(rank))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "weights"), make([]byte, 10), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(int64(100-rank), 0)
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// New stage, same model, but there is room and no coverage conflict.
+	incoming := &incomingStage{key: key, rank: 3, count: 5}
+	fit := func(bytes int64, policy CachePolicy) error {
+		_, err := fitCacheExcluding(root, bytes, 40, true, policy, "", incoming)
+		return err
+	}
+	if err := fit(10, allowManaged); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(stage, "weights"), make([]byte, 10), 0600); err != nil {
+	incoming.count = 4
+	// Even when a sibling must go for coverage, an impossible transfer must
+	// not consume any of the available cached stages.
+	if err := fit(40, func(_ string, rank int) bool { return rank != 0 }); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("got %v", err)
+	}
+	for rank := range 3 {
+		if StageEvicted(root, key, rank) {
+			t.Fatalf("premature eviction %d", rank)
+		}
+	}
+	if err := fit(10, allowManaged); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
+	if !StageEvicted(root, key, 2) || StageEvicted(root, key, 1) || StageEvicted(root, key, 0) {
+		t.Fatal("coverage must evict only the oldest sibling")
+	}
+	incoming.key = strings.Repeat("b", 64)
+	if err := fit(31, allowManaged); err != nil {
 		t.Fatal(err)
 	}
-	if err := filelock.Acquire(t.Context(), lock); err != nil {
-		lock.Close()
+	if !StageEvicted(root, key, 0) || !StageEvicted(root, key, 1) {
+		t.Fatal("download needed both remaining stages")
+	}
+}
+
+func TestRecentSessionChangesEvictionOrder(t *testing.T) {
+	root := t.TempDir()
+	key := strings.Repeat("f", 64)
+	now := time.Now()
+	for rank := range 2 {
+		dir := filepath.Join(root, key+"-"+stageDir(rank))
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "weights"), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := TouchStage(dir); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(time.Duration(rank-2) * 10 * time.Second)
+		if err := os.Chtimes(filepath.Join(dir, stageLastUsed), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := TouchStage(filepath.Join(root, key+"-"+stageDir(0))); err != nil {
 		t.Fatal(err)
 	}
-	policy := func(_ string, remove func() error) (bool, error) { return true, remove() }
-	if err := TrimStageCache(root, 5, policy); err != nil || StageEvicted(root, digest, 0) {
-		lock.Close()
-		t.Fatalf("trim modified a busy cache: %v", err)
-	}
-	if err := lock.Close(); err != nil {
+	if _, err := fitCache(root, 4, 8, true, allowManaged); err != nil {
 		t.Fatal(err)
 	}
-	if err := TrimStageCache(root, 5, policy); err != nil || !StageEvicted(root, digest, 0) {
-		t.Fatalf("trim did not reclaim an idle over-budget cache: %v", err)
+	if StageEvicted(root, key, 0) || !StageEvicted(root, key, 1) {
+		t.Fatal("recent session did not promote stage 0")
 	}
 }

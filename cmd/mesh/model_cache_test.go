@@ -30,9 +30,9 @@ func TestLocalCachePortal(t *testing.T) {
 	}
 	request("POST", "cache=joined&action=clear", 403)
 	request("POST", "token=local&cache=../&action=clear", 400)
-	request("POST", "token=local&cache=joined&action=enable", 303)
+	request("POST", "token=local&cache=joined&action=enable", 400)
 	body := request("GET", "", 200)
-	for _, part := range []string{"Joined worker", "4 B", "Unused", "Confirm cleanup", "Automatic cleanup · On"} {
+	for _, part := range []string{"Joined worker", "4 B", "Unused", "Confirm cleanup", "least recently used stages"} {
 		if !strings.Contains(body, part) {
 			t.Fatal("missing " + part)
 		}

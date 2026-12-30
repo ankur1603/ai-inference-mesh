@@ -27,14 +27,11 @@ type CacheEntry struct {
 type CacheReport struct {
 	Entries                            []CacheEntry
 	Active, Unused, Interrupted, Other int64
-	Automatic                          bool
 	Complete                           []string
 }
 
 func (r CacheReport) Reclaimable() int64 { return r.Unused + r.Interrupted }
 func (r CacheReport) Total() int64       { return r.Active + r.Reclaimable() + r.Other }
-
-const autoCleanup = ".remove-unused-stages"
 
 // Caller holds the installation lock. Only canonical stage directories belong
 // to this inventory. Never take a deletion path from the portal or metadata.
@@ -93,87 +90,95 @@ func cacheEntry(root string, e os.DirEntry) (CacheEntry, bool) {
 // Lease acquisition and deletion must be one operation. A shared lease held by
 // a loader, serving process or draining session wins even across processes.
 func (c CacheEntry) unused(remove bool) (bool, error) {
-	if c.partial {
-		if remove {
-			return true, os.RemoveAll(c.path)
-		}
-		return true, nil
+	pin, ok, err := c.lockUnused()
+	if err != nil || !ok {
+		return false, err
 	}
-	return evictModel(filepath.Dir(c.path), true, func(_ string, drop func() error) (bool, error) {
-		if remove {
-			return true, drop()
-		}
-		return true, nil
-	}, &cacheModel{digest: c.digest, paths: []string{c.path}})
+	if pin != nil {
+		defer pin.Close()
+	}
+	if remove {
+		return true, c.remove()
+	}
+	return true, nil
 }
 
-// Protect the incoming rank even on a cache hit. A different partition of the
-// same Hub repository must leave before a new layout can enter the cache.
-// Verified-only lookups never mutate the cache.
-func guardCoverage(root, key string, rank, count int, repo, bundle string, readOnly bool) error {
-	if count < 2 {
-		return ErrStageCoverage
-	}
+// On a cache hit, check coverage without evicting anything. Existing conflicts
+// require an explicit cleanup or a subsequent download.
+func (in incomingStage) checkHit(root string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
-	var conflicts []CacheEntry
-	ranks := map[int]bool{rank: true}
+	var queue []*cacheCandidate
 	for _, e := range entries {
-		c, ok := cacheEntry(root, e)
-		if !ok {
-			continue
+		if c, ok := cacheEntry(root, e); ok {
+			queue = append(queue, &cacheCandidate{CacheEntry: c})
 		}
-		if c.digest == key && c.Rank == rank {
-			continue
-		}
-		same := c.digest == key || (bundle != "" && c.bundle == bundle)
-		// Old interrupted Hub transfers may predate the saved plan. They cannot
-		// safely be assumed unrelated when switching assignments.
-		if !same && !(repo != "" && (strings.EqualFold(c.repo, repo) || (c.partial && c.repo == ""))) {
-			continue
-		}
-		if !same {
-			if readOnly {
-				return ErrStageCoverage
-			}
-			removed, err := c.unused(true)
-			if err != nil {
-				return err
-			}
-			if !removed {
-				return ErrStageCoverage
-			}
-			continue
-		}
-		ranks[c.Rank] = true
-		conflicts = append(conflicts, c)
 	}
-	if len(ranks) < count {
-		return nil
-	}
-	if readOnly {
+	return in.protectCoverage(queue, nil)
+}
+
+// Only a sibling rank can resolve a coverage conflict. Keep every other
+// reusable rank, even when the incoming download is from the same model.
+func (in incomingStage) protectCoverage(queue []*cacheCandidate, reserve func(...*cacheCandidate) (bool, error)) error {
+	if in.count < 2 {
 		return ErrStageCoverage
 	}
-	retained := map[int]bool{rank: true}
-	for _, c := range conflicts {
-		removed, err := c.unused(true)
+	byRank := make(map[int][]*cacheCandidate)
+	var order []int
+	for _, c := range queue {
+		if c.digest == in.key || (in.bundle != "" && c.bundle == in.bundle) {
+			if c.Rank == in.rank || c.Rank >= in.count {
+				continue
+			}
+			byRank[c.Rank] = append(byRank[c.Rank], c)
+			continue
+		}
+		// Different layouts can overlap. Legacy interrupted downloads without
+		// source metadata cannot be proven disjoint from the incoming Hub plan.
+		if in.repo == "" || !(strings.EqualFold(c.repo, in.repo) || (c.partial && c.repo == "")) {
+			continue
+		}
+		if reserve == nil {
+			return ErrStageCoverage
+		}
+		ok, err := reserve(c)
 		if err != nil {
 			return err
 		}
-		if !removed {
-			retained[c.Rank] = true
+		if !ok {
+			return ErrStageCoverage
 		}
 	}
-	if len(retained) >= count {
+	if len(byRank) < in.count-1 {
+		return nil
+	}
+	if reserve == nil {
 		return ErrStageCoverage
 	}
-	return nil
+	// A rank can have duplicate copies or a checkpoint. Rank recency is the
+	// most recent copy, and all its copies must be removable together.
+	for _, c := range queue {
+		group := byRank[c.Rank]
+		if len(group) > 0 && c == group[len(group)-1] {
+			order = append(order, c.Rank)
+		}
+	}
+	for _, rank := range order {
+		ok, err := reserve(byRank[rank]...)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return ErrStageCoverage
 }
 
 // ManageStageCache is local to a single managed cache. Cleanup keeps runtime
-// scratch, unrecognized files and live stages. Auto mode preserves resumable downloads.
+// scratch, unrecognized files and live stages.
 func ManageStageCache(root, action string) (CacheReport, error) {
 	var report CacheReport
 	info, err := os.Lstat(root)
@@ -196,26 +201,9 @@ func ManageStageCache(root, action string) (CacheReport, error) {
 	} else if !ok {
 		return report, ErrCacheBusy
 	}
-	marker := filepath.Join(root, autoCleanup)
-	switch action {
-	case "enable":
-		f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			err = f.Close()
-		}
-		if err != nil && !os.IsExist(err) {
-			return report, err
-		}
-	case "disable":
-		if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
-			return report, err
-		}
-	case "", "clear":
-	default:
+	if action != "" && action != "clear" {
 		return report, errors.New("invalid cache action")
 	}
-	info, err = os.Lstat(marker)
-	report.Automatic = err == nil && info.Mode().IsRegular()
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return report, err

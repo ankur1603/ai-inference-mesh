@@ -12,7 +12,7 @@ import (
 	"ai-inference-mesh/internal/filelock"
 )
 
-func allowManaged(_ string, drop func() error) (bool, error) { return true, drop() }
+func allowManaged(string, int) bool { return true }
 
 func TestManagedCoverageBeforeTransfer(t *testing.T) {
 	old := client.Transport
@@ -86,7 +86,8 @@ func TestCacheCleanupAndLegacyCoverage(t *testing.T) {
 	if err != nil || r.Total() != 16 || r.Reclaimable() != 8 || r.Active != 4 || r.Other != 4 {
 		t.Fatalf("report %+v %v", r, err)
 	}
-	if err := guardCoverage(root, key, 1, 3, "", "", true); !errors.Is(err, ErrStageCoverage) {
+	in := incomingStage{key: key, rank: 1, count: 3}
+	if err := in.checkHit(root); !errors.Is(err, ErrStageCoverage) {
 		t.Fatal("read-only hit accepted complete cache")
 	}
 	for _, p := range []string{first, second, partial, other} {
@@ -94,27 +95,21 @@ func TestCacheCleanupAndLegacyCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := guardCoverage(root, key, 1, 3, "", "", false); err != nil {
+	if _, err := fitCacheExcluding(root, 1, 1<<20, true, allowManaged, "", &in); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(partial); !os.IsNotExist(err) {
 		t.Fatal("kept conflicting interrupted transfer")
 	}
-	if err := guardCoverage(root, key, 1, 3, "", "", false); err != nil {
+	if _, err := fitCacheExcluding(root, 1, 1<<20, true, allowManaged, "", &in); err != nil {
 		t.Fatal("two of three should be allowed", err)
 	}
 	put(resumePrefix + strings.Repeat("b", 64) + "-stage-000")
-	if r, err := ManageStageCache(root, "enable"); err != nil || !r.Automatic {
-		t.Fatalf("enable: %v", err)
+	if r, err := ManageStageCache(root, ""); err != nil || r.Interrupted != 4 || r.Unused != 4 {
+		t.Fatalf("inspection: %+v %v", r, err)
 	}
-	if err := TrimStageCache(root, 1<<20, allowManaged); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(second); !os.IsNotExist(err) {
-		t.Fatal("unused stage survived automatic cleanup")
-	}
-	if r, err := ManageStageCache(root, "disable"); err != nil || r.Automatic || r.Interrupted != 4 {
-		t.Fatalf("disable: %+v %v", r, err)
+	if _, err := os.Stat(second); err != nil {
+		t.Fatal("unused stage should remain until needed")
 	}
 	if r, err := ManageStageCache(root, "clear"); err != nil || r.Reclaimable() != 0 || r.Active != 4 || r.Other != 4 {
 		t.Fatalf("clear: %+v %v", r, err)
@@ -147,7 +142,10 @@ func TestChangedHubPartitionCannotMix(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pin.Close()
-	check := func() error { return guardCoverage(root, strings.Repeat("d", 64), 0, 3, "scope/test", "", false) }
+	check := func() error {
+		_, err := fitCacheExcluding(root, 1, 1<<20, true, allowManaged, "", &incomingStage{key: strings.Repeat("d", 64), count: 3, repo: "scope/test"})
+		return err
+	}
 	if !errors.Is(check(), ErrStageCoverage) {
 		t.Fatal("allowed overlapping layouts")
 	}
@@ -187,7 +185,7 @@ func TestLegacyCompleteWarningAndReadOnlyHit(t *testing.T) {
 	if !errors.Is(hit(true), ErrStageCoverage) || StageEvicted(root, key, 0) {
 		t.Fatal("read-only cache lookup should fail without modifying files")
 	}
-	if err := hit(false); err != nil || !StageEvicted(root, key, 0) {
-		t.Fatalf("legacy cache not reconciled: %v", err)
+	if err := hit(false); !errors.Is(err, ErrStageCoverage) || StageEvicted(root, key, 0) {
+		t.Fatalf("normal hit must reject complete coverage without eviction: %v", err)
 	}
 }

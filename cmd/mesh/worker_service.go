@@ -230,11 +230,9 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 		p.middleOnly = true
 	}
 	if c.managedCache {
-		p.cachePolicy = func(digest string, remove func() error) (bool, error) {
-			if _, ok := w.store.Current(); !ok {
-				return false, nil
-			}
-			return true, remove()
+		p.cachePolicy = func(_ string, _ int) bool {
+			_, ok := w.store.Current()
+			return ok
 		}
 	}
 	var err error

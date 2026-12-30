@@ -51,7 +51,7 @@ func (d *devicePortal) modelCache(w http.ResponseWriter, r *http.Request) {
 		}
 		root, ok := roots[r.PostForm.Get("cache")]
 		action := r.PostForm.Get("action")
-		if !ok || (action != "clear" && action != "enable" && action != "disable") {
+		if !ok || action != "clear" {
 			http.Error(w, "Invalid cache action", 400)
 			return
 		}
