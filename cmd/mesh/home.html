@@ -33,7 +33,7 @@
     </header>
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     {{if .ConfirmCreate}}
-      <p>Mesh will disconnect from the current cluster and open setup. Your enrollment and cached layers stay on this device. If you are the owner, approvals and grant renewals will pause.</p>
+      <p>Mesh will disconnect from the current cluster and open setup. Your enrollment and cached layers stay on this device. Saved requests remain available in Approvals. New members may need the owner’s enrollment connection to finish joining.</p>
       <form class="actions" action="/cluster/switch" method="post">
         <input type="hidden" name="token" value="{{.Token}}">
         <input type="hidden" name="mesh" value="new">
@@ -81,7 +81,7 @@
             </details>
             {{end}}
             <details><summary>Switch mesh</summary>
-              <p>Disconnect from the current mesh and activate {{.Name}}.{{if $.Network}} Owner approvals and grant renewals will pause.{{end}}</p>
+              <p>Disconnect from the current mesh and activate {{.Name}}.{{if $.Network}} Saved requests remain available in Approvals. New members may need the owner’s enrollment connection to finish joining.{{end}}</p>
               <form method="post" action="/cluster/switch">
                 <input type="hidden" name="token" value="{{$.Token}}">
                 <input type="hidden" name="mesh" value="{{.Key}}">
