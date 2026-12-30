@@ -32,13 +32,9 @@ For an editable view of cluster trust and routing, open the [four-frame architec
 
 Review the [Mesh personal-use license](internal/meshterms/personal-use-license.md) and [acceptable use policy](internal/meshterms/acceptable-use.md) before creating or joining a cluster. It covers cluster participation. Check each model's own license before using it.
 
-## macOS source installation
+## Install Mesh on macOS
 
-[Install Mesh with the Homebrew formula](macos/formula.md) on Apple silicon with macOS 14 or later.
-
-## Earlier macOS Homebrew preview
-
-[Install Mesh and configure daily Homebrew updates](macos/preview-notes.md). This preview requires Apple silicon and macOS 26 or later.
+For Apple silicon and macOS 14 or later, see the [Homebrew cask installation and migration guide](macos/cask.md). Until the signed stable cask is published, use the [Homebrew preview formula](macos/formula.md).
 
 ## Install a stage runtime
 
