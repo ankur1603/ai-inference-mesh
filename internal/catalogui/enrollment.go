@@ -52,6 +52,8 @@ type enrollmentView struct {
 	TunnelRunRequested                        bool
 	TunnelExpiry                              string
 	TunnelNotice                              string
+	TunnelHealth                              tunnelHealth
+	CanEnableRecovery                         bool
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
 	NextStep                                  string
@@ -187,6 +189,18 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 	page := func(w http.ResponseWriter, r *http.Request, code int, message, notice string) {
 		w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'; connect-src 'self'")
 		RenderDevicePage(w, code, membersPage, viewFor(r, message, notice))
+	}
+	if devices.WireGuard {
+		mux.HandleFunc("GET /members/network", func(w http.ResponseWriter, r *http.Request) {
+			view := viewFor(r, "", "")
+			view.Navigation.Page = "Network health"
+			var health NetworkHealth
+			if devices.NetworkHealth != nil {
+				health = devices.NetworkHealth(r.Context())
+			}
+			w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'; connect-src 'self'")
+			RenderDevicePage(w, http.StatusOK, networkPage, networkView{view, health, time.Now()})
+		})
 	}
 	mux.HandleFunc("GET /members/tunnels", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
@@ -358,6 +372,8 @@ type joining struct {
 	bootstrapMessage           string
 	bootstrapNext              time.Time
 	renewalNext                time.Time
+	health                     tunnelHealth
+	healthDone                 chan struct{}
 	bootstrapReady             bool
 	bootstrapNeedsRetry        bool
 	tunnelDone                 chan struct{}
@@ -408,8 +424,11 @@ func EnrollmentJoinWithRuntimes(ctx context.Context, dir, clusterID string, laun
 		cancel()
 		<-done
 		join.mu.Lock()
-		tunnelDone := join.tunnelDone
+		tunnelDone, healthDone := join.tunnelDone, join.healthDone
 		join.mu.Unlock()
+		if healthDone != nil {
+			<-healthDone
+		}
 		if tunnelDone != nil {
 			<-tunnelDone
 		}
@@ -496,6 +515,7 @@ func (j *joining) step(ctx context.Context) {
 		return
 	}
 	j.renewTunnelIfDue()
+	j.monitorTunnel()
 	if !j.started {
 		j.started = true
 		if err := j.job.Install(j.dir); err != nil {
@@ -605,6 +625,8 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	}
 	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
 	view.TunnelNotice = j.tunnelNotice
+	view.TunnelHealth = j.health
+	view.CanEnableRecovery = runtime.GOOS == "darwin" && view.CanRefresh && view.TunnelExpiry != "" && os.Getuid() > 0
 	bootstrap := j.job != nil && len(j.job.Invite.Body.Bootstrap) != 0
 	publicJoin := j.job != nil && j.job.PublicJoin
 	bootstrapMessage, retry := j.bootstrapMessage, j.bootstrapNeedsRetry
@@ -680,7 +702,7 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.mu.Unlock()
 		http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
 		return
-	case "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-refresh", "wireguard-start", "wireguard-stop":
+	case "wireguard-enable-recovery", "wireguard-prepare", "wireguard-install", "wireguard-renew", "wireguard-refresh", "wireguard-start", "wireguard-stop":
 		j.configureTunnel(w, r)
 		return
 	}
@@ -834,10 +856,14 @@ func (j *joining) applyWorkerUpdate(previous enrollment.Job) {
 func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 	j.mu.Lock()
 	err := errors.New("the node has no approved membership to update")
-	if j.job != nil {
+	if j.tunnelBusy {
+		err = errors.New("wait for the tunnel operation to finish before refreshing the invitation")
+	} else if j.job != nil {
 		previous := *j.job
 		err = j.job.RefreshInvite(j.dir, raw, time.Now())
 		if err == nil {
+			j.health = tunnelHealth{}
+			j.renewalNext = time.Time{}
 			j.applyWorkerUpdate(previous)
 		}
 	}

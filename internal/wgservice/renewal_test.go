@@ -59,3 +59,33 @@ func TestRenewRunningServiceDistinguishesLegacyFromRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestReadPeerHealth(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mesh-health-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "renew.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var query string
+		if json.NewDecoder(conn).Decode(&query) == nil && query == "peer-health-v1" {
+			fmt.Fprintln(conn, `{"10.77.0.11":{"checked":"2026-12-30T12:00:00Z","handshake":"2026-12-30T11:59:00Z","recovering":true}}`)
+		}
+	}()
+	report, err := readHealth(t.Context(), path)
+	sample := report["10.77.0.11"]
+	if err != nil || !sample.Recovering || sample.Handshake == nil || sample.Checked.Sub(*sample.Handshake) != time.Minute {
+		t.Fatalf("bad peer status: %+v, %v", sample, err)
+	}
+}

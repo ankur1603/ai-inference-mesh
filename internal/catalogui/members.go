@@ -30,11 +30,12 @@ type memberHistory struct {
 
 // MemberDevices connects the owner's enrollment inventory to live worker reports.
 type MemberDevices struct {
-	Lookup       func(context.Context, []string) map[string]discovery.WorkerSnapshot
-	Owner        MemberOwner
-	Logs         bool
-	WireGuard    bool
-	ServingToken string
+	NetworkHealth func(context.Context) NetworkHealth
+	Lookup        func(context.Context, []string) map[string]discovery.WorkerSnapshot
+	Owner         MemberOwner
+	Logs          bool
+	WireGuard     bool
+	ServingToken  string
 }
 
 type MemberOwner struct {

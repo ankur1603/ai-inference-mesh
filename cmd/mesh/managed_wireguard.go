@@ -231,7 +231,7 @@ func (d *devicePortal) renewOwner() {
 			l, e := readOwnerLease(d.managedDir())
 			if e == nil && l.IP == d.owner.IP && l.Authority == d.owner.Directory.AuthorityKey && l.Expires <= time.Now().Add(4*time.Hour).Unix() {
 				settings := *d.owner
-				e = d.provision(d.ctx, &settings)
+				e = d.provision(wgservice.Unattended(d.ctx), &settings)
 				if e != nil {
 					d.tunnelError = "Owner grant renewal failed. " + e.Error()
 				} else {

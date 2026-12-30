@@ -155,3 +155,18 @@ prevent a device operator from copying files, retaining backups, using
 another cache or downloading published weights separately. Deletion does
 not securely erase disk blocks. A directory for every stage indicates
 possible full coverage, without verifying that all tensors are present.
+
+## Network health on the WireGuard owner
+
+Open **Cluster → Network health** or **Members and invites → Network health**.
+The owner checks the devices on the visible page every 30 seconds while the
+tab is active. Search by device name, peer ID or tunnel IP.
+
+- **Mesh reachability** comes from a live peer check. A device can answer a WireGuard handshake while its Mesh app is closed.
+- **Last handshake** comes from the owner’s local WireGuard service. **None yet** means the service has observed no handshake. **Unavailable** means it has no current report.
+- **Grant expires** shows the latest grant the owner issued. The worker can still be waiting to apply it.
+- **Endpoint recovery** shows when the owner’s companion is retrying the peer’s network endpoint. A report older than one minute is marked stale.
+
+Handshake and recovery details require an updated managed macOS owner service
+with the local renewal socket enabled. Older services continue to show
+membership, Mesh reachability and recorded grant deadlines.

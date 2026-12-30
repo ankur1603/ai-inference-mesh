@@ -432,6 +432,17 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 	}
 	log.Printf("%s enrollment at %s, cluster ID %s", mode, endpoint, desc.Body.ID)
 	config.devices.WireGuard = config.wireGuard
+	if config.wireGuard && config.managedDir != "" {
+		setup := enrollment.OwnerSetup(config.managedDir, invite.Body.Directory)
+		config.devices.NetworkHealth = func(ctx context.Context) catalogui.NetworkHealth {
+			var health catalogui.NetworkHealth
+			if lease, err := readOwnerLease(config.managedDir); err == nil && lease.IP == origin.Hostname() && lease.Authority == setup.Directory.AuthorityKey {
+				health.OwnerExpiry = lease.Expires
+			}
+			health.Peers, _ = setup.PeerHealth(ctx)
+			return health
+		}
+	}
 	return catalogui.EnrollmentAdmin(issuer, desc, mode, clusterPage, config.devices, author), func() {
 		stopRecovery()
 		<-recoveryDone

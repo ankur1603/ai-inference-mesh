@@ -26,6 +26,9 @@ func elevate(ctx context.Context, binary string, args ...string) error {
 	}
 	switch runtime.GOOS {
 	case "darwin":
+		if ctx.Value(unattendedKey{}) == true {
+			return errors.New("WireGuard needs local approval. Check the tunnel service and enable automatic recovery if needed")
+		}
 		_, err := run(ctx, "/usr/bin/osascript", append([]string{"-e", appleElevation, binary}, args...)...)
 		return err
 	case "linux":

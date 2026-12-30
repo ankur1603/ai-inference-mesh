@@ -62,3 +62,25 @@ if (tunnelRows) {
   }
   refreshTunnels();
 }
+
+const networkReport = document.querySelector("#network-report");
+if (networkReport) {
+  const notice = document.querySelector("#network-refresh");
+  async function refreshNetwork() {
+    try {
+      if (document.hidden || networkReport.contains(document.activeElement)) return;
+      const response = await fetch(location.href, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error("Network refresh failed");
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      const next = doc.querySelector("#network-report");
+      if (!next) throw new Error("Missing network report");
+      networkReport.replaceChildren(...next.childNodes);
+      notice.textContent = "";
+    } catch {
+      notice.textContent = "Could not update network health. Showing the previous check.";
+    } finally {
+      setTimeout(refreshNetwork, 30000);
+    }
+  }
+  setTimeout(refreshNetwork, 30000);
+}

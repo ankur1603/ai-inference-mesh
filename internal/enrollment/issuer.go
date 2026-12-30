@@ -199,6 +199,13 @@ func (i *Issuer) Entries() []Entry {
 	defer i.mu.Unlock()
 	result := make([]Entry, 0, len(i.entries))
 	for _, entry := range i.entries {
+		// The enrollment snapshot predates later renewals. Read the latest
+		// owner-issued expiry only for the original ticket and address.
+		if i.bootstrap != nil && entry.TicketID != "" {
+			if record, ok := i.bootstrap.records[entry.TicketID]; ok && record.Ticket.Body.Address == entry.Status.IP {
+				entry.Status.GrantExpires = record.GrantExpires
+			}
+		}
 		result = append(result, entry)
 	}
 	slices.SortFunc(result, func(a, b Entry) int { return b.Created.Compare(a.Created) })
