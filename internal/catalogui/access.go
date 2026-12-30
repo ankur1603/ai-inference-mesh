@@ -48,7 +48,7 @@ func accessInfo(ctx context.Context, host string) accessView {
 	config := accessConfig(ctx)
 	view := accessView{API: base + "/v1", Links: []accessLink{
 		{"Cluster status", base + "/catalog/status"},
-		{"Model list", base + "/v1/models"},
+		{"Models endpoint (JSON)", base + "/v1/models"},
 	}}
 	if dashboard := config.GrafanaDashboard(); dashboard != "" {
 		view.Links = append(view.Links, accessLink{"Grafana dashboard", dashboard})

@@ -231,7 +231,6 @@
     <div class="cluster-access-main">
       <div class="cluster-api"><span>OpenAI API base URL</span><code>{{.API}}</code></div>
       <div class="actions cluster-access-links">
-        <a href="{{.API}}/models">View model list</a>
         {{if .Grafana}}<a href="{{.Grafana}}">Open Grafana</a>{{end}}
       </div>
     </div>
@@ -239,6 +238,7 @@
       <summary>API and diagnostics</summary>
       <dl class="access-list">
         <dt>Chat completions</dt><dd><code>POST {{.API}}/chat/completions</code></dd>
+        <dt>Models endpoint</dt><dd><a href="{{.API}}/models">GET {{.API}}/models</a></dd>
         {{if .Metrics}}<dt>Requester metrics</dt><dd><a href="{{.Metrics}}">{{.Metrics}}</a></dd>{{end}}
         {{if .Prometheus}}<dt>Prometheus targets</dt><dd><a href="{{.Prometheus}}">{{.Prometheus}}</a></dd>{{end}}
         {{if .Tempo}}<dt>Tempo health</dt><dd><a href="{{.Tempo}}">{{.Tempo}}</a></dd>{{end}}
