@@ -94,6 +94,7 @@ type reservation struct {
 type TunnelRow struct {
 	ID, Label, Address, Key, WireKey, State string
 	Pending, Cancelable, Retry              bool
+	Expires                                 time.Time
 }
 type TunnelView struct {
 	WireGuard           bool
@@ -312,7 +313,7 @@ func (i *Issuer) Tunnels(ctx context.Context, probe bool) TunnelView {
 	i.mu.Unlock()
 	sort.Slice(records, func(a, b int) bool { return records[a].Ticket.Body.Expires > records[b].Ticket.Body.Expires })
 	for _, r := range records {
-		row := TunnelRow{ID: r.Ticket.Body.ID, Label: r.Label, Address: r.Ticket.Body.Address, State: "Waiting for device", Cancelable: true}
+		row := TunnelRow{ID: r.Ticket.Body.ID, Label: r.Label, Address: r.Ticket.Body.Address, State: "Waiting for device", Cancelable: true, Expires: time.Unix(r.Ticket.Body.Expires, 0)}
 		if r.PublicJoin != nil && !r.Published {
 			row.State = "Approved public join · Waiting for WireGuard setup"
 			row.Cancelable = len(r.Peer) == 0

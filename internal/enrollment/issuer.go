@@ -108,7 +108,12 @@ func (e Entry) pastRetention(now time.Time) bool {
 
 // RequestExpired reports whether the approval window has closed.
 func (e Entry) RequestExpired(now time.Time) bool {
-	return now.Sub(e.Created) > 24*time.Hour
+	return now.After(e.ApprovalDeadline())
+}
+
+// ApprovalDeadline is the last time the owner can decide this request.
+func (e Entry) ApprovalDeadline() time.Time {
+	return e.Created.Add(24 * time.Hour)
 }
 
 type Issuer struct {

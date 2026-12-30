@@ -162,6 +162,17 @@ func (c cpuThreadOptions) threads(preset, custom string) (int, error) {
 	return threads, nil
 }
 
+func describeInstalledGrant(view *enrollmentView, waitingForOwner bool) {
+	if !waitingForOwner || view.CanJoin || view.CanRefresh || !view.Tunnel.Bootstrap ||
+		!view.Tunnel.Running || view.Tunnel.AddressMissing || view.Tunnel.Busy {
+		return
+	}
+	view.Status = "WireGuard grant installed"
+	view.NextStep = "Waiting for the cluster owner’s enrollment connection. Keep Mesh open. There’s no need to import the invite again."
+	view.Error = ""
+	view.Waiting = true
+}
+
 func renderEnrollment(w http.ResponseWriter, code int, view enrollmentView) {
 	w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'")
 	RenderDevicePage(w, code, enrollmentPage, view)
@@ -363,6 +374,7 @@ type joining struct {
 	restart                    bool
 	started                    bool
 	waitingForTunnel           bool
+	waitingForEnrollmentPeer   bool
 	memory                     memoryOptions
 	tunnel                     *wgservice.Companion
 	tunnelContext              context.Context
@@ -511,7 +523,9 @@ func (j *joining) step(ctx context.Context) {
 			return
 		}
 		j.err = ""
-		if err := j.job.Advance(ctx, j.dir); err != nil {
+		err := j.job.Advance(ctx, j.dir)
+		j.waitingForEnrollmentPeer = errors.Is(err, enrollment.ErrEnrollmentPeerUnavailable)
+		if err != nil {
 			j.err = err.Error()
 		}
 		return
@@ -614,7 +628,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			}
 		case enrollment.Pending:
 			view.Status, view.Waiting = "Waiting for owner approval", true
-			view.NextStep = "Ask the cluster owner to approve this device in Members and invites."
+			view.NextStep = "Ask the cluster owner to review this device’s request."
 		default:
 			view.Status, view.Waiting = "Connecting to the cluster", !view.CanJoin
 		}
@@ -624,8 +638,10 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	}
 	setup, available := j.tunnelSetup()
 	var tunnelIP string
-	if j.job != nil && j.job.Status.State == enrollment.Approved {
-		tunnelIP = j.job.Status.IP
+	waitingForGrantOwner := false
+	if j.job != nil {
+		tunnelIP = j.job.TunnelAddress()
+		waitingForGrantOwner = j.waitingForEnrollmentPeer && !j.job.Submitted
 	}
 	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
 	view.TunnelNotice = j.tunnelNotice
@@ -650,6 +666,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			}
 		}
 		view.Tunnel.Bootstrap, view.Tunnel.Retry = bootstrap, retry
+		if message == "" {
+			describeInstalledGrant(&view, waitingForGrantOwner)
+		}
 		if bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Installed {
 			switch {
 			case retry:
@@ -663,7 +682,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 				view.NextStep = "Keep Mesh open. Setup continues when the owner delivers the grant."
 			case bootstrapMessage != "":
 				view.Status = "Waiting for owner approval"
-				view.NextStep = "Ask the cluster owner to approve this device in Members and invites. Compare the signing key below."
+				view.NextStep = "Ask the cluster owner to review this device’s request. Compare the signing key below."
 			default:
 				view.Status = "Setting up WireGuard"
 				view.NextStep = "Approve the macOS administrator prompt if it appears. Mesh continues enrollment automatically."

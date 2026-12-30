@@ -26,6 +26,7 @@ import (
 )
 
 var ErrTunnelNotReady = errors.New("waiting for the WireGuard tunnel address")
+var ErrEnrollmentPeerUnavailable = errors.New("waiting for the cluster enrollment peer")
 
 const PeerCA = "enrolled-ca.pem"
 const PeerCert = "enrolled-peer.pem"
@@ -139,6 +140,21 @@ func (j *Job) save(dir string) error {
 		return err
 	}
 	return cluster.WritePrivate(filepath.Join(dir, localState), raw)
+}
+
+// TunnelAddress returns the signed address before membership approval too.
+func (j *Job) TunnelAddress() string {
+	if !j.Invite.Body.WireGuard {
+		return ""
+	}
+	if cluster.ValidWireGuardIP(j.Status.IP) {
+		return j.Status.IP
+	}
+	var original ticket
+	if json.Unmarshal(j.Invite.Body.Bootstrap, &original) == nil && cluster.ValidWireGuardIP(original.Body.Address) {
+		return original.Body.Address
+	}
+	return ""
 }
 
 // Resources returns the worker's current local limits, including older enrollments.
@@ -327,7 +343,7 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 	}
 	res, err := send(method, bearer, body)
 	if err != nil {
-		return errors.New("waiting for the cluster enrollment peer")
+		return enrollmentContactError(err)
 	}
 	defer res.Body.Close()
 	if j.Invite.Body.RequesterOnly && method == http.MethodPost && res.StatusCode == http.StatusForbidden {
@@ -335,7 +351,7 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 		// A claim lookup collects that existing approval even after link expiry.
 		prior, err := send(http.MethodGet, j.Claim, nil)
 		if err != nil {
-			return errors.New("waiting for the cluster enrollment peer")
+			return enrollmentContactError(err)
 		}
 		defer prior.Body.Close()
 		if prior.StatusCode == http.StatusOK {
@@ -366,6 +382,18 @@ func (j *Job) Advance(ctx context.Context, dir string) error {
 	}
 	*j = next
 	return nil
+}
+
+func enrollmentContactError(err error) error {
+	var certErr *tls.CertificateVerificationError
+	if errors.As(err, &certErr) {
+		return fmt.Errorf("could not verify the owner’s enrollment certificate: %w", err)
+	}
+	var networkErr *net.OpError
+	if errors.As(err, &networkErr) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) {
+		return ErrEnrollmentPeerUnavailable
+	}
+	return fmt.Errorf("could not contact the cluster enrollment peer: %w", err)
 }
 
 func (j *Job) enrollmentClient() (*http.Client, error) {

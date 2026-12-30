@@ -90,7 +90,7 @@ func TestApprovalsInboxDecidesAcrossMeshesWithoutSwitching(t *testing.T) {
 	}
 	get := httptest.NewRecorder()
 	routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/approvals", nil))
-	for _, want := range []string{"First mesh worker", "Second mesh worker", "Approve all 2 shown", `aria-label="Approvals, 2 waiting"`} {
+	for _, want := range []string{"First mesh worker", "Second mesh worker", "Approve all 2 shown", "Approve by ", `aria-label="Approvals, 2 waiting"`} {
 		if !strings.Contains(get.Body.String(), want) {
 			t.Fatalf("missing %q in inbox (HTTP %d): %.900s", want, get.Code, get.Body.String())
 		}

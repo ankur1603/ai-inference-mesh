@@ -36,6 +36,14 @@ type approvalRef struct {
 
 type approvalRow struct {
 	Name, Detail, Key, Value, Label string
+	Expires                         time.Time
+}
+
+func (r approvalRow) Deadline() string {
+	if r.Expires.IsZero() {
+		return ""
+	}
+	return r.Expires.Local().Format("2 Jan 15:04 MST")
 }
 
 type approvalGroup struct {
@@ -166,7 +174,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 				if entry.RequesterTicket != "" {
 					detail = "Requester enrollment"
 				}
-				group.Rows = append(group.Rows, approvalRow{Name: entry.Request.Name, Detail: detail,
+				group.Rows = append(group.Rows, approvalRow{Name: entry.Request.Name, Detail: detail, Expires: entry.ApprovalDeadline(),
 					Value: approvalValue(approvalRef{Profile: row.Key, Kind: kind, ID: entry.ID}), Label: "Approve"})
 			}
 			tunnels := issuer.Tunnels(check, true)
@@ -182,7 +190,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 				if !active {
 					detail += " · Owner tunnel stays stopped"
 				}
-				group.Rows = append(group.Rows, approvalRow{Name: tunnel.Label, Detail: detail, Key: tunnel.Key,
+				group.Rows = append(group.Rows, approvalRow{Name: tunnel.Label, Detail: detail, Key: tunnel.Key, Expires: tunnel.Expires,
 					Value: approvalValue(approvalRef{Profile: row.Key, Kind: "tunnel", ID: tunnel.ID, Public: tunnel.Key, Wire: tunnel.WireKey}), Label: label})
 			}
 			return nil
@@ -198,7 +206,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 			if item.Reply.Decision != "" || item.Request.Verify(time.Now()) != nil {
 				continue
 			}
-			group.Rows = append(group.Rows, approvalRow{Name: item.Request.Name, Detail: "Public directory request",
+			group.Rows = append(group.Rows, approvalRow{Name: item.Request.Name, Detail: "Public directory request", Expires: item.Request.ExpiresAt,
 				Value: approvalValue(approvalRef{Profile: row.Key, Kind: "public", ID: item.Request.ID}), Label: "Approve"})
 		}
 		cancel()
