@@ -281,6 +281,26 @@ separately. Start the owner with these settings and a valid owner grant.
 Existing generic invitations still use manual grants. Owner grant renewal
 is separate from worker enrollment.
 
+### Renew Mesh membership credentials
+
+An approved desktop worker tries to renew its Mesh membership certificate
+starting one day before expiry. It signs the request with its existing Mesh
+key. The owner checks the saved approval and returns a replacement for the
+same device identity. Mesh restarts the worker to use the new certificate
+and reuses its cached stages.
+
+Workers enrolled through a managed WireGuard bootstrap invite can also
+request recovery through the HTTPS gateway when the direct renewal fails.
+The gateway queues the signed request and the active owner signs the
+response. Recovery requires the original tunnel binding and a retained,
+approved membership. If the owner is offline, the worker keeps retrying.
+For an expired membership without gateway recovery, use an updated invite
+through the existing enrollment page.
+
+Gateway recovery requires support in both the public gateway and private
+directory as well as the owner and worker builds. It uses the existing
+renewal collection in Firestore.
+
 ### Monitor a joined device’s WireGuard connection
 
 Keep the joined device’s portal running. About every 30 seconds it checks the

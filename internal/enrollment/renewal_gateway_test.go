@@ -7,7 +7,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -50,8 +52,8 @@ func TestGatewayRecoveryRequiresTheApprovedWorkerBinding(t *testing.T) {
 				json.NewEncoder(w).Encode([]signedRecord[renewalRequest]{pending})
 				return
 			}
-			g := request.Body.Decisions[0].Grant
-			result = renewalResult{Grant: g, Declined: g == nil}
+			decision := request.Body.Decisions[0]
+			result = renewalResult{Grant: decision.Grant, Declined: decision.Grant == nil, Certificate: decision.Certificate}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
@@ -123,7 +125,7 @@ func TestGatewayRecoveryRequiresTheApprovedWorkerBinding(t *testing.T) {
 	forged := pending
 	forged.Signature = make([]byte, ed25519.SignatureSize)
 	mu.Unlock()
-	if g, err := owner.decideGatewayRenewal(owner.bootstrap, gateway.URL, forged); g != nil || err != nil {
+	if g, _, err := owner.decideGatewayRenewal(owner.bootstrap, gateway.URL, forged); g != nil || err != nil {
 		t.Fatalf("owner accepted a forged device request: %v, %v", g, err)
 	}
 	if fullBatch, err := owner.pollGatewayRenewals(t.Context()); err != nil || fullBatch {
@@ -147,4 +149,55 @@ func TestGatewayRecoveryRequiresTheApprovedWorkerBinding(t *testing.T) {
 	if _, err := job.recoverTunnel(t.Context(), setup, companion, gateway.Client()); err == nil || companion.applied != 1 {
 		t.Fatalf("rejected worker recovery applications=%d error=%v", companion.applied, err)
 	}
+	// The same expired tunnel can recover an expired Mesh credential using
+	// the original ticket and the separately enrolled Mesh key.
+	job.ClusterID = owner.clusterID
+	job.Claim = "existing mesh approval"
+	job.Invite.Body.CA = cert
+	public, membershipKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawKey, err := x509.MarshalPKCS8PrivateKey(membershipKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, PeerKey), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: rawKey}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, membershipKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyLeaf := &x509.Certificate{SerialNumber: big.NewInt(29), NotBefore: time.Now().Add(-48 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}
+	rawLeaf, err := x509.CreateCertificate(rand.Reader, legacyLeaf, authority.cert, public, authority.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Status.Certificate = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rawLeaf})
+	entry.ID, entry.Status = identity(job.Claim), job.Status
+	entry.Request = Request{Name: "existing worker", DiskMiB: 2048, WeightsMiB: 1024, CSR: csr}
+	owner.path = filepath.Join(dir, "approvals.json")
+	owner.entries[entry.ID] = entry
+	mu.Lock()
+	result = renewalResult{}
+	mu.Unlock()
+	proof, err := job.membershipProof(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := job.requestGatewayRenewal(t.Context(), setup, &proof, gateway.Client()); !errors.Is(err, ErrGrantRecoveryPending) {
+		t.Fatalf("expected pending membership recovery, got %v", err)
+	}
+	if _, err := owner.pollGatewayRenewals(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := job.requestGatewayRenewal(t.Context(), setup, &proof, gateway.Client())
+	if err != nil || recovered.Grant == nil || len(recovered.Certificate) == 0 {
+		t.Fatalf("missing recovered credentials: %v", err)
+	}
+	if saved, err := job.SaveRenewedMembership(dir, recovered.Certificate); err != nil || !saved {
+		t.Fatalf("save recovered membership: changed=%t error=%v", saved, err)
+	}
+
 }

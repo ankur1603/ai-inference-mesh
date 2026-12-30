@@ -31,15 +31,17 @@ var ErrGrantRecoveryPending = errors.New("waiting for the cluster owner to renew
 
 // These records are also used by the independently deployed WireGuard gateway.
 type renewalRequest struct {
-	Ticket  ticket
-	PeerKey []byte
-	Nonce   string
-	Issued  int64
+	Ticket     ticket
+	PeerKey    []byte
+	Nonce      string
+	Issued     int64
+	Membership *signedRecord[membershipProof] `json:",omitempty"`
 }
 
 type renewalDecision struct {
-	Request signedRecord[renewalRequest]
-	Grant   *grant `json:",omitempty"`
+	Request     signedRecord[renewalRequest]
+	Grant       *grant `json:",omitempty"`
+	Certificate []byte `json:",omitempty"`
 }
 
 type renewalOwnerRequest struct {
@@ -50,8 +52,9 @@ type renewalOwnerRequest struct {
 }
 
 type renewalResult struct {
-	Grant    *grant `json:",omitempty"`
-	Declined bool   `json:",omitempty"`
+	Grant       *grant `json:",omitempty"`
+	Declined    bool   `json:",omitempty"`
+	Certificate []byte `json:",omitempty"`
 }
 
 func renewalNonce() (string, error) {
@@ -93,40 +96,63 @@ func (j *Job) RecoverTunnel(ctx context.Context, setup wgservice.Setup, companio
 }
 
 func (j *Job) recoverTunnel(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer, client *http.Client) (int64, error) {
+	result, err := j.requestGatewayRenewal(ctx, setup, nil, client)
+	if err != nil {
+		return 0, err
+	}
+	return j.applyTunnelGrant(ctx, setup, companion, *result.Grant)
+}
+
+func (j *Job) RecoverMembership(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer) ([]byte, int64, error) {
+	proof, err := j.membershipProof(setup.StateDir, true)
+	if err != nil {
+		return nil, 0, err
+	}
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	result, err := j.requestGatewayRenewal(ctx, setup, &proof, client)
+	if err != nil {
+		return nil, 0, err
+	}
+	expiry, err := j.applyTunnelGrant(ctx, setup, companion, *result.Grant)
+	return result.Certificate, expiry, err
+}
+
+func (j *Job) requestGatewayRenewal(ctx context.Context, setup wgservice.Setup, proof *signedRecord[membershipProof], client *http.Client) (renewalResult, error) {
+	var result renewalResult
 	var original ticket
 	if j.Status.State != Approved || json.Unmarshal(j.Invite.Body.Bootstrap, &original) != nil ||
 		original.Body.Address != j.Status.IP || original.Body.ID == "" {
-		return 0, errors.New("this enrollment does not support WireGuard grant recovery")
+		return result, errors.New("this enrollment does not support WireGuard grant recovery")
 	}
 	directory, err := setup.Directory.Normalize()
 	if err != nil || !directory.Configured() {
-		return 0, errors.New("WireGuard recovery requires the enrolled directory")
+		return result, errors.New("WireGuard recovery requires the enrolled directory")
 	}
 	peer, err := base64.StdEncoding.Strict().DecodeString(setup.PublicKey())
 	if err != nil || len(peer) != ed25519.PublicKeySize {
-		return 0, errors.New("no enrolled WireGuard signing key")
+		return result, errors.New("no enrolled WireGuard signing key")
 	}
 	nonce, err := renewalNonce()
 	if err != nil {
-		return 0, err
+		return result, err
 	}
-	body := renewalRequest{Ticket: original, PeerKey: peer, Nonce: nonce, Issued: time.Now().UnixMilli()}
+	body := renewalRequest{Ticket: original, PeerKey: peer, Nonce: nonce, Issued: time.Now().UnixMilli(), Membership: proof}
 	data, _ := json.Marshal(body)
 	sig, err := setup.SignEnrollment(append([]byte("mesh-vpn/v1/renewal-worker\x00"), data...))
 	if err != nil {
-		return 0, err
+		return result, err
 	}
-	var result renewalResult
 	if err := renewalGatewayRequest(ctx, client, directory.PrimaryURL+renewalPath, signedRecord[renewalRequest]{Body: body, Signature: sig}, &result); err != nil {
-		return 0, err
+		return result, err
 	}
 	if result.Declined {
-		return 0, errors.New("the owner declined WireGuard recovery for this device")
+		return result, errors.New("the owner declined WireGuard recovery for this device")
 	}
-	if result.Grant == nil {
-		return 0, ErrGrantRecoveryPending
+	if result.Grant == nil || proof != nil && len(result.Certificate) == 0 {
+		return result, ErrGrantRecoveryPending
 	}
-	return j.applyTunnelGrant(ctx, setup, companion, *result.Grant)
+	return result, nil
 }
 
 // RunGatewayRenewals polls over ordinary HTTPS even when workers cannot reach
@@ -184,11 +210,11 @@ func (i *Issuer) pollGatewayRenewals(ctx context.Context) (fullBatch bool, err e
 	}
 	decisions := make([]renewalDecision, 0, len(pending))
 	for _, request := range pending {
-		g, err := i.decideGatewayRenewal(s, origin, request)
+		g, cert, err := i.decideGatewayRenewal(s, origin, request)
 		if err != nil {
 			return false, err
 		}
-		decisions = append(decisions, renewalDecision{Request: request, Grant: g})
+		decisions = append(decisions, renewalDecision{Request: request, Grant: g, Certificate: cert})
 	}
 	if len(decisions) > 0 {
 		return len(pending) == renewalBatchSize, send(decisions, nil)
@@ -196,37 +222,45 @@ func (i *Issuer) pollGatewayRenewals(ctx context.Context) (fullBatch bool, err e
 	return false, nil
 }
 
-func (i *Issuer) decideGatewayRenewal(store *bootstrapStore, origin string, request signedRecord[renewalRequest]) (*grant, error) {
+func (i *Issuer) decideGatewayRenewal(store *bootstrapStore, origin string, request signedRecord[renewalRequest]) (*grant, []byte, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	b := request.Body
 	now := i.now()
 	if !i.configured() || store != i.bootstrap || origin != i.invite.Body.Directory.PrimaryURL {
-		return nil, errors.New("WireGuard owner settings changed during recovery")
+		return nil, nil, errors.New("WireGuard owner settings changed during recovery")
 	}
 	if len(b.PeerKey) != ed25519.PublicKeySize {
-		return nil, nil
+		return nil, nil, nil
 	}
 	raw, _ := json.Marshal(b)
 	issued := time.UnixMilli(b.Issued)
 	if issued.After(now.Add(time.Minute)) || !now.Before(issued.Add(11*time.Minute)) ||
 		!ed25519.Verify(b.PeerKey, append([]byte("mesh-vpn/v1/renewal-worker\x00"), raw...), request.Signature) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	id := b.Ticket.Body.ID
 	binding, found := store.records[id]
 	if !found || !binding.Published || binding.Gateway != origin || binding.Ticket.Body != b.Ticket.Body ||
 		!bytes.Equal(binding.Ticket.Signature, b.Ticket.Signature) || !bytes.Equal(binding.Peer, b.PeerKey) {
-		return nil, nil
+		return nil, nil, nil
+	}
+	if b.Membership != nil {
+		cert, err := i.renewMembershipLocked(*b.Membership, true, id, binding.Ticket.Body.Address)
+		if err != nil || cert == nil {
+			return nil, nil, err
+		}
+		g, err := i.renewBoundGrant(binding, now, true)
+		return &g, cert, err
 	}
 	for _, e := range i.entries {
 		if e.TicketID == id && e.Status.State == Approved && e.Status.IP == binding.Ticket.Body.Address {
 			cert := e.certificate()
 			if cert != nil && !now.Before(cert.NotBefore) && now.Before(cert.NotAfter) {
 				g, err := i.renewBoundGrant(binding, now, true)
-				return &g, err
+				return &g, nil, err
 			}
 		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }

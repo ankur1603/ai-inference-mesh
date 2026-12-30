@@ -317,3 +317,61 @@ func (j *joining) resumeRenewedTunnel(ctx context.Context, setup wgservice.Setup
 	}
 	return nil
 }
+
+// Membership renewal and tunnel renewal share the in-flight slot so they
+// cannot overwrite each other's saved credentials.
+func (j *joining) renewMembershipIfDue(ctx context.Context) {
+	now := time.Now()
+	if j.tunnelBusy || now.Before(j.membershipNext) || !j.job.MembershipRenewalDue(now) {
+		return
+	}
+	job := *j.job
+	setup, canRecover := j.tunnelSetup()
+	canRecover = canRecover && len(job.Invite.Body.Bootstrap) != 0 &&
+		(job.TunnelRunRequested == nil || *job.TunnelRunRequested)
+	j.membershipNext = now.Add(time.Minute)
+	j.tunnelBusy = true
+	done := make(chan struct{})
+	j.tunnelDone = done
+	go func() {
+		defer close(done)
+		requestCtx, cancel := context.WithTimeout(wgservice.Unattended(ctx), 2*time.Minute)
+		defer cancel()
+		certificate, err := job.RenewMembership(requestCtx, j.dir)
+		var expiry int64
+		if err != nil && canRecover {
+			certificate, expiry, err = job.RecoverMembership(requestCtx, setup, j.tunnel)
+			if err == nil && expiry != 0 {
+				err = j.resumeRenewedTunnel(requestCtx, setup, job)
+			}
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.tunnelBusy = false
+		if j.job == nil || j.job.Claim != job.Claim || ctx.Err() != nil {
+			return
+		}
+		if expiry != 0 {
+			err = errors.Join(err, j.job.SaveGrantExpiry(j.dir, expiry))
+			j.health = tunnelHealth{}
+		}
+		if len(certificate) != 0 {
+			changed, saveErr := j.job.SaveRenewedMembership(j.dir, certificate)
+			err = errors.Join(err, saveErr)
+			if changed {
+				j.restartWorker()
+			}
+		}
+		switch {
+		case errors.Is(err, enrollment.ErrGrantRecoveryPending):
+			j.membershipNotice = "Waiting for the owner to renew Mesh credentials through the gateway."
+			j.membershipNext = time.Now().Add(20 * time.Second)
+		case err != nil:
+			if ctx.Err() == nil {
+				j.membershipNotice = "Mesh credential renewal will retry. " + err.Error()
+			}
+		default:
+			j.membershipNotice = ""
+		}
+	}()
+}
