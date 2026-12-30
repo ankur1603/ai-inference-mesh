@@ -67,9 +67,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		})
 	}
 	if !d.joinOnly {
-		if d.parentHome == "" {
-			mux.Handle("GET /create-another", d.admin.protect(http.HandlerFunc(d.serveNewOwner)))
-		}
+		mux.Handle("GET /create-another", d.admin.protect(http.HandlerFunc(d.serveNewOwner)))
 		mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
 		mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
 		mux.HandleFunc("GET /create/network.js", catalogui.ServeCreateScript)
@@ -92,22 +90,17 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 }
 
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
-	if d.parentHome != "" {
-		http.Redirect(w, r, d.parentHome, http.StatusSeeOther)
-		return
-	}
 	view := d.clusterView(r.Host)
 	view.Navigation = catalogui.PortalNavigation(r.Context(), "Clusters")
-	view.Memberships = d.additional.rows()
-	if view.CreateURL == "" && view.State != "" && view.Error == "" && !d.joinOnly {
-		hasOwner := false
-		for _, m := range view.Memberships {
-			if m.Role == "Owner" {
-				hasOwner = true
-				break
+	view.Token = d.token
+	if !d.joinOnly {
+		for _, m := range d.savedMeshes() {
+			if m.dir != d.dir {
+				view.Memberships = append(view.Memberships, m)
 			}
 		}
-		if !hasOwner {
+		if view.State != "" && view.Error == "" {
+			view.ShowLauncher = view.CreateURL == "/new"
 			view.CreateURL = "/create-another"
 		}
 	}

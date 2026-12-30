@@ -4,9 +4,15 @@ Install a runtime on devices that will run model stages.
 
 ## Join another cluster from the device portal
 
-Choose **Clusters → Join cluster** to open a new invitation form. Use **View enrollment** on an existing cluster to check its approval or update that connection. The first enrollment keeps its original location. On desktop, additional invitation requests appear as separate entries on the Clusters page and resume when the portal restarts.
+The desktop portal remembers multiple meshes and selects one at a time. Existing profiles keep their files. On restart, the portal opens the last selected mesh. With no previous selection, it opens the original profile.
 
-Each additional cluster has its own credentials, cache, resource limits and loopback API. Check the cluster details for its current API port after restarting Mesh. Budget storage and compute across all memberships. The portal rejects duplicate enrollments and invitations that reuse a known WireGuard owner address. Check for overlapping tunnel routes before using two private networks together.
+1. Use **Clusters → Join cluster** and import the next signed invitation. Choose **Save mesh**. This step keeps the current connection open.
+2. Before the invitation expires, choose **Switch mesh** beside the saved name and confirm. Enrollment begins when you switch. Check approval under **View enrollment**.
+3. Switch back from **Clusters** to reuse the previous identity, settings and cached layers. Each profile has its own disk budget. Inactive caches still occupy disk space.
+
+Switching waits for open portal requests and gives the worker up to 90 seconds to drain. If it stays busy, try again later. The local API address stays the same during a switch. New requests after the switch go to the selected mesh, so pause any automated clients first. The selected mesh can still be pending approval, stopped or waiting for its tunnel.
+
+When an owner switches away, this device stops handling approvals and grant renewals for that mesh. Switching can prompt for administrator permission to stop or resume Mesh-managed VPN services. Manage external VPN clients separately. The optional development launcher and standalone daemons run independently of the desktop selection.
 
 ## Check local runtimes before enrollment
 

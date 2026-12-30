@@ -66,7 +66,7 @@ func loadPublicDirectory(dir, configured string, override bool) (*meshregistry.C
 
 func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /discover", d.discoverMeshes)
-	if d.parentHome == "" && !d.joinOnly {
+	if !d.joinOnly {
 		mux.Handle("POST /discover/settings", d.admin.protect(http.HandlerFunc(d.saveDiscoveryURL)))
 	}
 	mux.Handle("GET /cluster/discovery", d.admin.protect(http.HandlerFunc(d.managePublicListing)))
@@ -75,11 +75,11 @@ func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 	view := publicDiscoveryView{Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(), Purpose: r.URL.Query().Get("purpose")}
-	view.CanConfigure = d.parentHome == "" && !d.joinOnly && !d.discoveryURLOverride
+	view.CanConfigure = !d.joinOnly && !d.discoveryURLOverride
 	if view.CanConfigure {
 		view.Token = d.token
 		view.DirectorySaved = r.URL.Query().Get("directory") == "saved"
-		if raw, err := os.ReadFile(filepath.Join(d.dir, publicDirectorySettings)); err == nil {
+		if raw, err := os.ReadFile(filepath.Join(d.root(), publicDirectorySettings)); err == nil {
 			view.DirectoryURL = strings.TrimSpace(string(raw))
 		}
 	}
@@ -127,7 +127,7 @@ func (d *devicePortal) saveDiscoveryURL(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if err := cluster.WritePrivate(filepath.Join(d.dir, publicDirectorySettings), []byte(url+"\n")); err != nil {
+	if err := cluster.WritePrivate(filepath.Join(d.root(), publicDirectorySettings), []byte(url+"\n")); err != nil {
 		http.Error(w, "Could not save the directory URL", http.StatusInternalServerError)
 		return
 	}

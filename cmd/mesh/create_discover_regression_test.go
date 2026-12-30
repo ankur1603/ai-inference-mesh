@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"io"
+
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +15,7 @@ import (
 func TestJoinedPortalCanOpenCreateFormAndSaveDiscoveryURL(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	d := &devicePortal{ctx: ctx, dir: t.TempDir(), token: "form-token", admin: localAdmin{disabled: true}}
-	defer func() { cancel(); d.additional.wait() }()
+	defer cancel()
 	d.pages.cluster = "First"
 	d.pages.handler = http.NotFoundHandler()
 	handler := d.routes(nil, nil)
@@ -28,17 +28,8 @@ func TestJoinedPortalCanOpenCreateFormAndSaveDiscoveryURL(t *testing.T) {
 		t.Fatal("missing Create cluster action")
 	}
 	redirect := get("/create-another")
-	if redirect.Code != 303 {
-		t.Fatalf("create redirect returned %d", redirect.Code)
-	}
-	response, err := http.Get(redirect.Header().Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != 200 || !strings.Contains(string(body), `action="/create" method="post"`) {
-		t.Fatal("could not open the independent creation form")
+	if redirect.Code != 200 || !strings.Contains(redirect.Body.String(), `action="/cluster/switch"`) {
+		t.Fatal("missing setup confirmation")
 	}
 	if cluster, ok := d.pages.connection(); !ok || cluster != "First" {
 		t.Fatal("existing connection changed")

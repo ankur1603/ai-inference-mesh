@@ -45,7 +45,7 @@ func TestJoinClusterOpensSeparateEnrollment(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			ctx, stop := context.WithCancel(t.Context())
 			d := &devicePortal{ctx: ctx, dir: t.TempDir(), admin: localAdmin{disabled: true}, runtimeOptions: catalogui.RuntimeOptions{{Label: "Automatic"}}}
-			defer func() { stop(); d.additional.wait() }()
+			defer stop()
 			first := d.author()
 			if role != "owner" {
 				first = filepath.Join(t.TempDir(), "first")
@@ -119,7 +119,7 @@ func TestJoinClusterOpensSeparateEnrollment(t *testing.T) {
 			post(token, id1, raw1, 422)
 			post(token, id2, raw2, 303)
 			post(token, id2, raw2, 422)
-			if d.primaryID() != id1 || !strings.Contains(get("/"), ">Second</a>") {
+			if d.primaryID() != id1 || !strings.Contains(get("/"), ">Second</strong>") {
 				t.Fatal("lost membership")
 			}
 			if role != "owner" {
@@ -129,25 +129,52 @@ func TestJoinClusterOpensSeparateEnrollment(t *testing.T) {
 				}
 			}
 			stop()
-			d.additional.wait()
-			restored := &devicePortal{ctx: t.Context(), dir: d.dir, admin: d.admin, runtimeOptions: d.runtimeOptions}
-			restored.ctx, stop = context.WithCancel(t.Context())
-			defer func() { stop(); restored.additional.wait() }()
-			if err := restored.restoreMemberships(); err != nil {
-				t.Fatal(err)
+			rows := d.savedMeshes()
+			if len(rows) != 2 || rows[1].Name != "Second" || rows[1].Key != "memberships/"+id2 {
+				t.Fatalf("saved profiles: %+v", rows)
 			}
-			rows := restored.additional.rows()
-			if len(rows) != 1 || rows[0].Name != "Second" {
-				t.Fatalf("restore: %+v", rows)
+			job, err := enrollment.ReadJob(filepath.Join(rows[1].dir, "joined"))
+			if err != nil || job.Submitted {
+				t.Fatal("unexpected enrollment activity", err)
 			}
-			res, err := http.Get(rows[0].Enrollment)
-			if err != nil {
-				t.Fatal(err)
+			if !strings.Contains(get("/"), "Switch to Second") {
+				t.Fatal("missing switch action")
 			}
-			defer res.Body.Close()
-			page, _ := io.ReadAll(res.Body)
-			if res.StatusCode != 200 || !bytes.Contains(page, []byte("Second")) {
-				t.Fatal("secondary enrollment not reachable")
+			if role == "pending" {
+				s := &meshSwitcher{root: d.dir, ctx: t.Context()}
+				s.makePortal = func(ctx context.Context, dir string) *devicePortal {
+					return &devicePortal{ctx: ctx, dir: dir, profileRoot: d.dir, token: "test", admin: d.admin}
+				}
+				s.open = func(p *devicePortal) (http.Handler, func(), error) {
+					join, closeJoin, err := openJoin(p.ctx, joinOptions{dir: p.joinState(), runtimeOptions: d.runtimeOptions})
+					if err != nil {
+						return nil, nil, err
+					}
+					return p.routes(join, nil), closeJoin, nil
+				}
+				if err := s.restore(false); err != nil {
+					t.Fatal(err)
+				}
+				defer s.close()
+				if w := postMesh(s, rows[1].Key, "test"); w.Code != 303 {
+					t.Fatal(w.Body.String())
+				}
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/enroll", nil))
+				if w.Code != 200 || !strings.Contains(w.Body.String(), "Second") {
+					t.Fatal("wrong enrollment after switching")
+				}
+				s.close()
+				if err := s.restore(false); err != nil || s.current.primaryID() != id2 {
+					t.Fatal("restore selected enrollment", err)
+				}
+				if w := postMesh(s, "primary", "test"); w.Code != 303 {
+					t.Fatal(w.Body.String())
+				}
+				after, err := os.ReadFile(filepath.Join(d.joinState(), enrollment.PeerKey))
+				if err != nil || !bytes.Equal(key, after) {
+					t.Fatal("switch changed primary credentials")
+				}
 			}
 		})
 	}

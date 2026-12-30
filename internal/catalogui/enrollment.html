@@ -104,7 +104,7 @@
   </details>
   {{end}}
   {{if .CanJoin}}
-  {{if .Additional}}<p class="notice">This creates a separate enrollment. Your current cluster stays connected. Each cluster has its own resource limits and cache.</p>{{end}}
+  {{if .Additional}}<p class="notice">This saves the invite on this device. Switch to the saved mesh from Clusters to start enrollment before the invite expires. Only one mesh runs at a time.</p>{{end}}
   <p class="intro">{{if .ClusterID}}Select the invite file for this cluster. Mesh will verify it against the trusted ID.{{else}}Open the join link shared by the owner to fill in the trusted ID automatically, or enter it below.{{end}}</p>
   <form class="wide" method="post" action="{{if .Additional}}/join-worker{{else}}/enroll{{end}}" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
@@ -124,7 +124,7 @@
     <input id="name" name="name" value="{{.Name}}" maxlength="80" required>
     <details class="details"{{if .Error}} open{{end}}><summary>Resource limits</summary>{{template "worker-resources" .Resources}}</details>
     {{template "terms-note"}}
-    <button type="submit">Request to join</button>
+    <button type="submit">{{if .Additional}}Save mesh{{else}}Request to join{{end}}</button>
   </form>
   {{if not .Additional}}<p class="home-settings"><a href="/join">Import a descriptor manually</a></p>{{end}}
   {{else if .CanRefresh}}
