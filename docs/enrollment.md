@@ -2,6 +2,8 @@
 
 Install a runtime on devices that will run model stages.
 
+For planned changes to multi-mesh enrollment, see the [federated connectivity proposal](federated-connectivity.md).
+
 ## Check local runtimes before enrollment
 
 Run `mesh runtimes` for a local JSON report. Use `mesh runtimes -cache PATH` to measure free space on the intended cache volume. This runs local dependency checks without joining a cluster, installing software or fetching model weights.
