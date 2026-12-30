@@ -22,7 +22,9 @@
         {{if and .Details .Detail}}<p>{{.Detail}}</p>{{end}}
       </div>
       {{if and .Details .State}}{{template "cluster-state" .}}{{end}}
-      {{if and (not .Details) (not $empty)}}
+      {{if $empty}}
+      <a class="button setup-utility" href="/model-cache">Model cache</a>
+      {{else if not .Details}}
       <div class="actions">
         <a class="button secondary" href="/model-cache">Model cache</a>
         {{if .CreateURL}}<a class="button" href="{{.CreateURL}}">Create cluster</a>{{end}}
@@ -110,21 +112,22 @@
           <section class="action-card">
             <h2>Create a mesh</h2>
             <p>Start a cluster on this device and invite the people or devices you want to join.</p>
-            <a class="button" href="{{.CreateURL}}">Create cluster</a>
+            <div class="actions"><a class="button" href="{{.CreateURL}}">Create cluster</a></div>
           </section>
           {{end}}
           {{if .JoinURL}}
           <section class="action-card">
             <h2>Join with an invite</h2>
             <p>Use the invite shared by the cluster owner.</p>
-            <a class="button{{if .CreateURL}} secondary{{end}}" href="{{.JoinURL}}">Join cluster</a>
+            <div class="actions">
+              <a class="button{{if .CreateURL}} secondary{{end}}" href="{{.JoinURL}}">Join cluster</a>
+              {{if .Discover}}<a class="button setup-utility" href="/discover">Discover meshes <span aria-hidden="true">→</span></a>{{end}}
+            </div>
           </section>
+          {{else if .Discover}}
+          <a class="button setup-utility" href="/discover">Discover meshes <span aria-hidden="true">→</span></a>
           {{end}}
         </div>
-        <nav class="actions section-gap" aria-label="Other setup options">
-          {{if .Discover}}<a href="/discover">Discover meshes</a>{{end}}
-          <a href="/model-cache">Model cache</a>
-        </nav>
       {{end}}
     {{else}}
       <div class="stack">

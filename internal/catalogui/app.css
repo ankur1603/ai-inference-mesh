@@ -128,6 +128,8 @@
   .action-card { display: flex; flex-direction: column; min-block-size: 11.5rem; }
   .action-card > p { margin-block: 0 1.1rem; color: var(--muted); }
   .action-card > .actions { margin-block-start: auto; }
+  a.button.setup-utility { background: transparent; color: var(--muted); border-color: var(--line); }
+  a.button.setup-utility:hover { background: var(--surface); color: var(--text); }
   .home-settings { margin-block-start: 1.25rem; font-size: .94rem; }
   .budget-group { display: grid; gap: .75rem; }
   .budget-group fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 9px; padding: .75rem; }
