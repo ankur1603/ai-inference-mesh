@@ -181,7 +181,7 @@ func (c *Companion) Renew(ctx context.Context, setup Setup, grant json.RawMessag
 		if err != nil {
 			return err
 		}
-		path := filepath.Join("/var/run", "org.ai-inference-mesh.wireguard.tunnel."+name+".renew.sock")
+		path := renewalSocketPath(name)
 		if supported, err := renewRunningService(ctx, path, grant); supported || err != nil {
 			return err
 		}

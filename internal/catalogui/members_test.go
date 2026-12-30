@@ -11,6 +11,7 @@ import (
 
 	"ai-inference-mesh/internal/discovery"
 	"ai-inference-mesh/internal/enrollment"
+	"ai-inference-mesh/internal/wgservice"
 )
 
 func TestMembersPageSeparatesActionableRequestsFromMembershipHistory(t *testing.T) {
@@ -93,5 +94,29 @@ func TestRosterOnlyChecksDevicesOnSelectedPage(t *testing.T) {
 	view.checkDevices(context.Background(), source, 50, "WORKER-0789")
 	if len(checked) != 1 || checked[0] != "worker-0789" || view.DevicePage != 1 {
 		t.Fatalf("unexpected filtered page: %v (page %d)", checked, view.DevicePage)
+	}
+}
+
+func TestNetworkHealthKeepsMeshAndWireGuardObservationsSeparate(t *testing.T) {
+	now := time.Now()
+	last := now.Add(-time.Minute)
+	device := memberDevice{Entry: enrollment.Entry{
+		Request: enrollment.Request{Name: "Ash <Mac>"},
+		Status:  enrollment.Status{IP: "10.77.0.11", GrantExpires: now.Add(-time.Hour).Unix()},
+	}, Checked: true}
+	view := networkView{Now: now, Health: NetworkHealth{Peers: map[string]wgservice.PeerHealth{
+		device.Status.IP: {Checked: now, Handshake: &last, Recovering: true},
+	}}}
+	view.Approved = []memberDevice{device}
+	response := httptest.NewRecorder()
+	RenderDevicePage(response, 200, networkPage, view)
+	for _, want := range []string{"Ash &lt;Mac&gt;", "Unreachable", "Retrying endpoint", "Expired", last.Format("02 Jan 15:04:05 MST")} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Errorf("missing %q in network report", want)
+		}
+	}
+	view.Now = now.Add(2 * time.Minute)
+	if r := view.Reading(device); r.Recovery != "Report stale" || r.Handshake != "Unavailable" {
+		t.Fatalf("stale service report shown as current: %+v", r)
 	}
 }

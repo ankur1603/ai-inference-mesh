@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Network health · {{.Cluster}}</title>
+  {{template "device-styles"}}
+  <script src="/members/devices.js" defer></script>
+</head>
+<body>
+{{template "shell" .Navigation}}
+<main id="main" class="members-page stack">
+  <nav class="breadcrumbs" aria-label="Breadcrumb">
+    <a href="{{.ClusterPage}}">{{.Cluster}}</a><a href="/members">Members and invites</a><span aria-current="page">Network health</span>
+  </nav>
+  <header class="heading">
+    <div><h1>Network health</h1><p>WireGuard connections seen by the owner</p></div>
+    <a class="button secondary" href="?device_search={{urlquery .DeviceSearch}}&amp;device_page={{.DevicePage}}">Refresh</a>
+  </header>
+  <form class="actions" method="get">
+    <label>Find a device<input type="search" name="device_search" value="{{.DeviceSearch}}" placeholder="Name, tunnel IP or peer ID"></label>
+    <button type="submit">Search</button>
+    {{if .DeviceSearch}}<a href="/members/network">Clear</a>{{end}}
+  </form>
+  <p role="status" id="network-refresh"></p>
+  <section id="network-report" aria-label="WireGuard device health">
+    <p class="hint">{{.DeviceTotal}} devices · Checked {{.Now.Format "15:04:05 MST"}} · Refreshes every 30 seconds</p>
+    {{if eq .Health.Peers nil}}<p class="notice">No peer report from the owner’s WireGuard service. Handshakes and endpoint recovery require a connected, updated managed service.</p>{{end}}
+    <div class="member-device-list">
+      <table class="member-device-table" aria-label="Network health by device">
+        <thead><tr><th>Device</th><th>Tunnel IP</th><th>Mesh reachability</th><th>Last handshake</th><th>Grant expires</th><th>Endpoint recovery</th></tr></thead>
+        <tbody>
+        {{range .Approved}}
+        {{$reading := $.Reading .}}
+        <tr>
+          <th scope="row" class="member-device-identity">{{.Request.Name}}{{if .Owner}} <span class="muted">Owner</span>{{end}}</th>
+          <td><span class="member-device-label" aria-hidden="true">Tunnel IP</span><code>{{.Status.IP}}</code></td>
+          <td><span class="member-device-label" aria-hidden="true">Mesh reachability</span><span class="pill{{if .Reachable}} online{{end}}">{{if .Reachable}}Reachable{{else if .Checked}}Unreachable{{else}}Not checked{{end}}</span></td>
+          <td><span class="member-device-label" aria-hidden="true">Last handshake</span>{{$reading.Handshake}}</td>
+          <td><span class="member-device-label" aria-hidden="true">Grant expires</span>{{if $reading.Expired}}<strong class="error">Expired</strong> {{end}}{{$reading.Expiry}}</td>
+          <td><span class="member-device-label" aria-hidden="true">Endpoint recovery</span>{{$reading.Recovery}}</td>
+        </tr>
+        {{else}}<tr><td colspan="6">No matching devices.</td></tr>{{end}}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint">Grant expiry reflects the latest grant issued by the owner. A worker may still be waiting to apply it.</p>
+    {{if gt .DevicePages 1}}<nav class="pages actions" aria-label="Network health pages">
+      {{if .PreviousDevices}}<a href="?device_page={{.PreviousDevices}}&amp;device_search={{urlquery .DeviceSearch}}">Previous</a>{{end}}
+      Page {{.DevicePage}} of {{.DevicePages}}
+      {{if .NextDevices}}<a href="?device_page={{.NextDevices}}&amp;device_search={{urlquery .DeviceSearch}}">Next</a>{{end}}
+    </nav>{{end}}
+  </section>
+</main>
+</body>
+</html>

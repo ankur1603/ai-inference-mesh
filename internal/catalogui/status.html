@@ -34,7 +34,7 @@
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
     {{if .CanEdit}}<nav class="actions" aria-label="Cluster management">
-      {{if .Members}}<a href="/members#join-requests">Review join requests</a>{{end}}
+      {{if .Members}}<a href="/members#join-requests">Review join requests</a>{{if not .LAN}}<a href="/members/network">Network health</a>{{end}}{{end}}
       <a href="/catalog?add=1#add-model">Add model</a>
     </nav>{{end}}
     <details class="details status-details">

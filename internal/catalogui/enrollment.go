@@ -189,6 +189,18 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'; connect-src 'self'")
 		RenderDevicePage(w, code, membersPage, viewFor(r, message, notice))
 	}
+	if devices.WireGuard {
+		mux.HandleFunc("GET /members/network", func(w http.ResponseWriter, r *http.Request) {
+			view := viewFor(r, "", "")
+			view.Navigation.Page = "Network health"
+			var health NetworkHealth
+			if devices.NetworkHealth != nil {
+				health = devices.NetworkHealth(r.Context())
+			}
+			w.Header().Set("Content-Security-Policy", devicePageCSP+" 'self'; connect-src 'self'")
+			RenderDevicePage(w, http.StatusOK, networkPage, networkView{view, health, time.Now()})
+		})
+	}
 	mux.HandleFunc("GET /members/tunnels", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 		defer cancel()

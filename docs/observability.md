@@ -112,3 +112,18 @@ python3 scripts/cluster-portal/mesh_portal.py --state /path/from/setup add-node 
 The second command joins another worker for stage 1 and registers it as a Prometheus target. Keep its terminal running to serve that stage. The status page groups backup coverage by physical host, so this extra worker on the same Mac appears as another provider without adding protection from losing that Mac. For a staged join demo, start with `up --ranks 0,2 --no-sample`, then add stage 1 from another terminal and check the route from **Cluster status**.
 
 Portal-created local clusters store state and logs under `portal/` in the data directory. For scripted runs, the explicit `up` command creates a cluster immediately, uses `cluster/` in the data directory by default, and sends a sample request unless you pass `--no-sample`. `up --api-port 0 --grafana-port 0` picks available ports, and `up --bundle /path/to/bundle` selects a supported staged bundle. Ctrl+C stops the foreground launcher's workers and Compose services. The launcher binds its HTTP services to loopback and uses Docker Desktop's host address to scrape the native MLX daemons. For physical workers across Macs, use the [LAN setup](model-catalog.md#verify-on-separate-macs).
+
+## Network health on the WireGuard owner
+
+Open **Cluster → Network health** or **Members and invites → Network health**.
+The owner checks the devices on the visible page every 30 seconds while the
+tab is active. Search by device name, peer ID or tunnel IP.
+
+- **Mesh reachability** comes from a live peer check. A device can answer a WireGuard handshake while its Mesh app is closed.
+- **Last handshake** comes from the owner’s local WireGuard service. **None yet** means the service has observed no handshake. **Unavailable** means it has no current report.
+- **Grant expires** shows the latest grant the owner issued. The worker can still be waiting to apply it.
+- **Endpoint recovery** shows when the owner’s companion is retrying the peer’s network endpoint. A report older than one minute is marked stale.
+
+Handshake and recovery details require an updated managed macOS owner service
+with the local renewal socket enabled. Older services continue to show
+membership, Mesh reachability and recorded grant deadlines.

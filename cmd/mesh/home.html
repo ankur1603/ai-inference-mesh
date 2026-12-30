@@ -93,6 +93,13 @@
           <div class="actions"><a class="button secondary" href="{{.Tools.Coverage}}">View availability</a></div>
           {{end}}
         </section>
+        {{if and .Tools.Members .WireGuardIP}}
+        <section class="action-card">
+          <h2>Network health</h2>
+          <p>Check device reachability, WireGuard handshakes and grant expiry.</p>
+          <div class="actions"><a class="button secondary" href="/members/network">View network health</a></div>
+        </section>
+        {{end}}
         {{if .Tools.Members}}
         <section class="action-card">
           <h2>Members and invites</h2>

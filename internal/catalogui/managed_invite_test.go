@@ -41,6 +41,20 @@ func TestManagedInviteUI(t *testing.T) {
 	issuer, err := enrollment.OpenIssuer(base, authority, dir)
 	check(err)
 	handler := EnrollmentAdmin(issuer, desc, "private", "/cluster", MemberDevices{}, author)
+	network := httptest.NewRecorder()
+	handler.ServeHTTP(network, httptest.NewRequest("GET", "/members/network", nil))
+	if network.Code != 404 {
+		t.Fatal("network health exposed without a WireGuard owner")
+	}
+	managed := EnrollmentAdmin(issuer, desc, "private", "/cluster", MemberDevices{
+		WireGuard: true, Owner: MemberOwner{PeerID: "owner", Name: "Office Mac", Address: "10.77.0.10"},
+	}, author)
+	network = httptest.NewRecorder()
+	managed.ServeHTTP(network, httptest.NewRequest("GET", "/members/network", nil))
+	if network.Code != 200 || !strings.Contains(network.Body.String(), "Office Mac") ||
+		!strings.Contains(network.Body.String(), "No peer report") || network.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing owner network page or legacy fallback: %d", network.Code)
+	}
 	page := httptest.NewRecorder()
 	handler.ServeHTTP(page, httptest.NewRequest("GET", "/members", nil))
 	body := page.Body.String()

@@ -226,6 +226,9 @@ func TestDeviceInviteRoundTrip(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &renewed) != nil || renewed.Body.Expires != owner.now().Add(48*time.Hour).Unix() || !bytes.Equal(renewed.Body.PeerKey, peer) {
 		t.Fatal("renewal failed")
 	}
+	if entries := owner.Entries(); len(entries) != 1 || entries[0].Status.GrantExpires != renewed.Body.Expires {
+		t.Fatal("owner dashboard did not receive the latest issued grant expiry")
+	}
 	renewServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.RemoteAddr = ip + ":1234"
 		owner.Handler().ServeHTTP(w, r)
