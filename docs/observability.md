@@ -112,3 +112,33 @@ python3 scripts/cluster-portal/mesh_portal.py --state /path/from/setup add-node 
 The second command joins another worker for stage 1 and registers it as a Prometheus target. Keep its terminal running to serve that stage. The status page groups backup coverage by physical host, so this extra worker on the same Mac appears as another provider without adding protection from losing that Mac. For a staged join demo, start with `up --ranks 0,2 --no-sample`, then add stage 1 from another terminal and check the route from **Cluster status**.
 
 Portal-created local clusters store state and logs under `portal/` in the data directory. For scripted runs, the explicit `up` command creates a cluster immediately, uses `cluster/` in the data directory by default, and sends a sample request unless you pass `--no-sample`. `up --api-port 0 --grafana-port 0` picks available ports, and `up --bundle /path/to/bundle` selects a supported staged bundle. Ctrl+C stops the foreground launcher's workers and Compose services. The launcher binds its HTTP services to loopback and uses Docker Desktop's host address to scrape the native MLX daemons. For physical workers across Macs, use the [LAN setup](model-catalog.md#verify-on-separate-macs).
+
+## Model cache on this device
+
+Open **Clusters → Model cache** or visit `/model-cache` on the local portal.
+Owner and joined worker caches appear separately. Each row shows the Hub
+repository or bundle identifier, stage number, inclusive layer range when
+available, logical file size and usage. The page checks local file leases.
+An in-use stage can be loading, serving or finishing a request. A busy cache
+can be inspected after the install or cleanup finishes.
+
+**Clear unused cache** asks for confirmation and checks leases again before
+deleting unused stages and interrupted downloads. **Automatic cleanup** is
+off by default. When enabled, the running supervisor periodically removes
+unused stages and keeps resumable transfers subject to the disk budget.
+Reusing a removed stage requires another download.
+
+A separate check runs under the cache lock during managed installation,
+even with automatic cleanup off. If a new stage would complete a bundle,
+Mesh removes unused sibling stages before transferring weights. If the
+remaining stages are in use and would complete the bundle, Mesh rejects the
+assignment. For a different partition of the same Hub repository, the old
+layout must first leave the cache. A verification-only lookup rejects a
+conflict without changing files. Existing complete stage sets are flagged
+on the page and checked on reuse. Viewing the page does not clear them.
+
+This check applies independently to each managed stage cache. It cannot
+prevent a device operator from copying files, retaining backups, using
+another cache or downloading published weights separately. Deletion does
+not securely erase disk blocks. A directory for every stage indicates
+possible full coverage, without verifying that all tensors are present.

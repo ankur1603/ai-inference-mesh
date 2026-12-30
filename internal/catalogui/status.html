@@ -24,7 +24,7 @@
     {{range .Stages}}<p>{{.Model}} · Stage {{.Rank}} <span class="state{{if eq .State "Ready"}} ready{{end}}">{{if eq .State "Busy"}}Reachable · busy{{else}}{{.State}}{{end}}</span></p>{{end}}
     {{with .Profile}}{{if .DiskBudget}}<p class="hint">Cache allowance · {{storageSize .DiskBudget}}</p>{{end}}{{end}}</article>
     {{else}}<p>No devices reported stages for these models.</p>{{end}}</section>
-    {{with .LocalCache}}<section class="section-gap"><h2>This device’s model cache</h2><label>{{storageSize .Used}} of {{storageSize .Budget}}<meter min="0" max="{{.Budget}}" value="{{.Used}}"></meter></label><p class="hint">Measured {{.CheckedAt}}</p></section>{{end}}
+    {{with .LocalCache}}<section class="section-gap"><h2>This device’s model cache</h2><label>{{storageSize .Used}} of {{storageSize .Budget}}<meter min="0" max="{{.Budget}}" value="{{.Used}}"></meter></label><p class="hint">Measured {{.CheckedAt}}</p><a href="/model-cache">Manage model cache</a></section>{{end}}
     <nav class="actions section-gap" aria-label="Device settings">
     {{if .Members}}<a class="button secondary" href="/members">Members and approvals</a>{{end}}
     {{with .Navigation.ClusterURL}}<a class="button secondary" href="{{.}}">Cluster settings</a>{{end}}

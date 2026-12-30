@@ -39,7 +39,7 @@ func (p HubPlan) Install(ctx context.Context, cache, digest string, rank int, bu
 			}
 		}
 	}
-	return cacheStage(ctx, cache, digest, rank, needed, budget, estimated, !p.Adaptive, policy, func(root string) error {
+	return cacheStage(ctx, cache, digest, rank, needed, budget, estimated, !p.Adaptive, policy, len(p.Stages), p.Repo, digest, func(root string) error {
 		for path, want := range metadata {
 			got, err := os.ReadFile(filepath.Join(root, path))
 			if err != nil || !bytes.Equal(got, want) {
@@ -60,6 +60,11 @@ func (p HubPlan) Install(ctx context.Context, cache, digest string, rank int, bu
 		if p.Adaptive {
 			installed, err = p.downloadStage(ctx, dir, rank, files, estimated, available-needed, weights)
 		} else {
+			if len(policy) > 0 && policy[0] != nil {
+				if err := os.WriteFile(filepath.Join(temp, hubPlanFile), raw, 0600); err != nil {
+					return err
+				}
+			}
 			installed, err = p.downloadStrictStage(ctx, temp, dir, rank, files, estimated)
 		}
 		if err != nil {

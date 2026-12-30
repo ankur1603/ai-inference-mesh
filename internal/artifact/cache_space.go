@@ -34,8 +34,8 @@ func fitCache(root string, needed, budget int64, stage bool, policy CachePolicy)
 	return fitCacheExcluding(root, needed, budget, stage, policy, "")
 }
 
-// TrimStageCache reclaims cold files when a managed cache is already over
-// budget, for example after lowering the configured limit. Skip a busy cache.
+// TrimStageCache applies optional idle cleanup and then enforces the disk
+// budget. A busy cache is skipped until the next check.
 func TrimStageCache(root string, budget int64, policy CachePolicy) error {
 	lock, err := os.OpenFile(filepath.Join(root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if errors.Is(err, os.ErrNotExist) {
@@ -47,6 +47,19 @@ func TrimStageCache(root string, budget int64, policy CachePolicy) error {
 	defer lock.Close()
 	if acquired, err := filelock.TryAcquire(lock); err != nil || !acquired {
 		return err
+	}
+	if info, statErr := os.Lstat(filepath.Join(root, autoCleanup)); statErr == nil && info.Mode().IsRegular() {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if c, ok := cacheEntry(root, e); ok && !c.partial {
+				if _, err := c.unused(true); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	_, err = fitCache(root, 0, budget, true, policy)
 	return err

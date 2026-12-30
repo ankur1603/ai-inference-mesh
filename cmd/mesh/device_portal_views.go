@@ -35,6 +35,8 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.HandleFunc("GET /join-worker", d.serveJoinWorker)
 	mux.Handle("POST /cluster/start", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
 	mux.Handle("POST /cluster/stop", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	mux.Handle("GET /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
+	mux.Handle("POST /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
 	mux.Handle("POST /worker/serving", d.admin.protect(http.HandlerFunc(d.changeServing)))
 	if d.managed != nil {
 		controls := d.admin.protect(d.managed.proxy)

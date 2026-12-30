@@ -23,6 +23,7 @@
       {{if and .Details .State}}{{template "cluster-state" .}}{{end}}
       {{if and (not .Details) (not .JoiningWorker)}}
       <div class="actions">
+        <a class="button secondary" href="/model-cache">Model cache</a>
         {{if .CreateURL}}<a class="button" href="{{.CreateURL}}">Create cluster</a>{{end}}
         {{if .Discover}}<a class="button secondary" href="/discover">Discover meshes</a>{{end}}
         {{if .JoinURL}}<a class="button secondary" href="{{.JoinURL}}">Join cluster</a>{{end}}
@@ -76,6 +77,7 @@
       {{if or .Tools.Coverage .Control.Path .PublicListing}}
       <div class="actions">
         {{template "cluster-status-link" .Tools.Coverage}}
+        {{if not .Saved}}<a class="button secondary" href="/model-cache">Model cache</a>{{end}}
         {{template "cluster-control" .Control}}
         {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
       </div>
