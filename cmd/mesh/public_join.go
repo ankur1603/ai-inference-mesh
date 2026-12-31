@@ -276,12 +276,13 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, "/approvals", http.StatusSeeOther)
 		return
 	}
-	if _, ok := d.publicListingView(); !ok || d.publicDirectory == nil {
+	d.publicListingMu.Lock()
+	defer d.publicListingMu.Unlock()
+	_, directory, ok := d.publicListingView()
+	if !ok || directory == nil {
 		http.NotFound(w, r)
 		return
 	}
-	d.publicListingMu.Lock()
-	defer d.publicListingMu.Unlock()
 	view := publicJoinView{Owner: true, Token: d.token}
 	settings, err := cluster.ReadPublicListingSettings(d.author())
 	if err != nil {
@@ -296,7 +297,7 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 	now := time.Now()
 	list, err := cluster.SignPublicJoinCommand(d.author(), "list", "", cluster.PublicJoinReply{}, false, now)
 	if err == nil {
-		view.Requests, err = d.publicDirectory.OwnerJoins(r.Context(), list)
+		view.Requests, err = directory.OwnerJoins(r.Context(), list)
 	}
 	if err != nil {
 		view.Error = "Could not load the public join requests."
@@ -337,7 +338,7 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 	}
 	decision, err := cluster.SignPublicJoinCommand(d.author(), "decide", id, reply, false, time.Now())
 	if err == nil {
-		err = d.publicDirectory.OwnerJoinDecision(r.Context(), decision)
+		err = directory.OwnerJoinDecision(r.Context(), decision)
 	}
 	if err != nil {
 		view.Error = "The directory did not confirm the decision. Reload the request list to retry."

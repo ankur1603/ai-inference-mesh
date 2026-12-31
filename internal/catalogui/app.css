@@ -190,6 +190,7 @@
   .discovery-sidebar > .discovery-settings { padding-block: .9rem; }
   .discovery-settings-form { display: grid; gap: .45rem; max-inline-size: 33rem; margin-block-start: .85rem; }
   .discovery-settings-form button { margin-block-start: .35rem; }
+  .owner-invite-settings > form { max-inline-size: 30rem; }
   .cluster-create-form { display: grid; gap: 1rem; }
   .cluster-create-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
   .cluster-create-grid .create-fields { display: grid; gap: .75rem; }

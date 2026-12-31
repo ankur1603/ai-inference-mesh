@@ -112,7 +112,7 @@ func (d *devicePortal) withApprovalIssuer(ctx context.Context, row membershipRow
 		}
 	}
 	issuer, _, _, _, release, err := openIssuerState(ctx, enrollmentConfig{
-		seeds: seeds, publicDirectory: d.publicDirectory.ShareURL(),
+		seeds: seeds, publicDirectory: func() (string, error) { return d.invitePublicDirectory(inactive.author()) },
 		author: inactive.author(), managedDir: managed,
 		endpoint: "https://" + net.JoinHostPort(settings.IP, strconv.Itoa(port)),
 		mode:     settings.Mode, wireGuard: settings.WireGuard,
@@ -136,20 +136,26 @@ func (d *devicePortal) ownerApprovalProfiles() []membershipRow {
 	})
 }
 
-func (d *devicePortal) publicApprovalRequests(ctx context.Context, row membershipRow) ([]meshregistry.JoinRecord, error) {
-	if d.publicDirectory == nil {
-		return nil, nil
-	}
+func (d *devicePortal) publicApprovalRequests(ctx context.Context, row membershipRow) ([]meshregistry.JoinRecord, *meshregistry.Client, error) {
 	author := filepath.Join(row.dir, "owner")
 	s, err := cluster.ReadPublicListingSettings(author)
 	if err != nil || !s.Enabled || !s.DirectoryJoin {
-		return nil, nil
+		return nil, nil, nil
+	}
+	owner, err := readOwnerSettings(author)
+	if err != nil {
+		return nil, nil, err
+	}
+	directory := d.ownerPublicDirectory(owner)
+	if directory == nil {
+		return nil, nil, nil
 	}
 	cmd, err := cluster.SignPublicJoinCommand(author, "list", "", cluster.PublicJoinReply{}, false, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return d.publicDirectory.OwnerJoins(ctx, cmd)
+	requests, err := directory.OwnerJoins(ctx, cmd)
+	return requests, directory, err
 }
 
 func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []approvalGroup {
@@ -198,7 +204,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 		if err != nil {
 			group.Notice = "Could not check enrollment for this mesh. Refresh to retry."
 		}
-		public, publicErr := d.publicApprovalRequests(check, row)
+		public, _, publicErr := d.publicApprovalRequests(check, row)
 		if publicErr != nil {
 			group.Notice = "Could not check public join requests. Refresh to retry."
 		}
@@ -271,7 +277,7 @@ func (d *devicePortal) decideApproval(ctx context.Context, ref approvalRef, appr
 }
 
 func (d *devicePortal) decidePublicApproval(ctx context.Context, row membershipRow, id string, approve bool) error {
-	requests, err := d.publicApprovalRequests(ctx, row)
+	requests, directory, err := d.publicApprovalRequests(ctx, row)
 	if err != nil {
 		return err
 	}
@@ -299,7 +305,7 @@ func (d *devicePortal) decidePublicApproval(ctx context.Context, row membershipR
 	if err != nil {
 		return err
 	}
-	return d.publicDirectory.OwnerJoinDecision(ctx, cmd)
+	return directory.OwnerJoinDecision(ctx, cmd)
 }
 
 func (d *devicePortal) serveApprovalCount(w http.ResponseWriter, _ *http.Request) {

@@ -10,9 +10,9 @@ Build the service from the repository root using `docker/mesh-directory/Dockerfi
 
 Save the tenant’s directory URL as a single line in `public-directory-url` inside the portal’s device directory. On macOS the default is `~/Library/Application Support/AI Inference Mesh/device/public-directory-url`. With `MESH_DATA_DIR` set, use `$MESH_DATA_DIR/device/public-directory-url`. With `mesh portal -dir`, use that directory directly. Homebrew upgrades keep this setting with the existing device data.
 
-Once the owner configures an HTTPS directory, new invites carry that URL. Importing an invite lets the joined profile use that directory right away. Existing invites without a directory still work for enrollment. Set a URL manually on devices that need to browse before joining or use a different directory.
+The owner configures the mesh’s discovery directory in **Create cluster** or **Cluster settings → Invite settings**. The same settings page shows the WireGuard gateway for that mesh. A new invite carries the discovery URL and, for a WireGuard cluster with a configured gateway, the gateway settings and authority. Members import the invite to receive both. Existing invites without a discovery directory still work for enrollment. To move a published mesh to a different directory, withdraw the listing before saving the new URL.
 
-Restart Mesh after changing a manually configured URL. The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, followed by the saved URL and then the active invite’s directory. Pass `-public-directory=""` to disable discovery for one run or save a blank URL to disable it on the device. Removing the settings file restores invite-based discovery.
+Devices can configure a directory separately to browse before enrolling. Restart Mesh after changing a device-wide URL. The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, followed by the saved device URL and then the active invite’s directory. Pass `-public-directory=""` to disable device-wide discovery for one run or save a blank URL to disable it on the device. Removing the settings file restores invite-based discovery. Older owned meshes inherit the device-wide URL until the owner saves a mesh-specific choice.
 
 ## Publish and discover
 

@@ -27,12 +27,13 @@ type CreateView struct {
 	TunnelBound, GrantExpired                                       bool
 	GrantExpiry                                                     string
 	GrantDays, MaxGrantDays, EnrollmentPort                         int
-	GrantPolicySaved, EnrollmentPortSaved                           bool
+	GrantPolicySaved, EnrollmentPortSaved, PublicDirectorySaved     bool
 	Token, Error, Name, Mode, IP, WireGuardIP                       string
 	Saved, Starting, Joined, Managed, ResourceSaved, DirectorySaved bool
 	DetectedIP                                                      string
 	PeerIPError                                                     bool
 	WireGuard                                                       bool
+	PublicDirectoryURL                                              string
 	Directory                                                       cluster.WireGuardDirectory
 	Resources                                                       resourceView
 }

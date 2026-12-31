@@ -18,6 +18,7 @@
   </div>
 </header>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .PublicDirectorySaved}}<p class="notice" role="status">Discovery directory saved. New invites use these settings. To update existing members, share a fresh invite from <a href="/members">Members and invites</a>.</p>{{end}}
 {{if .EnrollmentPortSaved}}<p class="notice" role="status">Enrollment port saved. Share an updated invite from <a href="/members">Members and invites</a> after the cluster starts.</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .GrantPolicySaved}}<p class="notice" role="status">Grant policy saved. Existing devices use it at their next renewal.</p>{{end}}
@@ -48,20 +49,34 @@
       <button type="submit">Save enrollment port</button>
     </form>
   </details>
-  {{if .ManagedTunnel}}
-  <p class="hint">The managed service keeps its verified directory for renewals.</p>
-  {{else}}
-  <details class="details" {{if or .Error .DirectorySaved}}open{{end}}><summary>Advanced settings · WireGuard directory</summary>
-  <form class="wide section-gap" id="directory" action="/create" method="post">
-    <h2>WireGuard directory</h2>
-    <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
-    <input type="hidden" name="token" value="{{.Token}}">
-    <input type="hidden" name="action" value="directory">
-    {{template "directory-fields" .}}
-    <button type="submit">Save directory settings</button>
-    {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
-  </form>
-</details>{{end}}
+  <section class="wide section-gap owner-invite-settings" id="invite-settings">
+    <h2>Invite settings</h2>
+    <form action="/create" method="post" class="field">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <input type="hidden" name="action" value="public-directory">
+      {{template "invite-discovery-fields" .}}
+      <button type="submit">Save discovery directory</button>
+    </form>
+    <div class="section-gap">
+      <h3>WireGuard gateway</h3>
+      {{if .Directory.PrimaryURL}}<p><code>{{.Directory.PrimaryURL}}</code></p>{{else}}<p class="hint">No gateway configured.</p>{{end}}
+      {{if .ManagedTunnel}}
+      <p class="hint">New WireGuard invites include this gateway. The managed tunnel uses it for enrollment and renewal.</p>
+      {{else}}
+      <details class="details"{{if or .Error .DirectorySaved}} open{{end}}>
+        <summary>Configure WireGuard gateway</summary>
+        <form class="stack section-gap" id="directory" action="/create" method="post">
+            <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
+            <input type="hidden" name="token" value="{{.Token}}">
+            <input type="hidden" name="action" value="directory">
+            {{template "directory-fields" .}}
+            <button type="submit">Save directory settings</button>
+            {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
+        </form>
+      </details>
+      {{end}}
+    </div>
+  </section>
   {{if and .WireGuard .Directory.Configured}}
   <form class="wide" id="grant-policy" action="/create" method="post">
     <h2>WireGuard grant policy</h2>
@@ -108,6 +123,10 @@
       <summary>Resource limits</summary>
       {{template "worker-resources" .Resources}}
     </details>
+    <details class="panel create-advanced"{{if or .Error .PublicDirectoryURL}} open{{end}}>
+      <summary>Discovery directory</summary>
+      <div class="field">{{template "invite-discovery-fields" .}}</div>
+    </details>
     <details class="panel create-advanced" data-advanced-directory{{if and .WireGuard (not .ManagedTunnel)}} open{{end}}>
       <summary>Advanced settings · WireGuard directory</summary>
       <p class="hint">Set a backup URL if you have one. Enter a public key only when using an existing tunnel.</p>
@@ -124,6 +143,12 @@
   </form>
   {{if .Managed}}<p class="home-settings"><a href="/new">Create a local demo with Grafana</a></p>{{end}}
 {{end}}
+{{define "invite-discovery-fields"}}
+  <label for="public-directory-url">Discovery directory URL</label>
+  <input id="public-directory-url" name="public_directory_url" type="url" value="{{.PublicDirectoryURL}}" maxlength="2048" placeholder="https://directory.example.com" aria-describedby="public-directory-help">
+  <p class="hint" id="public-directory-help">Optional. New invites include this URL so members can browse public meshes after import.</p>
+{{end}}
+
 {{define "directory-fields"}}
   {{if .Saved}}{{template "directory-origin" .Directory}}{{end}}
   <label for="directory-backup">Backup directory URL (optional)</label>
@@ -134,7 +159,7 @@
 {{end}}
 </main></body></html>
 {{define "directory-origin"}}
-  <label for="directory-primary">WireGuard directory URL</label>
+  <label for="directory-primary">WireGuard gateway URL</label>
   <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-help">
   <p class="hint" id="directory-help">Use this cluster’s HTTPS gateway URL without a path. Mesh manages the public key during automatic setup.</p>
 {{end}}

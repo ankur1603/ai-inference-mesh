@@ -164,7 +164,7 @@ func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Reques
 	}
 	view.Details = true
 	view.Navigation = navigation
-	_, view.PublicListing = d.publicListingView()
+	_, _, view.PublicListing = d.publicListingView()
 	renderMeshHome(w, view)
 }
 

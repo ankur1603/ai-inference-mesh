@@ -189,7 +189,7 @@ var errAddressAssigned = errors.New("this address is already assigned to a membe
 // deviceInvite requires the issuer lock.
 func (i *Issuer) deviceInvite(label, address string, join *cluster.PublicJoinRequest) ([]byte, error) {
 	now := i.now()
-	if err := i.rotateInvite(); err != nil {
+	if err := i.refreshInvite(now); err != nil {
 		return nil, err
 	}
 	if !i.configured() {

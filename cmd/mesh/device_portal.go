@@ -40,6 +40,8 @@ var errWireGuardIP = errors.New("start WireGuard and enter this laptop's private
 
 type ownerSettings struct {
 	PendingDirectory    cluster.WireGuardDirectory `json:",omitzero"`
+	PublicDirectoryURL  string                     `json:"public_directory_url,omitempty"`
+	PublicDirectorySet  bool                       `json:"public_directory_set,omitempty"`
 	ManagedTunnel       bool                       `json:",omitempty"`
 	Name, Mode, IP      string
 	Runtime             string `json:"runtime,omitempty"`
@@ -326,13 +328,15 @@ func renderCreatePage(w http.ResponseWriter, r *http.Request, status int, view c
 func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP(), EnrollmentPort: d.enrollPort}
+	view := catalogui.CreateView{Token: d.token, Mode: "private", DetectedIP: defaultPeerIP(), EnrollmentPort: d.enrollPort,
+		PublicDirectoryURL: d.publicDirectory.ShareURL()}
 	view.SetResources(enrollment.WorkerResources{DiskMiB: 32768})
 	view.Resources.Runtimes = d.runtimeOptions
 	if d.owner != nil {
 		view = d.ownerSettingsView(*d.owner)
 		view.ResourceSaved = r.URL.Query().Get("resources") == "saved"
 		view.DirectorySaved = r.URL.Query().Get("directory") == "saved"
+		view.PublicDirectorySaved = r.URL.Query().Get("discovery") == "saved"
 		view.GrantPolicySaved = r.URL.Query().Get("grant_policy") == "saved"
 		view.EnrollmentPortSaved = r.URL.Query().Get("enrollment_port") == "saved"
 	} else {
@@ -349,7 +353,8 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 
 func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.CreateView {
 	view := catalogui.CreateView{Saved: true, Token: d.token, Starting: d.starting || d.stopping,
-		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError, WireGuard: settings.WireGuard, Directory: settings.Directory}
+		Name: settings.Name, DetectedIP: defaultPeerIP(), Error: d.startError, WireGuard: settings.WireGuard, Directory: settings.Directory,
+		PublicDirectoryURL: d.ownerPublicDirectory(&settings).ShareURL()}
 	if !settings.Directory.Configured() {
 		view.Directory = settings.PendingDirectory
 	}
@@ -393,6 +398,10 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.PostForm.Get("action") == "public-directory" {
+		d.updateOwnerPublicDirectory(w, r)
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.provisioning {
@@ -495,10 +504,15 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	}
 	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),
 		IP: strings.TrimSpace(r.PostForm.Get("ip")), WireGuardIP: strings.TrimSpace(r.PostForm.Get("wireguard_ip")),
-		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard", Directory: catalogui.DirectoryForm(r.PostForm)}
+		DetectedIP: defaultPeerIP(), WireGuard: r.PostForm.Get("network") == "wireguard", Directory: catalogui.DirectoryForm(r.PostForm),
+		PublicDirectoryURL: strings.TrimSpace(r.PostForm.Get("public_directory_url"))}
 	view.ManagedTunnel = automatic
 	view.Resources.Runtimes = d.runtimeOptions
 	resources, err := view.ReadResources(r.PostForm)
+	var publicDirectoryURL string
+	if err == nil {
+		publicDirectoryURL, err = parseOwnerPublicDirectory(view.PublicDirectoryURL)
+	}
 	view.EnrollmentPort = d.enrollPort
 	if err == nil && r.PostForm.Get("enrollment_port") != "" {
 		view.EnrollmentPort, err = parseEnrollmentPort(r.PostForm.Get("enrollment_port"), d.discoveryPort)
@@ -518,6 +532,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		settings.DiscoveryPort, settings.EnrollmentPort, settings.QUICPort = d.discoveryPort, view.EnrollmentPort, d.peerPort
+		settings.PublicDirectoryURL, settings.PublicDirectorySet = publicDirectoryURL, r.PostForm.Has("public_directory_url")
 		err = d.saveOwner(settings)
 	}
 	if err != nil {
@@ -962,14 +977,14 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{managedDir: managedDir,
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode,
 			seeds: []string{seed}, wireGuard: settings.WireGuard, directory: d.ownerDirectory, grantDays: d.ownerGrantDays,
-			publicDirectory: d.publicDirectory.ShareURL(),
+			publicDirectory: func() (string, error) { return d.invitePublicDirectory(author) },
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},
 			onIssuer: func(issuer *enrollment.Issuer) {
 				enrolled = issuer.Entries
 				approvalIssuer = issuer
-				if settings.Mode == "public" && settings.ManagedTunnel && d.publicDirectory != nil {
+				if settings.Mode == "public" && settings.ManagedTunnel {
 					publicJoinIssuer = issuer
 					go issuer.RunPublicJoinGrants(service)
 				}

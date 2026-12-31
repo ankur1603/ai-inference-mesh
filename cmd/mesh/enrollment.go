@@ -306,7 +306,7 @@ type enrollmentConfig struct {
 	managedDir                                      string
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
-	publicDirectory                                 string
+	publicDirectory                                 func() (string, error)
 	wireGuard                                       bool
 	directory                                       func() (cluster.WireGuardDirectory, error)
 	grantDays                                       func() int
@@ -366,7 +366,14 @@ func openIssuerState(ctx context.Context, config enrollmentConfig) (*enrollment.
 		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	renew := func(now time.Time) (cluster.Invite, []byte, error) {
-		network := cluster.InviteNetwork{WireGuard: config.wireGuard, PublicDirectoryURL: config.publicDirectory}
+		network := cluster.InviteNetwork{WireGuard: config.wireGuard}
+		if config.publicDirectory != nil {
+			var err error
+			network.PublicDirectoryURL, err = config.publicDirectory()
+			if err != nil {
+				return cluster.Invite{}, nil, err
+			}
+		}
 		if network.WireGuard && config.directory != nil {
 			var err error
 			network.Directory, err = config.directory()

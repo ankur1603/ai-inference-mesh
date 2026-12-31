@@ -54,10 +54,10 @@ func (i *Issuer) CreateRequesterInvite(author string, desc cluster.Descriptor) (
 	if i.invite.Body.WireGuard || desc.Body.ID != i.clusterID {
 		return nil, errors.New("requester invitations require the LAN cluster author")
 	}
-	if err := i.rotateInvite(); err != nil {
+	now := i.now()
+	if err := i.refreshInvite(now); err != nil {
 		return nil, err
 	}
-	now := i.now()
 	valid := make(map[string]time.Time, len(i.requesterInvites)+1)
 	for id, expiry := range i.requesterInvites {
 		if now.Before(expiry) {

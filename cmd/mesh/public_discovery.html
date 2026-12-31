@@ -19,8 +19,8 @@
     {{if not .Configured}}
     <section>
       <h2>Connect a public directory</h2>
-      <p>Set a directory URL in Discover meshes before you publish this mesh.</p>
-      <a class="button secondary" href="/discover">Open Discover meshes</a>
+      <p>Set a discovery directory for this cluster before you publish it.</p>
+      <a class="button secondary" href="/create#invite-settings">Open invite settings</a>
     </section>
     {{else}}
       <section class="action-card">
@@ -208,13 +208,14 @@
         {{else}}
           <section class="discovery-state" aria-labelledby="discovery-setup">
             <h2 id="discovery-setup">No directory connected</h2>
-            <p>{{if .CanConfigure}}An invite can connect its directory automatically. If you already have a directory URL, you can add it below.{{else}}Your Mesh administrator can set up a public directory for this device.{{end}}</p>
+            <p>{{if .CanConfigure}}An invite can connect its directory automatically. If you already have a directory URL, you can add it below.{{else if .OwnsCluster}}Set a discovery directory in this cluster’s invite settings.{{else}}Ask the mesh owner for an invite that includes a discovery directory.{{end}}</p>
             {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
             {{if .CanConfigure}}
             <details class="discovery-settings"{{if .Error}} open{{end}}>
               <summary>Enter a directory URL</summary>
               {{template "discovery-settings-form" .}}
             </details>
+            {{else if .OwnsCluster}}<a class="button secondary" href="/create#invite-settings">Open invite settings</a>
             {{end}}
           </section>
         {{end}}
