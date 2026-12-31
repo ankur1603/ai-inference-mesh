@@ -369,6 +369,9 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 	handedOff := maps.Clone(s.handedOff)
 	p.accept = func(a assignment) bool {
 		id := a.stage()
+		if a.peers > 0 && p.cachePolicy != nil && wouldCompleteActiveModel(active, a) {
+			return false
+		}
 		if handedOff[id] && a.peers > 0 && !p.demand(id) {
 			return false
 		}
@@ -399,6 +402,26 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 			stop()
 		}
 	})
+}
+
+// A redundant replica cannot be prepared when its siblings are already
+// pinned locally and would complete the cache's coverage of this layout.
+func wouldCompleteActiveModel(active map[discovery.Stage]*managedStage, a assignment) bool {
+	count := len(a.index.Stages)
+	if a.hub != nil {
+		count = len(a.hub.Stages)
+	}
+	if count < 2 {
+		return false
+	}
+	ranks := make(map[int]struct{})
+	for id, item := range active {
+		if id.Rank != a.rank && id.Rank < count && (id.Bundle == a.model.Bundle ||
+			(a.model.ArtifactHash != "" && item.prepared.model.ArtifactHash == a.model.ArtifactHash)) {
+			ranks[id.Rank] = struct{}{}
+		}
+	}
+	return len(ranks) >= count-1
 }
 
 func protectActiveCache(policy artifact.CachePolicy, active map[discovery.Stage]*managedStage) artifact.CachePolicy {

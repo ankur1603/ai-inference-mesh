@@ -15,7 +15,7 @@
     const s = entry.stage;
     const labels = {claimed:"Assigned", preparing:"Checking cache", downloading:"Downloading",
       prepared:s.reason === "verified_cache" ? "Cached · loading" : "Downloaded · loading",
-      failed:"Stage setup failed", transfer_incomplete:"Download interrupted · waiting to retry", cached:"Cached", draining:"Unloading",
+      failed:s.reason === "cache_conflict" ? "Cache conflict" : "Stage setup failed", transfer_incomplete:"Download interrupted · waiting to retry", cached:"Cached", draining:"Unloading",
       evicted:"Cache reclaimed"};
     if (!Object.hasOwn(labels, s.action)) return null;
     const age = Date.now() - Date.parse(entry.time);
@@ -32,7 +32,9 @@
     if (known) detail.push(size(total - bytes) + " remaining");
     if (reused) detail.push(size(reused) + " reused from verified cache");
     if (stale) detail.push(Math.floor(age / 1000) + "s ago");
-    if (s.action === "failed" && s.reason) detail.push(s.reason.replaceAll("_", " "));
+    if (s.reason === "cache_conflict") {
+      if (s.conflict_stage !== undefined) detail.push("Conflicting cached stage " + s.conflict_stage);
+    } else if (s.action === "failed" && s.reason) detail.push(s.reason.replaceAll("_", " "));
     const line = element("div", "", "transfer-line");
     line.append(element("strong", title));
     if (detail.length) line.append(element("p", detail.join(" · "), "hint"));

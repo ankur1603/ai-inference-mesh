@@ -189,3 +189,56 @@ func TestLegacyCompleteWarningAndReadOnlyHit(t *testing.T) {
 		t.Fatalf("normal hit must reject complete coverage without eviction: %v", err)
 	}
 }
+
+func TestCoverageRepairReusesStageZeroFromLegacyCompleteCache(t *testing.T) {
+	old := client.Transport
+	defer func() { client.Transport = old }()
+	p := strictFixture(1)
+	p.Stages = append(p.Stages, p.Stages[0])
+	p.Stages[1].Start, p.Stages[1].End, p.Stages[1].Rank = 1, 2, 1
+	p.Layers = 2
+	_, key, _ := p.Bundle()
+	root := t.TempDir()
+	calls := 0
+	client.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 206, ContentLength: 2, Header: http.Header{"Content-Range": {"bytes 8192-8193/16384"}}, Body: io.NopCloser(strings.NewReader("ab"))}, nil
+	})
+	const budget = 1 << 20
+	stage0, err := p.Install(t.Context(), root, key, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage1, err := p.Install(t.Context(), root, key, 1, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelated := filepath.Join(root, strings.Repeat("e", 64)+"-stage-000")
+	if err := os.Mkdir(unrelated, 0700); err != nil {
+		t.Fatal(err)
+	}
+	repair := WithStageCoverageRepair(t.Context())
+	if _, err := p.Install(WithVerifiedCacheOnly(repair), root, key, 0, budget, allowManaged); !errors.Is(err, ErrStageCoverage) {
+		t.Fatalf("read-only reuse must refuse conflict: %v", err)
+	}
+	pin, err := PinStage(t.Context(), stage1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	_, err = p.Install(repair, root, key, 0, budget, allowManaged)
+	var conflict *StageCoverageError
+	if !errors.As(err, &conflict) || conflict.Rank != 1 || StageEvicted(root, key, 1) {
+		t.Fatalf("pinned sibling should survive and be reported: %v", err)
+	}
+	pin.Close()
+
+	before := calls
+	reused, err := p.Install(repair, root, key, 0, budget, allowManaged)
+	if err != nil || reused != stage0 || calls != before || !StageEvicted(root, key, 1) {
+		t.Fatalf("expected verified stage 0 reuse without download, got %q after %d requests: %v", reused, calls-before, err)
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Fatalf("unrelated cache removed: %v", err)
+	}
+}

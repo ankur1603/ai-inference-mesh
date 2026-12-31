@@ -76,6 +76,13 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 }
 
 type verifiedCacheOnlyKey struct{}
+type repairStageCoverageKey struct{}
+
+// WithStageCoverageRepair permits removing idle conflicts on a verified hit
+// when the stage is needed for coverage. Read-only cache reuse takes precedence.
+func WithStageCoverageRepair(ctx context.Context) context.Context {
+	return context.WithValue(ctx, repairStageCoverageKey{}, true)
+}
 
 // WithVerifiedCacheOnly allows reuse of a validated cache entry, without
 // downloading, evicting, or replacing the entry on a miss.
@@ -106,7 +113,12 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		if incoming == nil {
 			return nil
 		}
-		return incoming.checkHit(cache)
+		err := incoming.checkHit(cache)
+		if ctx.Value(repairStageCoverageKey{}) == true && ctx.Value(verifiedCacheOnlyKey{}) != true &&
+			count > 1 && errors.Is(err, ErrStageCoverage) {
+			_, err = reclaimCache(cache, 0, 0, true, evict, "", incoming, true)
+		}
+		return err
 	}
 	if ctx.Value(verifiedCacheOnlyKey{}) == true {
 		if needed > budget {

@@ -63,10 +63,13 @@ func fitCache(root string, needed, budget int64, stage bool, policy CachePolicy)
 	return fitCacheExcluding(root, needed, budget, stage, policy, "", nil)
 }
 
-// The installation lock serializes planning. Hold the selected leases until
-// both coverage and byte requirements can be met, so a rejected assignment
-// never clears useful stages in a futile attempt to make room.
 func fitCacheExcluding(root string, needed, budget int64, stage bool, policy CachePolicy, exclude string, incoming *incomingStage) (int64, error) {
+	return reclaimCache(root, needed, budget, stage, policy, exclude, incoming, false)
+}
+
+// The installation lock serializes planning. Hold the selected leases until
+// coverage and any download byte requirements can both be met.
+func reclaimCache(root string, needed, budget int64, stage bool, policy CachePolicy, exclude string, incoming *incomingStage, coverageOnly bool) (int64, error) {
 	if needed > budget {
 		return 0, fmt.Errorf("%w: need %d bytes with %d available", ErrCacheFull, needed, budget)
 	}
@@ -166,16 +169,18 @@ func fitCacheExcluding(root string, needed, budget int64, stage bool, policy Cac
 			return 0, err
 		}
 	}
-	for _, c := range queue {
-		if needed <= budget-used {
-			break
+	if !coverageOnly {
+		for _, c := range queue {
+			if needed <= budget-used {
+				break
+			}
+			if _, err := reserve(c); err != nil {
+				return 0, err
+			}
 		}
-		if _, err := reserve(c); err != nil {
-			return 0, err
+		if needed > budget-used {
+			return 0, fmt.Errorf("%w: need %d bytes with %d available", ErrCacheFull, needed, max(0, budget-used))
 		}
-	}
-	if needed > budget-used {
-		return 0, fmt.Errorf("%w: need %d bytes with %d available", ErrCacheFull, needed, max(0, budget-used))
 	}
 	for _, c := range queue {
 		if !c.selected {

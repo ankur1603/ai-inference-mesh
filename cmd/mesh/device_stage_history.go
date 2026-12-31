@@ -180,6 +180,7 @@ var stageHistoryPage = template.Must(catalogui.ParseDevicePage(template.New("sta
 {{if .Entries}}<ul>
 {{range .Entries}}<li><time>{{.Time.Format "15:04:05 UTC"}}</time>
 · {{decisionText .Stage.Action}}{{if .Stage.Reason}} · {{decisionText .Stage.Reason}}{{end}}
+{{if .Stage.ConflictStage}} · Conflicting cached stage {{.Stage.ConflictStage}}{{end}}
 {{if .Stage.RequiredBytes}} · Needs {{printf "%.1f" (toMiB .Stage.RequiredBytes)}} MiB, {{printf "%.1f" (toMiB .Stage.AvailableBytes)}} MiB available{{end}}
 {{if .Stage.TransferBytes}} · {{printf "%.1f" (toMiB .Stage.TransferBytes)}} MiB transferred{{end}}
 {{if .Stage.ReusedBytes}} · {{printf "%.1f" (toMiB .Stage.ReusedBytes)}} MiB reused after verification{{end}}

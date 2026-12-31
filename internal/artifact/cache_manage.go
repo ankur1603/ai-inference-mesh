@@ -15,6 +15,17 @@ import (
 var ErrStageCoverage = errors.New("managed cache cannot hold all stages of a model; assign this stage to another device")
 var ErrCacheBusy = errors.New("a cache operation is in progress; try again after it finishes")
 
+// StageCoverageError identifies a cached rank involved in a coverage conflict.
+type StageCoverageError struct {
+	Rank int
+}
+
+func (e *StageCoverageError) Error() string {
+	return fmt.Sprintf("%s (conflicting cached stage %d)", ErrStageCoverage, e.Rank)
+}
+
+func (e *StageCoverageError) Unwrap() error { return ErrStageCoverage }
+
 type CacheEntry struct {
 	Model, Layers, State       string
 	Rank                       int
@@ -141,21 +152,18 @@ func (in incomingStage) protectCoverage(queue []*cacheCandidate, reserve func(..
 			continue
 		}
 		if reserve == nil {
-			return ErrStageCoverage
+			return &StageCoverageError{Rank: c.Rank}
 		}
 		ok, err := reserve(c)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return ErrStageCoverage
+			return &StageCoverageError{Rank: c.Rank}
 		}
 	}
 	if len(byRank) < in.count-1 {
 		return nil
-	}
-	if reserve == nil {
-		return ErrStageCoverage
 	}
 	// A rank can have duplicate copies or a checkpoint. Rank recency is the
 	// most recent copy, and all its copies must be removable together.
@@ -164,6 +172,9 @@ func (in incomingStage) protectCoverage(queue []*cacheCandidate, reserve func(..
 		if len(group) > 0 && c == group[len(group)-1] {
 			order = append(order, c.Rank)
 		}
+	}
+	if reserve == nil {
+		return &StageCoverageError{Rank: order[0]}
 	}
 	for _, rank := range order {
 		ok, err := reserve(byRank[rank]...)
@@ -174,7 +185,7 @@ func (in incomingStage) protectCoverage(queue []*cacheCandidate, reserve func(..
 			return nil
 		}
 	}
-	return ErrStageCoverage
+	return &StageCoverageError{Rank: order[0]}
 }
 
 // ManageStageCache is local to a single managed cache. Cleanup keeps runtime

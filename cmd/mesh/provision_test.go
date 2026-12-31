@@ -3,6 +3,10 @@ package main
 import (
 	"slices"
 	"testing"
+
+	"ai-inference-mesh/internal/artifact"
+	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/discovery"
 )
 
 func TestPlacementFinishesPrimaryCoverageBeforeReplicas(t *testing.T) {
@@ -36,5 +40,23 @@ func TestPlacementFinishesPrimaryCoverageBeforeReplicas(t *testing.T) {
 				t.Fatalf("got %v, want %v", ranks, test.want)
 			}
 		})
+	}
+}
+
+func TestActiveCoveragePreventsRedundantSiblingPreparation(t *testing.T) {
+	a := assignment{
+		model: cluster.Model{Alias: "27b", Bundle: "layout"},
+		hub:   &artifact.HubPlan{Stages: []artifact.HubStage{{Rank: 0}, {Rank: 1}}},
+		rank:  1,
+		peers: 1,
+	}
+	stage0 := discovery.Stage{Model: "27b", Bundle: "layout", Rank: 0}
+	active := map[discovery.Stage]*managedStage{stage0: {}}
+	if !wouldCompleteActiveModel(active, a) {
+		t.Fatal("stage 1 replica would complete the cache while stage 0 is active")
+	}
+	delete(active, stage0)
+	if wouldCompleteActiveModel(active, a) {
+		t.Fatal("stage 1 should be eligible after stage 0 is released")
 	}
 }
