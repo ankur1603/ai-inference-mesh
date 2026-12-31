@@ -108,122 +108,145 @@
     <header class="heading discovery-heading">
       <div>
         <h1>Discover meshes</h1>
-        <p>Find public meshes by name or purpose, then check how to join.</p>
+        <p>Browse public meshes and see which ones are accepting members.</p>
       </div>
-      {{if .InviteURL}}<a class="button secondary" href="{{.InviteURL}}">Import an invite</a>{{end}}
     </header>
     {{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. Reopen Mesh to apply them.</p>{{end}}
 
-    {{if .Configured}}
-    <form action="/discover" method="get" class="panel discovery-filters" role="search" aria-label="Search public meshes">
-      <label for="mesh-search">Mesh name
-        <input id="mesh-search" type="search" name="q" value="{{.Query}}" maxlength="120" placeholder="Search by name">
-      </label>
-      <label for="mesh-purpose">Purpose
-        <select id="mesh-purpose" name="purpose">
-          <option value="">All purposes</option>
-          {{range .Tags}}<option{{if eq . $.Purpose}} selected{{end}}>{{.}}</option>{{end}}
-        </select>
-      </label>
-      <button type="submit">Search</button>
-    </form>
+    <div class="discovery-layout">
+      <div class="discovery-main">
+        {{if .Configured}}
+          {{if or .Listings .Purpose .Query}}
+          <form action="/discover" method="get" class="panel discovery-filters" role="search" aria-label="Search public meshes">
+            <label for="mesh-search">Mesh name
+              <input id="mesh-search" type="search" name="q" value="{{.Query}}" maxlength="120" placeholder="Search by name">
+            </label>
+            <label for="mesh-purpose">Purpose
+              <select id="mesh-purpose" name="purpose">
+                <option value="">All purposes</option>
+                {{range .Tags}}<option{{if eq . $.Purpose}} selected{{end}}>{{.}}</option>{{end}}
+              </select>
+            </label>
+            <button type="submit">Search</button>
+          </form>
+          {{end}}
 
-    {{if .HasPublicJoin}}
-    <aside class="panel discovery-request">
-      <p><strong>You have a saved join request.</strong></p>
-      <a class="button secondary" href="/discover/join">View join request</a>
-    </aside>
-    {{end}}
+          {{if .Error}}
+          <section class="discovery-state" aria-labelledby="discovery-error">
+            <h2 id="discovery-error">{{if .DirectoryUnavailable}}Directory unavailable{{else}}Check your search{{end}}</h2>
+            <p role="alert">{{.Error}}</p>
+            <a class="button secondary" href="{{if .DirectoryUnavailable}}{{.SearchURL .Purpose}}{{else}}/discover{{end}}">{{if .DirectoryUnavailable}}Try again{{else}}Reset search{{end}}</a>
+          </section>
+          {{else if .Listings}}
+          <div class="discovery-results-heading">
+            <h2>{{len .Listings}} {{if eq (len .Listings) 1}}mesh{{else}}meshes{{end}}{{if .Purpose}} for {{.Purpose}}{{end}}</h2>
+            {{if or .Purpose .Query}}<a href="/discover">Clear filters</a>{{end}}
+          </div>
+          <ul class="discovery-results">
+            {{range $mesh := .Listings}}
+            <li>
+              <div class="discovery-result-main">
+                <div class="discovery-result-copy">
+                  <h3>{{.Body.Name}}</h3>
+                  {{with .Body.Details.Description}}<p>{{.}}</p>{{end}}
+                  {{with .Body.PurposeTags}}
+                  <ul class="discovery-tags" aria-label="Mesh purposes">
+                    {{range .}}<li><a class="pill" href="{{$.SearchURL .}}">{{.}}</a></li>{{end}}
+                  </ul>
+                  {{end}}
+                </div>
+                <div class="discovery-join-action">
+                  <span class="pill{{if eq .Body.Details.InviteRequests "accepting"}} online{{end}}">
+                    {{if eq .Body.Details.InviteRequests "accepting"}}Accepting members{{else if eq .Body.Details.InviteRequests "paused"}}Requests paused{{else}}Ask the owner for an invite{{end}}
+                  </span>
+                  {{if eq .Body.Details.InviteRequests "accepting"}}
+                    {{if $.CanPublicJoin}}<a class="button secondary" href="/discover/join?cluster={{.Body.ClusterID}}" aria-label="Check how to join {{.Body.Name}}">Check how to join</a>
+                    {{else}}<span class="hint">Invite required</span>{{end}}
+                  {{end}}
+                </div>
+              </div>
+              <details class="discovery-result-details">
+                <summary>Models and worker requirements</summary>
+                <div class="discovery-detail-grid">
+                  <div>
+                    <h4>Models</h4>
+                    {{if .Body.Models}}<ul>{{range .Body.Models}}<li>{{.}}{{with index $mesh.Body.Details.ModelTags .}} <span class="pill">{{.}}</span>{{end}}</li>{{end}}</ul>{{else}}<p>No models listed.</p>{{end}}
+                  </div>
+                  <div>
+                    <h4>Minimum worker resources</h4>
+                    {{with .Body.Details.MinimumWorker}}
+                    {{if or .Runtime .WeightsMiB .DiskMiB .CPUThreads}}
+                    <ul>
+                      {{with .Runtime}}<li>{{if eq . "mlx"}}MLX{{else}}{{.}}{{end}} runtime</li>{{end}}
+                      {{with .WeightsMiB}}<li>{{.}} MiB model weight memory</li>{{end}}
+                      {{with .DiskMiB}}<li>{{.}} MiB disk space</li>{{end}}
+                      {{with .CPUThreads}}<li>{{.}} CPU threads</li>{{end}}
+                    </ul>
+                    {{else}}<p>No minimums published.</p>{{end}}
+                    {{end}}
+                  </div>
+                </div>
+                <p class="hint">Cluster ID <code>{{.Body.ClusterID}}</code></p>
+              </details>
+            </li>
+            {{end}}
+          </ul>
+          {{else}}
+          <section class="discovery-state" aria-labelledby="discovery-empty">
+            {{if or .Purpose .Query}}
+            <h2 id="discovery-empty">No meshes match your search</h2>
+            <p>Try another name or purpose, or clear your filters.</p>
+            <a class="button secondary" href="/discover">Clear filters</a>
+            {{else}}
+            <h2 id="discovery-empty">No public meshes listed yet</h2>
+            <p>Meshes appear here when owners list them in this directory.</p>
+            <a class="button secondary" href="/discover">Refresh listings</a>
+            {{end}}
+          </section>
+          {{end}}
+          {{if .AtLimit}}<p class="hint discovery-limit">Showing up to 100 recent listings per purpose.</p>{{end}}
+        {{else}}
+          <section class="discovery-state" aria-labelledby="discovery-setup">
+            <h2 id="discovery-setup">No directory connected</h2>
+            <p>{{if .CanConfigure}}An invite can connect its directory automatically. If you already have a directory URL, you can add it below.{{else}}Your Mesh administrator can set up a public directory for this device.{{end}}</p>
+            {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+            {{if .CanConfigure}}
+            <details class="discovery-settings"{{if .Error}} open{{end}}>
+              <summary>Enter a directory URL</summary>
+              {{template "discovery-settings-form" .}}
+            </details>
+            {{end}}
+          </section>
+        {{end}}
+      </div>
 
-    {{if .Error}}
-    <section class="discovery-state" aria-labelledby="discovery-error">
-      <h2 id="discovery-error">{{if .DirectoryUnavailable}}Directory unavailable{{else}}Check your search{{end}}</h2>
-      <p role="alert">{{.Error}}</p>
-      <a class="button secondary" href="{{if .DirectoryUnavailable}}{{.SearchURL .Purpose}}{{else}}/discover{{end}}">{{if .DirectoryUnavailable}}Try again{{else}}Reset search{{end}}</a>
-    </section>
-    {{else}}
-    <div class="discovery-results-heading">
-      <h2>{{if .Listings}}{{len .Listings}} {{if eq (len .Listings) 1}}mesh{{else}}meshes{{end}}{{if .Purpose}} for {{.Purpose}}{{end}}{{else}}Public meshes{{end}}</h2>
-      {{if or .Purpose .Query}}<a href="/discover">Clear filters</a>{{end}}
-    </div>
-    {{if .Listings}}
-    <ul class="discovery-results">
-      {{range $mesh := .Listings}}
-      <li>
-        <div class="discovery-result-main">
-          <div class="discovery-result-copy">
-            <h3>{{.Body.Name}}</h3>
-            {{with .Body.Details.Description}}<p>{{.}}</p>{{end}}
-            {{with .Body.PurposeTags}}
-            <ul class="discovery-tags" aria-label="Mesh purposes">
-              {{range .}}<li><a class="pill" href="{{$.SearchURL .}}">{{.}}</a></li>{{end}}
-            </ul>
-            {{end}}
-          </div>
-          <div class="discovery-join-action">
-            <span class="pill{{if eq .Body.Details.InviteRequests "accepting"}} online{{end}}">
-              {{if eq .Body.Details.InviteRequests "accepting"}}Accepting members{{else if eq .Body.Details.InviteRequests "paused"}}Requests paused{{else}}Ask the owner for an invite{{end}}
-            </span>
-            {{if eq .Body.Details.InviteRequests "accepting"}}
-              {{if $.CanPublicJoin}}<a class="button secondary" href="/discover/join?cluster={{.Body.ClusterID}}" aria-label="Check how to join {{.Body.Name}}">Check how to join</a>
-              {{else}}<p class="hint">Ask the owner for an invite.</p>{{end}}
-            {{end}}
-          </div>
-        </div>
-        <details class="discovery-result-details">
-          <summary>Models and worker requirements</summary>
-          <div class="discovery-detail-grid">
-            <div>
-              <h4>Models</h4>
-              {{if .Body.Models}}<ul>{{range .Body.Models}}<li>{{.}}{{with index $mesh.Body.Details.ModelTags .}} <span class="pill">{{.}}</span>{{end}}</li>{{end}}</ul>{{else}}<p>No models listed.</p>{{end}}
-            </div>
-            <div>
-              <h4>Minimum worker resources</h4>
-              {{with .Body.Details.MinimumWorker}}
-              {{if or .Runtime .WeightsMiB .DiskMiB .CPUThreads}}
-              <ul>
-                {{with .Runtime}}<li>{{if eq . "mlx"}}MLX{{else}}{{.}}{{end}} runtime</li>{{end}}
-                {{with .WeightsMiB}}<li>{{.}} MiB model weight memory</li>{{end}}
-                {{with .DiskMiB}}<li>{{.}} MiB disk space</li>{{end}}
-                {{with .CPUThreads}}<li>{{.}} CPU threads</li>{{end}}
-              </ul>
-              {{else}}<p>No minimums published.</p>{{end}}
-              {{end}}
-            </div>
-          </div>
-          <p class="hint">Cluster ID <code>{{.Body.ClusterID}}</code></p>
+      {{if or .HasPublicJoin .InviteURL (and .Configured .CanConfigure) .DirectoryFromInvite}}
+      <aside class="discovery-sidebar" aria-label="Joining and directory settings">
+        {{if .HasPublicJoin}}
+        <section class="discovery-side-card">
+          <h2>Saved join request</h2>
+          <a class="button" href="/discover/join">View join request</a>
+        </section>
+        {{end}}
+        {{if .InviteURL}}
+        <section class="discovery-side-card">
+          <h2>Have an invite?</h2>
+          <p>Use the invite file shared by the mesh owner to join.</p>
+          <a class="button{{if .HasPublicJoin}} secondary{{end}}" href="{{.InviteURL}}">Import an invite</a>
+        </section>
+        {{end}}
+        {{if and .Configured .CanConfigure}}
+        <details class="panel discovery-settings">
+          <summary>Directory settings</summary>
+          {{if .DirectoryFromInvite}}<p class="hint">Using the directory from this mesh’s invite.</p>{{end}}
+          {{template "discovery-settings-form" .}}
         </details>
-      </li>
+        {{else if .DirectoryFromInvite}}
+        <p class="hint">Using the directory from this mesh’s invite.</p>
+        {{end}}
+      </aside>
       {{end}}
-    </ul>
-    {{else}}
-    <section class="discovery-state">
-      {{if or .Purpose .Query}}
-      <h3>No meshes match your search</h3>
-      <p>Try another name or purpose.</p>
-      {{else}}
-      <h3>No public meshes are listed yet</h3>
-      <p>You can still join a mesh with an invite from its owner.</p>
-      {{end}}
-    </section>
-    {{end}}
-    {{if .AtLimit}}<p class="hint discovery-limit">The directory returns up to 100 recent listings per purpose.</p>{{end}}
-    {{end}}
-
-    {{if .CanConfigure}}
-    <details class="discovery-settings panel">
-      <summary>Directory settings</summary>
-      {{template "discovery-settings-form" .}}
-    </details>
-    {{end}}
-    {{else}}
-    <section class="discovery-state">
-      <h2>Connect a public directory</h2>
-      <p>{{if .CanConfigure}}Enter the public mesh directory URL to browse listings. Joining with an invite works without a directory.{{else}}Discovery needs a public directory configured by the person who manages this Mesh installation.{{end}}</p>
-      {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-      {{if .CanConfigure}}{{template "discovery-settings-form" .}}{{end}}
-    </section>
-    {{end}}
+    </div>
     {{end}}
   </main>
 </body>

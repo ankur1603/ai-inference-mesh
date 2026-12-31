@@ -962,6 +962,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		members, closeIssuer, err := openIssuer(ctx, enrollmentConfig{managedDir: managedDir,
 			author: author, listen: endpoint, endpoint: "https://" + endpoint, mode: settings.Mode,
 			seeds: []string{seed}, wireGuard: settings.WireGuard, directory: d.ownerDirectory, grantDays: d.ownerGrantDays,
+			publicDirectory: d.publicDirectory.ShareURL(),
 			devices: catalogui.MemberDevices{Lookup: node.WorkerSnapshots, Logs: true, ServingToken: d.token, Owner: catalogui.MemberOwner{
 				PeerID: node.ID(), Name: worker.identity.Name, Platform: runtime.GOOS + "/" + runtime.GOARCH, Address: settings.IP,
 			}},

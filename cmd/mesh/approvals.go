@@ -112,7 +112,7 @@ func (d *devicePortal) withApprovalIssuer(ctx context.Context, row membershipRow
 		}
 	}
 	issuer, _, _, _, release, err := openIssuerState(ctx, enrollmentConfig{
-		seeds:  seeds,
+		seeds: seeds, publicDirectory: d.publicDirectory.ShareURL(),
 		author: inactive.author(), managedDir: managed,
 		endpoint: "https://" + net.JoinHostPort(settings.IP, strconv.Itoa(port)),
 		mode:     settings.Mode, wireGuard: settings.WireGuard,

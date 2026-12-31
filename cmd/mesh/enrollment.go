@@ -274,10 +274,12 @@ func enrollmentInvite(dir, author, endpoint, mode string, ca []byte, seeds []str
 		current, _, err := cluster.ParseInvite(raw, desc.Body.ID, now)
 		if err == nil && current.Body.Endpoint == endpoint && current.Body.Mode == mode && current.Body.WireGuard == network.WireGuard &&
 			bytes.Equal(current.Body.CA, ca) && slices.Equal(current.Body.Seeds, seeds) {
-			if current.Body.Directory == network.Directory {
+			currentURL, _ := current.DiscoveryURL(desc.Body.ID)
+			if current.Body.Directory == network.Directory && currentURL == network.PublicDirectoryURL {
 				return current, raw, nil
 			}
-			invite, err = current.WithWireGuardDirectory(author, desc, network.Directory, now)
+			current.Body.Directory = network.Directory
+			invite, err = current.WithPublicDirectory(author, desc, network.PublicDirectoryURL, now)
 			if err != nil {
 				return invite, nil, err
 			}
@@ -304,6 +306,7 @@ type enrollmentConfig struct {
 	managedDir                                      string
 	author, listen, endpoint, mode, caPath, keyPath string
 	seeds                                           []string
+	publicDirectory                                 string
 	wireGuard                                       bool
 	directory                                       func() (cluster.WireGuardDirectory, error)
 	grantDays                                       func() int
@@ -363,7 +366,7 @@ func openIssuerState(ctx context.Context, config enrollmentConfig) (*enrollment.
 		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	renew := func(now time.Time) (cluster.Invite, []byte, error) {
-		network := cluster.InviteNetwork{WireGuard: config.wireGuard}
+		network := cluster.InviteNetwork{WireGuard: config.wireGuard, PublicDirectoryURL: config.publicDirectory}
 		if network.WireGuard && config.directory != nil {
 			var err error
 			network.Directory, err = config.directory()

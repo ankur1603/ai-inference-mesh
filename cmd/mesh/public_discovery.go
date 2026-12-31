@@ -29,7 +29,7 @@ var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("
 
 type publicDiscoveryView struct {
 	DirectoryURL                                                      string
-	CanConfigure, DirectorySaved                                      bool
+	CanConfigure, DirectorySaved, DirectoryFromInvite                 bool
 	Navigation                                                        catalogui.Navigation
 	Owner, Configured, AtLimit, Enabled, WithdrawPending, Running     bool
 	CanPublicJoin, HasPublicJoin, ManagedTunnel, DirectoryUnavailable bool
@@ -85,9 +85,31 @@ func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /cluster/discovery", d.admin.protect(http.HandlerFunc(d.changePublicListing)))
 }
 
+// An invite supplies discovery for its joined profile. Device-wide settings,
+// including an explicitly disabled directory, take precedence.
+func (d *devicePortal) discoveryDirectory() (*meshregistry.Client, bool) {
+	if d.publicDirectory != nil || d.discoveryURLOverride {
+		return d.publicDirectory, false
+	}
+	if _, err := os.Stat(filepath.Join(d.root(), publicDirectorySettings)); !errors.Is(err, os.ErrNotExist) {
+		return nil, false
+	}
+	job, err := enrollment.ReadJob(d.joinState())
+	if err != nil || job.Status.State == enrollment.Rejected {
+		return nil, false
+	}
+	raw, err := job.Invite.DiscoveryURL(job.ClusterID)
+	if err != nil || raw == "" {
+		return nil, false
+	}
+	client, err := meshregistry.NewClient(raw)
+	return client, err == nil
+}
+
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
+	directory, fromInvite := d.discoveryDirectory()
 	view := publicDiscoveryView{
-		Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(),
+		Configured: directory != nil, DirectoryFromInvite: fromInvite, Tags: cluster.PublicPurposeTags(),
 		Purpose: r.URL.Query().Get("purpose"), Query: strings.TrimSpace(r.URL.Query().Get("q")),
 	}
 	view.CanConfigure = !d.joinOnly && !d.discoveryURLOverride
@@ -113,13 +135,13 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 		_, err := os.Stat(filepath.Join(d.dir, "public-join-attempt.json"))
 		view.HasPublicJoin = view.CanPublicJoin && err == nil
 	}
-	if d.publicDirectory != nil {
+	if directory != nil {
 		if view.Purpose != "" && !cluster.ValidPublicPurpose(view.Purpose) {
 			view.Error = "Choose a purpose from the list."
 			renderPublicDiscovery(w, r, http.StatusBadRequest, view)
 			return
 		}
-		items, err := d.publicDirectory.List(r.Context(), view.Purpose)
+		items, err := directory.List(r.Context(), view.Purpose)
 		if err != nil {
 			view.DirectoryUnavailable = true
 			view.Error = "Mesh couldn’t reach the public directory. Try again in a moment."
