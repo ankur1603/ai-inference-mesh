@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,6 +171,30 @@ func TestTunnelMonitorChecksBeforeRenewalAndRespectsStop(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), "Background check") || !strings.Contains(response.Body.String(), "service is stopped") {
 		t.Fatal("health diagnosis missing from enrollment page")
+	}
+	// An explicit start can recover an expired managed grant that background
+	// renewal left alone after Stop. This fixture has no usable recovery ticket.
+	job.Invite.Body.Bootstrap = []byte(`{}`)
+	response = httptest.NewRecorder()
+	j.page(response, httptest.NewRequest(http.MethodGet, "/enroll", nil), http.StatusOK, "")
+	if !strings.Contains(response.Body.String(), "Refresh grant and start tunnel") {
+		t.Fatal("an expired managed grant has no recovery control")
+	}
+	request := httptest.NewRequest(http.MethodPost, "/enroll", nil)
+	request.PostForm = url.Values{"action": {"wireguard-start"}}
+	response = httptest.NewRecorder()
+	j.configureTunnel(response, request)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("start returned HTTP %d: %s", response.Code, response.Body)
+	}
+	select {
+	case <-j.tunnelDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("grant recovery did not complete")
+	}
+	if j.job.TunnelRunRequested == nil || !*j.job.TunnelRunRequested ||
+		!strings.Contains(j.tunnelError, "does not support WireGuard grant recovery") {
+		t.Fatalf("start did not save intent and try grant recovery: %q", j.tunnelError)
 	}
 }
 

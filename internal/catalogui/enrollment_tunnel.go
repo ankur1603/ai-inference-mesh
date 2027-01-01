@@ -110,6 +110,11 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	job := *j.job
+	recoverOnStart := action == "wireguard-start" && job.Status.State == enrollment.Approved &&
+		len(job.Invite.Body.Bootstrap) > 0 && job.Status.GrantExpires > 0 && job.Status.GrantExpires <= time.Now().Unix()
+	if recoverOnStart {
+		action = "wireguard-refresh"
+	}
 	if (action == "wireguard-refresh" || action == "wireguard-enable-recovery") && (job.Status.State != enrollment.Approved || job.Status.GrantExpires == 0) {
 		j.mu.Unlock()
 		http.Error(w, "Grant refresh requires an approved managed WireGuard enrollment", http.StatusConflict)
@@ -136,7 +141,9 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		case "wireguard-renew":
 			err = j.tunnel.Renew(ctx, setup, grant)
 		case "wireguard-refresh":
-			if job.TunnelRunRequested != nil && !*job.TunnelRunRequested {
+			if recoverOnStart {
+				expiry, err = job.RecoverTunnel(ctx, setup, j.tunnel)
+			} else if job.TunnelRunRequested != nil && !*job.TunnelRunRequested {
 				err = errors.New("start the tunnel before refreshing its grant")
 			} else {
 				switch j.tunnel.Status(ctx, setup) {
@@ -145,9 +152,9 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 				default:
 					expiry, err = job.RecoverTunnel(ctx, setup, j.tunnel)
 				}
-				if err == nil && expiry != 0 {
-					err = j.resumeRenewedTunnel(ctx, setup, job)
-				}
+			}
+			if err == nil && expiry != 0 {
+				err = j.resumeRenewedTunnel(ctx, setup, job)
 			}
 		case "wireguard-start":
 			err = j.tunnel.Control(ctx, setup, true)
@@ -273,11 +280,12 @@ func (j *joining) renewTunnelIfDue() {
 		ctx, cancel := context.WithTimeout(wgservice.Unattended(j.tunnelContext), 2*time.Minute)
 		defer cancel()
 		state := j.tunnel.Status(ctx, setup)
+		running := state == "active" || state == "running"
 		var next int64
 		var err error
-		if state == "active" || state == "running" {
+		if running && now.Unix() < expiry {
 			next, err = job.RenewTunnel(ctx, setup, j.tunnel)
-		} else if state == "waiting" || state == "activating" || state == "failed" ||
+		} else if running || state == "waiting" || state == "activating" || state == "failed" ||
 			(job.TunnelRunRequested != nil && *job.TunnelRunRequested && (state == "stopped" || state == "inactive")) {
 			next, err = job.RecoverTunnel(ctx, setup, j.tunnel)
 		}

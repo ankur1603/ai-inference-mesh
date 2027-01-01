@@ -62,8 +62,8 @@
       <form method="post" action="/enroll" enctype="multipart/form-data">
         <input type="hidden" name="token" value="{{.Token}}">
         {{if .Tunnel.Running}}<button name="action" value="wireguard-stop">Stop tunnel</button>
-        {{else}}<button name="action" value="wireguard-start">Start tunnel</button>{{end}}
-        {{if and .CanRefresh .Tunnel.Bootstrap .TunnelExpiry (or .Tunnel.Running .TunnelRunRequested)}}
+        {{else}}<button name="action" value="wireguard-start">{{if and .CanRefresh .Tunnel.Bootstrap .TunnelGrantExpired}}Refresh grant and start tunnel{{else}}Start tunnel{{end}}</button>{{end}}
+        {{if and .CanRefresh .Tunnel.Bootstrap .TunnelExpiry (or .Tunnel.Running (and .TunnelRunRequested (not .TunnelGrantExpired)))}}
         <button class="secondary" name="action" value="wireguard-refresh">Refresh grant</button>
         {{end}}
       </form>

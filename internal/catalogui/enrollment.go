@@ -49,6 +49,7 @@ type enrollmentView struct {
 	Navigation                                Navigation
 	CanReplace                                bool
 	TunnelRunRequested                        bool
+	TunnelGrantExpired                        bool
 	TunnelExpiry                              string
 	TunnelNotice                              string
 	TunnelHealth                              tunnelHealth
@@ -569,6 +570,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		view.CanJoin = job.Status.State == enrollment.Rejected || expired
 		if job.Status.GrantExpires > 0 {
 			view.TunnelExpiry = time.Unix(job.Status.GrantExpires, 0).Local().Format(time.RFC1123)
+			view.TunnelGrantExpired = job.Status.GrantExpires <= time.Now().Unix()
 		}
 		switch job.Status.State {
 		case enrollment.Rejected:

@@ -250,8 +250,9 @@ separately. Start the owner with these settings and a valid owner grant.
    while its membership certificate is valid. The updated macOS companion
    applies the grant in place while the tunnel is running. After expiry it
    starts the tunnel if it was set to run. An explicit **Stop tunnel** is
-   preserved. A previously stopped installation without a saved run request
-   needs one **Start tunnel** with the updated companion.
+   preserved until you start the tunnel. If the tunnel is down and its grant
+   has expired, use **Refresh grant and start tunnel**. Mesh requests the new
+   grant over HTTPS before it attempts to start the service.
 
    Use **Refresh grant** to request a fresh grant immediately. If WireGuard
    is down, automatic renewal and **Refresh grant** can reach the existing
