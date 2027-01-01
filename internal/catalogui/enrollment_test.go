@@ -4,9 +4,17 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
+
+func TestWorkerComputeDefaultsToHalfOfHost(t *testing.T) {
+	resources, err := parseWorkerResources(modelMemoryOptions(16<<30), cpuOptions(11), url.Values{"disk": {"32768"}}, true)
+	if err != nil || resources.WeightsMiB != 8192 || resources.CPUThreads != 5 || resources.DiskMiB != 32768 {
+		t.Fatalf("unexpected default worker resources: %+v, %v", resources, err)
+	}
+}
 
 func TestModelMemoryOptions(t *testing.T) {
 	for _, test := range []struct {
