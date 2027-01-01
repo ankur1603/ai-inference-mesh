@@ -167,6 +167,7 @@ var meshHomeHTML string
 var meshHome = template.Must(catalogui.ParseDevicePage(template.New("home"), meshHomeHTML))
 
 type meshHomeView struct {
+	Connection                                                                           string
 	Memberships                                                                          []membershipRow
 	Navigation                                                                           catalogui.Navigation
 	Discover, PublicListing, ConfirmCreate, ShowLauncher                                 bool
@@ -177,6 +178,7 @@ type meshHomeView struct {
 	Tools                                                                                clusterToolLinks
 	Serving                                                                              *workerServing
 	WireGuardIP                                                                          string
+	EnrollmentDetail                                                                     string
 }
 
 type clusterControl struct {

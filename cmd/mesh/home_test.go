@@ -154,3 +154,22 @@ func TestPeerMetricsAdvertisesApprovedWorkers(t *testing.T) {
 		t.Fatalf("unexpected unknown peer response %d, reads %d", response.Code, reads)
 	}
 }
+
+func TestDisconnectedClusterDetailsExplainEnrollment(t *testing.T) {
+	response := httptest.NewRecorder()
+	renderMeshHome(response, meshHomeView{
+		Cluster: "Renewal Stage", Details: true, Join: true,
+		State:            "Credentials expired",
+		EnrollmentDetail: "Keep Mesh open. This device can recover through its gateway when the owner is online.",
+	})
+	body := response.Body.String()
+	for _, want := range []string{"Renewal Stage", "Credentials expired", "Connection to the mesh",
+		"This device can recover through its gateway", `href="/enroll">View enrollment</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("cluster details missing %q", want)
+		}
+	}
+	if strings.Count(body, `href="/enroll"`) != 1 {
+		t.Fatal("disconnected cluster details should have one enrollment action")
+	}
+}

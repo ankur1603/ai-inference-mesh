@@ -74,7 +74,8 @@
               if (["claimed", "preparing", "downloading", "prepared", "transfer_incomplete"].includes(entry.stage.action) &&
                   Date.now() - Date.parse(entry.time) <= 30000 && node.dataset.state === "No providers found") {
                 node.querySelector("[data-stage-label]").hidden = true;
-                node.querySelector("[data-stage-reason]").hidden = true;
+                const reason = node.querySelector("[data-stage-reason]");
+                if (reason) reason.hidden = true;
               }
             }
           }
@@ -115,11 +116,15 @@
       model.querySelectorAll("details").forEach((node, i) => { node.open = !!expanded[i]; });
       box.replaceChildren(...model.childNodes);
     }
-    return pending.some(node => node.querySelector("progress, [data-stage-label][hidden]"));
+    return {
+      pending: pending.length > 0,
+      active: pending.some(node => node.querySelector("progress, [data-stage-label][hidden]"))
+    };
   }
 
   async function poll() {
     let active = false;
+    let pending = false;
     const visible = boxes.filter(box => {
       const rect = box.getBoundingClientRect();
       return rect.top < innerHeight + 300 && rect.bottom > -300;
@@ -130,18 +135,27 @@
       try {
         const response = await request("/catalog/status?page=" + page);
         const snapshot = new DOMParser().parseFromString(await response.text(), "text/html");
-        for (const box of group) active = (await refresh(box, snapshot)) || active;
+        for (const box of group) {
+          const result = await refresh(box, snapshot);
+          active ||= result.active;
+          pending ||= result.pending;
+        }
         const checked = document.querySelector("[data-checked]");
         if (checked && snapshot.querySelector("[data-checked]")) {
           checked.replaceChildren(...snapshot.querySelector("[data-checked]").childNodes);
         }
       } catch {
+        pending = true;
         for (const box of group) {
           if (!box.querySelector(".stage-stale")) box.prepend(element("p", "Current status is unknown. The graph shows the last successful check.", "stage-stale"));
         }
       }
     }
-    if (active || !visible.length || document.hidden) setTimeout(poll, active ? 8000 : 15000);
+    // A provider may begin downloading after a successful check with no activity.
+    // Keep checking pending cards and cards that have not yet scrolled into view.
+    if (pending || visible.length < boxes.length || document.hidden) {
+      setTimeout(poll, active ? 8000 : 15000);
+    }
   }
   function updateTimes() {
     for (const time of document.querySelectorAll("[data-probe-time]")) {

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Approvals · AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+{{template "shell" .Navigation}}
+<main class="stack" id="main">
+  <header class="heading">
+    <div><h1>Approvals</h1><p>Review requests across your saved meshes.</p></div>
+    <a class="button secondary" href="/approvals">Refresh</a>
+  </header>
+  {{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+  {{range .Errors}}<p class="error" role="alert">{{.}}</p>{{end}}
+  {{if not .Count}}
+  <section><h2>No requests waiting</h2></section>
+  {{end}}
+  <form method="post" action="/approvals" class="stack">
+    <input type="hidden" name="token" value="{{.Token}}">
+    {{range .Groups}}
+    <section>
+      <h2>{{.Mesh}}</h2>
+      {{if .Notice}}<p role="status">{{.Notice}}</p>{{end}}
+      {{if .Rows}}
+      <ul class="member-list">
+        {{range .Rows}}
+        <li class="member-row">
+          <div>
+            <strong>{{.Name}}</strong>
+            <p class="hint">{{.Detail}}</p>
+            {{if .Key}}<p class="hint">Match this signing key with the joining device before approving.</p><code>{{.Key}}</code>{{end}}
+          </div>
+          <div class="actions">
+            <input type="hidden" name="approve_all" value="{{.Value}}">
+            <button name="approve" value="{{.Value}}">{{.Label}}</button>
+            {{if ne .Label "Finish grant delivery"}}<button class="secondary" name="decline" value="{{.Value}}">Decline</button>{{end}}
+          </div>
+        </li>
+        {{end}}
+      </ul>
+      {{end}}
+    </section>
+    {{end}}
+    {{if gt .Count 1}}
+    <div class="actions">
+      <button type="submit" name="batch" value="approve">Approve all {{.Count}} shown</button>
+      <p class="hint">Verify each device’s signing key before approving together.</p>
+    </div>
+    {{end}}
+  </form>
+</main>
+</body>
+</html>

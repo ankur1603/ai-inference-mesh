@@ -291,6 +291,7 @@ func identity(claim string) string {
 func (i *Issuer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+Endpoint, i.submit)
+	mux.HandleFunc("POST "+membershipRenewalEndpoint, i.renewMembership)
 	mux.HandleFunc("POST "+grantEndpoint, i.renewGrant)
 	mux.HandleFunc("GET "+Endpoint, i.status)
 	return mux

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,6 +41,20 @@ func PreviewRequesterInvite(raw []byte, clusterID string) (MobileStatus, error) 
 // BeginMobile creates one LAN enrollment using the same invite checks and
 // persistent private identity as the desktop worker.
 func BeginMobile(ctx context.Context, dir string, invite []byte, clusterID, deviceName string) (MobileStatus, error) {
+	return beginMobile(ctx, dir, invite, clusterID, deviceName, mobilePlatform())
+}
+
+func mobilePlatform() string {
+	if runtime.GOOS == "android" {
+		return "android/" + runtime.GOARCH
+	}
+	return "ios/arm64"
+}
+
+func beginMobile(ctx context.Context, dir string, invite []byte, clusterID, deviceName, platform string) (MobileStatus, error) {
+	if platform != "ios/arm64" && platform != "android/arm64" {
+		return MobileStatus{}, errors.New("unsupported mobile platform")
+	}
 	lock, err := lockMobileEnrollment(ctx, dir)
 	if err != nil {
 		return MobileStatus{}, err
@@ -59,7 +74,7 @@ func BeginMobile(ctx context.Context, dir string, invite []byte, clusterID, devi
 		return MobileStatus{}, errors.New("mobile enrollment currently requires a LAN invite")
 	}
 	job, err := NewJob(dir, invite, clusterID, Request{
-		Name: deviceName, Platform: "ios/arm64", DiskMiB: 1024, WeightsMiB: 256, CPUThreads: 2,
+		Name: deviceName, Platform: platform, DiskMiB: 1024, WeightsMiB: 256, CPUThreads: 2,
 	})
 	if err != nil {
 		return MobileStatus{}, err
@@ -80,7 +95,7 @@ func AdvanceMobile(ctx context.Context, dir string) (MobileStatus, error) {
 	if err != nil {
 		return MobileStatus{}, err
 	}
-	if job.Invite.Body.WireGuard || job.Request.Platform != "ios/arm64" {
+	if job.Invite.Body.WireGuard || job.Request.Platform != mobilePlatform() {
 		return MobileStatus{}, errors.New("this is not a mobile LAN enrollment")
 	}
 	if err := job.Advance(ctx, dir); err != nil {

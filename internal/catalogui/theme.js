@@ -28,3 +28,29 @@
     }
   }
 })();
+
+
+function watchApprovalCount() {
+  const bell = document.querySelector("[data-approval-bell]");
+  if (!bell) return;
+  const badge = bell.querySelector("[data-approval-count]");
+  async function refresh() {
+    if (document.hidden) return;
+    try {
+      const response = await fetch("/approvals/count", {cache: "no-store", signal: AbortSignal.timeout(5000)});
+      if (!response.ok) return;
+      const {count} = await response.json();
+      if (!Number.isSafeInteger(count) || count < 0) return;
+      badge.textContent = count;
+      badge.hidden = count === 0;
+      bell.setAttribute("aria-label", count ? `Approvals, ${count} waiting` : "Approvals");
+    } catch {
+      // Keep the last verified count while the portal reconnects.
+    }
+  }
+  refresh();
+  setInterval(refresh, 15000);
+  document.addEventListener("visibilitychange", refresh);
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watchApprovalCount, {once: true});
+else watchApprovalCount();

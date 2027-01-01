@@ -50,6 +50,11 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	mux.Handle("/enroll", d.admin.protect(enroll))
 	mux.Handle("POST /cluster/start", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
 	mux.Handle("POST /cluster/stop", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	if d.approvals != nil && !d.joinOnly {
+		mux.Handle("GET /approvals", d.admin.protect(http.HandlerFunc(d.serveApprovals)))
+		mux.Handle("POST /approvals", d.admin.protect(http.HandlerFunc(d.serveApprovals)))
+		mux.Handle("GET /approvals/count", d.admin.protect(http.HandlerFunc(d.serveApprovalCount)))
+	}
 	mux.Handle("GET /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
 	mux.Handle("POST /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
 	mux.Handle("POST /worker/serving", d.admin.protect(http.HandlerFunc(d.changeServing)))
@@ -67,6 +72,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		})
 	}
 	if !d.joinOnly {
+		mux.Handle("POST /cluster/connectivity", d.admin.protect(http.HandlerFunc(d.changeConnectivity)))
 		mux.Handle("GET /create-another", d.admin.protect(http.HandlerFunc(d.serveNewOwner)))
 		mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
 		mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
@@ -85,6 +91,9 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		d.mu.Unlock()
 		_, connected := d.pages.connection()
 		ctx := catalogui.WithPortalNavigation(r.Context(), ownerOnline || connected, ownerOnline)
+		if d.approvals != nil && !d.joinOnly {
+			ctx = catalogui.WithApprovals(ctx, d.approvals.count())
+		}
 		mux.ServeHTTP(w, r.WithContext(ctx))
 	}))
 }
@@ -93,6 +102,11 @@ func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) 
 	view := d.clusterView(r.Host)
 	view.Navigation = catalogui.PortalNavigation(r.Context(), "Clusters")
 	view.Token = d.token
+	if d.shared {
+		view.Connection = "Shared WireGuard"
+	} else if view.WireGuardIP != "" {
+		view.Connection = "Separate WireGuard"
+	}
 	if !d.joinOnly {
 		for _, m := range d.savedMeshes() {
 			if m.dir != d.dir {
@@ -270,12 +284,11 @@ func (d *devicePortal) homeView() meshHomeView {
 	if joined, err := d.hasJoin(); err != nil {
 		return meshHomeView{Error: "Could not read this device’s cluster profile."}
 	} else if joined {
-		view := meshHomeView{Join: true, Role: "Joined", State: "Enrollment saved", CreateURL: createAnother}
+		view := meshHomeView{Join: true, Role: "Joined", State: "Connecting", CreateURL: createAnother,
+			EnrollmentDetail: "Open enrollment to see what this device is waiting for."}
 		if job, err := enrollment.ReadJob(d.joinState()); err == nil {
 			view.Cluster = job.Name
-			if job.Status.State == enrollment.Pending && time.Now().Before(job.Invite.Body.Expires) {
-				view.State = "Awaiting approval"
-			}
+			view.State, view.EnrollmentDetail = savedEnrollmentState(job, time.Now())
 		}
 		return view
 	}
@@ -283,6 +296,26 @@ func (d *devicePortal) homeView() meshHomeView {
 		createAnother = "/create"
 	}
 	return meshHomeView{CreateURL: createAnother, Join: true}
+}
+
+func savedEnrollmentState(job *enrollment.Job, now time.Time) (string, string) {
+	switch {
+	case job.Status.State == enrollment.Rejected:
+		return "Join declined", "Check enrollment for the owner’s decision."
+	case job.MembershipExpired(now):
+		if len(job.Invite.Body.Bootstrap) != 0 && job.Status.GrantExpires > 0 {
+			return "Credentials expired", "Keep Mesh open. This device can recover through its gateway when the owner is online."
+		}
+		return "Credentials expired", "Open enrollment to apply an updated invite from the owner."
+	case job.Status.State == enrollment.Approved:
+		return "Reconnecting", "Your membership is approved. Open enrollment to check the connection to the owner."
+	case !now.Before(job.Invite.Body.Expires):
+		return "Invite expired", "Ask the owner for a fresh invite and open enrollment to apply it."
+	case job.Status.State == enrollment.Pending:
+		return "Awaiting approval", "Keep Mesh open while the owner reviews your request."
+	default:
+		return "Connecting", "Open enrollment to check the connection to the owner."
+	}
 }
 
 func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) {
@@ -347,4 +380,35 @@ func (d *devicePortal) serveMembers(w http.ResponseWriter, r *http.Request) {
 	} else {
 		http.NotFound(w, r)
 	}
+}
+
+// Only change inactive profiles. Consent is local and cannot grant a route.
+func (d *devicePortal) changeConnectivity(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if r.ParseForm() != nil || d.token == "" || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
+		http.Error(w, "Reload Clusters before updating connectivity", 403)
+		return
+	}
+	mode := r.PostForm.Get("mode")
+	if mode != "isolated" && (mode != "shared" || r.PostForm.Get("consent") != "yes") {
+		http.Error(w, "Choose a connection mode", 400)
+		return
+	}
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+	for _, row := range d.savedMeshes() {
+		if row.dir == d.dir || row.Key != r.PostForm.Get("mesh") || row.ID != r.PostForm.Get("id") {
+			continue
+		}
+		if mode == "shared" && !row.CanShare {
+			break
+		}
+		if err := d.sharedService.consent(r.Context(), row.dir, row.ID, mode == "shared"); err != nil {
+			http.Error(w, "Could not verify the connection. Your settings have not changed.", 409)
+			return
+		}
+		http.Redirect(w, r, "/", 303)
+		return
+	}
+	http.Error(w, "Choose an eligible inactive mesh", 409)
 }

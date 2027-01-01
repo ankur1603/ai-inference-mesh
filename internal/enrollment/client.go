@@ -228,7 +228,7 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	return nil
 }
 
-func (j *Job) Install(dir string) error {
+func (j *Job) verifyMembership(dir string) error {
 	if j.Status.State != Approved || net.ParseIP(j.Status.IP) == nil {
 		return errors.New("no approved peer certificate")
 	}
@@ -263,6 +263,13 @@ func (j *Job) Install(dir string) error {
 		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: j.Status.IP, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (j *Job) Install(dir string) error {
+	if err := j.verifyMembership(dir); err != nil {
+		return err
 	}
 	if _, err := cluster.JoinRecord(dir, j.Invite.Body.Descriptor, j.ClusterID, j.Request.Name); err != nil {
 		return err

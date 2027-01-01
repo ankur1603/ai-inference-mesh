@@ -334,19 +334,19 @@ func serveEnrollment(author, admin, listen, endpoint, mode, caPath, keyPath stri
 	return serveAt(ctx, admin, "enrollment admin", "/members", localapi.LoopbackOnly(mux), nil)
 }
 
-func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string) (http.Handler, func(), error) {
+func openIssuerState(ctx context.Context, config enrollmentConfig) (*enrollment.Issuer, cluster.Descriptor, cluster.Invite, enrollment.Authority, func(), error) {
 	author, endpoint, mode := config.author, config.endpoint, config.mode
 	desc, err := cluster.ReadDescriptor(author)
 	if err != nil {
-		return nil, nil, err
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	if err := cluster.RequireAuthor(author, desc); err != nil {
-		return nil, nil, err
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	dir := filepath.Join(author, "enrollment")
 	lock, err := portalLock(ctx, dir, ".issuer.lock")
 	if err != nil {
-		return nil, nil, fmt.Errorf("enrollment portal state: %w", err)
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, fmt.Errorf("enrollment portal state: %w", err)
 	}
 	var keepLock bool
 	defer func() {
@@ -356,11 +356,11 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 	}()
 	ca, key, err := loadEnrollmentCA(dir, config.caPath, config.keyPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	authority, err := enrollment.NewAuthority(ca, key)
 	if err != nil {
-		return nil, nil, err
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	renew := func(now time.Time) (cluster.Invite, []byte, error) {
 		network := cluster.InviteNetwork{WireGuard: config.wireGuard}
@@ -375,14 +375,30 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 	}
 	invite, raw, err := renew(time.Now())
 	if err != nil {
-		return nil, nil, err
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	issuer, err := enrollment.OpenOwnerIssuer(invite, authority, dir, config.managedDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, cluster.Descriptor{}, cluster.Invite{}, enrollment.Authority{}, nil, err
 	}
 	issuer.ManageInvites(raw, renew)
 	issuer.GrantDays = config.grantDays
+	keepLock = true
+	return issuer, desc, invite, authority, func() { lock.Close() }, nil
+}
+
+func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string) (http.Handler, func(), error) {
+	author, endpoint, mode := config.author, config.endpoint, config.mode
+	issuer, desc, invite, authority, release, err := openIssuerState(ctx, config)
+	if err != nil {
+		return nil, nil, err
+	}
+	keepLock := false
+	defer func() {
+		if !keepLock {
+			release()
+		}
+	}()
 	origin, _ := url.Parse(invite.Body.Endpoint)
 	cert, err := authority.ServerCertificate(origin.Hostname())
 	if err != nil {
@@ -452,6 +468,6 @@ func openIssuer(ctx context.Context, config enrollmentConfig, clusterPage string
 			server.Close()
 		}
 		<-done
-		lock.Close()
+		release()
 	}, nil
 }

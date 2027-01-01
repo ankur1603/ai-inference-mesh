@@ -25,6 +25,7 @@ const activeMeshFile = "active-mesh"
 // its response (including streaming) finishes. Reject arrivals during a switch
 // so a request for the old mesh cannot silently run on the new one.
 type meshSwitcher struct {
+	shared     *sharedDesktop
 	ctx        context.Context
 	root       string
 	makePortal func(context.Context, string) *devicePortal
@@ -42,7 +43,7 @@ func (s *meshSwitcher) restore(container bool) error {
 	data, err := os.ReadFile(filepath.Join(s.root, activeMeshFile))
 	key := strings.TrimSpace(string(data))
 	if errors.Is(err, os.ErrNotExist) || err == nil && key == "primary" {
-		return s.start(s.root)
+		return s.reopen(s.root)
 	}
 	if err != nil {
 		return err
@@ -50,7 +51,7 @@ func (s *meshSwitcher) restore(container bool) error {
 	d := &devicePortal{dir: s.root}
 	for _, row := range d.savedMeshes() {
 		if row.Key == key {
-			return s.start(row.dir)
+			return s.reopen(row.dir)
 		}
 	}
 	// An interrupted create flow may have selected an empty setup directory.
@@ -58,16 +59,19 @@ func (s *meshSwitcher) restore(container bool) error {
 		if _, err := hex.DecodeString(id); err == nil {
 			dir := filepath.Join(s.root, "owned", id)
 			if info, err := os.Lstat(dir); err == nil && info.IsDir() {
-				return s.start(dir)
+				return s.reopen(dir)
 			}
 		}
 	}
 	return errors.New("selected mesh profile is missing or unreadable")
 }
 
-func (s *meshSwitcher) start(dir string) error {
+func (s *meshSwitcher) start(dir string) error { return s.startMode(dir, "") }
+func (s *meshSwitcher) startMode(dir string, sharedID string) error {
 	ctx, cancel := context.WithCancel(s.ctx)
 	d := s.makePortal(ctx, dir)
+	d.shared = sharedID != ""
+	d.sharedService = s.shared
 	owner, err := readOwnerSettings(d.author())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		cancel()
@@ -78,6 +82,19 @@ func (s *meshSwitcher) start(dir string) error {
 		return errors.New("container worker mode requires a device directory without an owner profile")
 	}
 	d.owner = owner
+	if d.shared {
+		if d.primaryID() != sharedID {
+			cancel()
+			return errors.New("mesh changed during switch")
+		}
+		auth, done := context.WithTimeout(ctx, 10*time.Second)
+		err = s.shared.verify(auth, d, sharedID)
+		done()
+		if err != nil {
+			cancel()
+			return err
+		}
+	}
 	// Opening a joined portal immediately starts polling. Finish the service
 	// transition first so polling cannot race a companion start.
 	_, markerErr := os.Stat(filepath.Join(dir, tunnelSuspendedFile))
@@ -98,7 +115,9 @@ func (s *meshSwitcher) start(dir string) error {
 	}
 	var monitors sync.WaitGroup
 	monitors.Go(d.retryOwnerTunnel)
-	monitors.Go(d.renewOwner)
+	if !d.shared {
+		monitors.Go(d.renewOwner)
+	}
 	monitors.Go(d.maintainPublicListing)
 	s.current, s.handler = d, handler
 	s.shutdown = func() {
@@ -181,21 +200,26 @@ func (s *meshSwitcher) change(w http.ResponseWriter, r *http.Request, d *deviceP
 		http.Error(w, "Choose another saved mesh", 400)
 		return
 	}
+	target, token, err := s.prepare(r.Context(), dir)
+	if err != nil {
+		http.Error(w, "This saved mesh needs an approved connection. Your selection has not changed.", 409)
+		return
+	}
 	if err := d.drainForSwitch(r.Context()); err != nil {
 		http.Error(w, "Still serving requests. Try switching again when idle.", 409)
 		return
 	}
 	s.close()
-	err := d.switchTunnel(false)
+	err = s.detach(d, target != "")
 	if err == nil {
-		err = s.start(dir)
+		err = s.activate(dir, target, token)
 	}
 	if err == nil {
 		err = cluster.WritePrivate(filepath.Join(s.root, activeMeshFile), []byte(key+"\n"))
 		if err != nil {
 			failed := s.current
 			s.close()
-			if stopErr := failed.switchTunnel(false); stopErr != nil {
+			if stopErr := s.detach(failed, false); stopErr != nil {
 				log.Printf("could not stop new tunnel: %v", stopErr)
 				http.Error(w, "Could not restore the previous tunnel. Check Mesh VPN before restarting.", 503)
 				return
@@ -204,7 +228,7 @@ func (s *meshSwitcher) change(w http.ResponseWriter, r *http.Request, d *deviceP
 	}
 	if err != nil {
 		log.Printf("switch mesh: %v", err)
-		if restoreErr := s.start(d.dir); restoreErr != nil {
+		if restoreErr := s.reopen(d.dir); restoreErr != nil {
 			log.Printf("restore mesh: %v", restoreErr)
 			http.Error(w, "Could not reopen the previous mesh. Check Mesh VPN and restart Mesh.", 503)
 			return

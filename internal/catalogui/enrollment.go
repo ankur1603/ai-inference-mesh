@@ -373,6 +373,8 @@ type joining struct {
 	bootstrapMessage           string
 	bootstrapNext              time.Time
 	renewalNext                time.Time
+	membershipNext             time.Time
+	membershipNotice           string
 	health                     tunnelHealth
 	healthDone                 chan struct{}
 	bootstrapReady             bool
@@ -515,6 +517,7 @@ func (j *joining) step(ctx context.Context) {
 		}
 		return
 	}
+	j.renewMembershipIfDue(ctx)
 	j.renewTunnelIfDue()
 	j.monitorTunnel()
 	if !j.started {
@@ -599,6 +602,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			view.CanRefresh = true
 			view.Resources.WorkerResources = job.Resources()
 			view.Status = "Approved · Installing credentials"
+			view.NextStep = j.membershipNotice
 			view.Waiting = !j.started
 			if j.waitingForTunnel {
 				view.Status, view.Waiting = "Waiting for WireGuard", true
@@ -865,7 +869,7 @@ func (j *joining) refresh(w http.ResponseWriter, r *http.Request, raw []byte) {
 		err = j.job.RefreshInvite(j.dir, raw, time.Now())
 		if err == nil {
 			j.health = tunnelHealth{}
-			j.renewalNext = time.Time{}
+			j.renewalNext, j.membershipNext, j.membershipNotice = time.Time{}, time.Time{}, ""
 			j.applyWorkerUpdate(previous)
 		}
 	}

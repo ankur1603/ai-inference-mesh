@@ -48,7 +48,7 @@
         <li class="cluster-row">
           <div class="cluster-row-name">
             <a href="/cluster">{{if .Cluster}}{{.Cluster}}{{else}}Cluster enrollment{{end}}</a>
-            {{if .Role}}<span class="muted">{{.Role}} · Selected</span>{{end}}
+            {{if .Role}}<span class="muted">{{.Role}} · Selected{{if .Connection}} · {{.Connection}}{{end}}</span>{{end}}
           </div>
           {{template "cluster-state" .}}
           <div class="actions">
@@ -60,9 +60,26 @@
         {{end}}
         {{range .Memberships}}
         <li class="cluster-row">
-          <div class="cluster-row-name"><strong>{{.Name}}</strong><span class="muted">{{.Role}}</span></div>
+          <div class="cluster-row-name"><strong>{{.Name}}</strong><span class="muted">{{.Role}} · {{.Connection}}{{if .Approval}} · {{.Approval}}{{end}}</span></div>
           <span class="pill">Saved · Inactive</span>
           <div class="actions">
+            {{if or .CanShare .Shared}}
+            <details><summary>Connection settings</summary>
+              <form method="post" action="/cluster/connectivity">
+                <input type="hidden" name="token" value="{{$.Token}}">
+                <input type="hidden" name="mesh" value="{{.Key}}">
+                <input type="hidden" name="id" value="{{.ID}}">
+                {{if .Shared}}
+                  <p>Switching back uses this mesh’s saved connection and requires valid credentials.</p>
+                  <button name="mode" value="isolated">Use separate connection</button>
+                {{else}}
+                  <p>Sharing a WireGuard key can let different owners recognize your device. Memberships and permissions stay separate. Owner approval is required.</p>
+                  <label><input type="checkbox" name="consent" value="yes" required> Allow this mesh to reuse my device key</label>
+                  <button name="mode" value="shared">Check approval and save</button>
+                {{end}}
+              </form>
+            </details>
+            {{end}}
             <details><summary>Switch mesh</summary>
               <p>Disconnect from the current mesh and activate {{.Name}}.{{if $.Network}} Owner approvals and grant renewals will pause.{{end}}</p>
               <form method="post" action="/cluster/switch">
@@ -98,6 +115,13 @@
         {{template "cluster-control" .Control}}
         {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
       </div>
+      {{end}}
+      {{if and .Join (not .Status) .EnrollmentDetail}}
+      <section aria-labelledby="connection-title">
+        <h2 id="connection-title">Connection to the mesh</h2>
+        <p>{{.EnrollmentDetail}}</p>
+        <div class="actions"><a class="button" href="/enroll">View enrollment</a></div>
+      </section>
       {{end}}
       {{if .WireGuardIP}}<p>WireGuard address <code>{{.WireGuardIP}}</code></p>{{end}}
       {{if .Tools.Coverage}}
@@ -196,7 +220,7 @@
       {{end}}
       {{if or .Join .Network}}
       <div class="actions">
-        {{if .Join}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
+        {{if and .Join (or .Status (not .EnrollmentDetail))}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
         {{if and .Network (not .Transitioning)}}<a href="/create#resources">Resource sharing</a><a href="/create#network-settings">Cluster network settings</a>{{end}}
       </div>
       {{end}}
@@ -214,7 +238,6 @@
     <div class="cluster-access-main">
       <div class="cluster-api"><span>OpenAI API base URL</span><code>{{.API}}</code></div>
       <div class="actions cluster-access-links">
-        <a href="{{.API}}/models">View model list</a>
         {{if .Grafana}}<a href="{{.Grafana}}">Open Grafana</a>{{end}}
       </div>
     </div>
@@ -222,6 +245,7 @@
       <summary>API and diagnostics</summary>
       <dl class="access-list">
         <dt>Chat completions</dt><dd><code>POST {{.API}}/chat/completions</code></dd>
+        <dt>Models endpoint</dt><dd><a href="{{.API}}/models">GET {{.API}}/models</a></dd>
         {{if .Metrics}}<dt>Requester metrics</dt><dd><a href="{{.Metrics}}">{{.Metrics}}</a></dd>{{end}}
         {{if .Prometheus}}<dt>Prometheus targets</dt><dd><a href="{{.Prometheus}}">{{.Prometheus}}</a></dd>{{end}}
         {{if .Tempo}}<dt>Tempo health</dt><dd><a href="{{.Tempo}}">{{.Tempo}}</a></dd>{{end}}

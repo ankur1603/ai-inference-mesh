@@ -272,6 +272,10 @@ func (d *devicePortal) validatePublicJoinForm(w http.ResponseWriter, r *http.Req
 }
 
 func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Request) {
+	if d.approvals != nil && !d.joinOnly {
+		http.Redirect(w, r, "/approvals", http.StatusSeeOther)
+		return
+	}
 	if _, ok := d.publicListingView(); !ok || d.publicDirectory == nil {
 		http.NotFound(w, r)
 		return

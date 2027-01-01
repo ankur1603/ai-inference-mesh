@@ -148,6 +148,10 @@ func TestDeviceInviteRoundTrip(t *testing.T) {
 	if owner.DecideTunnel(t.Context(), row.ID, "wrong key", row.WireKey, true) == nil {
 		t.Fatal("approved wrong key")
 	}
+	check(owner.QueueTunnelApproval(t.Context(), row.ID, row.Key, row.WireKey))
+	if stored := owner.Tunnels(t.Context(), false).Rows[0]; !stored.Retry || stored.Pending {
+		t.Fatal("offline decision did not persist without attempting delivery")
+	}
 	if owner.DecideTunnel(t.Context(), row.ID, row.Key, row.WireKey, true) == nil {
 		t.Fatal("failed gateway delivery reported success")
 	}

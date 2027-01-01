@@ -2,6 +2,8 @@
 
 Install a runtime on devices that will run model stages.
 
+For planned changes to multi-mesh enrollment, see the [federated connectivity proposal](federated-connectivity.md).
+
 ## Join another cluster from the device portal
 
 The desktop portal remembers multiple meshes and selects one at a time. Existing profiles keep their files. On restart, the portal opens the last selected mesh. With no previous selection, it opens the original profile.
@@ -12,7 +14,7 @@ The desktop portal remembers multiple meshes and selects one at a time. Existing
 
 Switching waits for open portal requests and gives the worker up to 90 seconds to drain. If it stays busy, try again later. The local API address stays the same during a switch. New requests after the switch go to the selected mesh, so pause any automated clients first. The selected mesh can still be pending approval, stopped or waiting for its tunnel.
 
-When an owner switches away, this device stops handling approvals and grant renewals for that mesh. Switching can prompt for administrator permission to stop or resume Mesh-managed VPN services. Manage external VPN clients separately. The optional development launcher and standalone daemons run independently of the desktop selection.
+The top-level **Approvals** bell shows pending requests across saved owner meshes. Approve or decline a request from the inbox, or verify the listed devices and approve all shown. The selected inference mesh stays active while you review requests. The owner polls configured WireGuard gateways for credential renewal on saved meshes while Mesh is open. An approval for an inactive managed WireGuard mesh is saved. Once its owner tunnel is running, use **Finish grant delivery** in Approvals to complete the local tunnel update. LAN devices still need a reachable enrollment listener to submit a new request. Switching can prompt for administrator permission to stop or resume Mesh-managed VPN services. Manage external VPN clients separately. The optional development launcher and standalone daemons run independently of the desktop selection.
 
 ## Check local runtimes before enrollment
 
@@ -279,6 +281,26 @@ separately. Start the owner with these settings and a valid owner grant.
 
 Existing generic invitations still use manual grants. Owner grant renewal
 is separate from worker enrollment.
+
+### Renew Mesh membership credentials
+
+An approved desktop worker tries to renew its Mesh membership certificate
+starting one day before expiry. It signs the request with its existing Mesh
+key. The owner checks the saved approval and returns a replacement for the
+same device identity. Mesh restarts the worker to use the new certificate
+and reuses its cached stages.
+
+Workers enrolled through a managed WireGuard bootstrap invite can also
+request recovery through the HTTPS gateway when the direct renewal fails.
+The gateway queues the signed request and the active owner signs the
+response. Recovery requires the original tunnel binding and a retained,
+approved membership. If the owner is offline, the worker keeps retrying.
+For an expired membership without gateway recovery, use an updated invite
+through the existing enrollment page.
+
+Gateway recovery requires support in both the public gateway and private
+directory as well as the owner and worker builds. It uses the existing
+renewal collection in Firestore.
 
 ### Monitor a joined device’s WireGuard connection
 
