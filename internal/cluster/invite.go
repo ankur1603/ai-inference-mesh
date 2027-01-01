@@ -223,6 +223,27 @@ func (i Invite) sign(dir string, desc Descriptor, now time.Time) (Invite, error)
 }
 
 func ParseInvite(raw []byte, expectedID string, now time.Time) (Invite, Descriptor, error) {
+	invite, desc, err := verifySignedInvite(raw, expectedID)
+	if err != nil {
+		return invite, desc, err
+	}
+	return invite, desc, invite.validate(now)
+}
+
+// ParseRecoveryInvite verifies a historical invitation solely as evidence of
+// a device binding. It cannot authorize a new enrollment or change its endpoint.
+func ParseRecoveryInvite(raw []byte, expectedID string) (Invite, error) {
+	invite, _, err := verifySignedInvite(raw, expectedID)
+	if err != nil {
+		return invite, err
+	}
+	if len(invite.Body.Bootstrap) == 0 {
+		return invite, errors.New("use the original device-specific WireGuard invite")
+	}
+	return invite, invite.validate(invite.Body.Expires.Add(-time.Nanosecond))
+}
+
+func verifySignedInvite(raw []byte, expectedID string) (Invite, Descriptor, error) {
 	var invite Invite
 	if len(raw) > MaxInviteBytes || json.Unmarshal(raw, &invite) != nil {
 		return invite, Descriptor{}, errors.New("invalid Mesh invitation")
@@ -240,7 +261,7 @@ func ParseInvite(raw []byte, expectedID string, now time.Time) (Invite, Descript
 			return invite, desc, err
 		}
 	}
-	return invite, desc, invite.validate(now)
+	return invite, desc, nil
 }
 
 func (i Invite) validate(now time.Time) error {

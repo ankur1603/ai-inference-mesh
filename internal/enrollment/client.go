@@ -45,6 +45,7 @@ type Job struct {
 	Worker             *WorkerResources `json:"worker_resources,omitempty"`
 	PublicJoin         bool             `json:"public_join,omitempty"`
 	TunnelRunRequested *bool            `json:"tunnel_run_requested,omitempty"`
+	RecoveryTicket     json.RawMessage  `json:"wireguard_recovery_ticket,omitempty"`
 }
 
 func ReadJob(dir string) (*Job, error) {
@@ -205,6 +206,49 @@ func renewedAuthority(previous, next []byte, now time.Time) bool {
 		bytes.Equal(old.RawSubject, current.RawSubject) && bytes.Equal(old.RawSubjectPublicKeyInfo, current.RawSubjectPublicKeyInfo)
 }
 
+// WireGuardRecoveryAvailable reports whether the approved enrollment has a
+// device ticket that can be presented to its current renewal gateway.
+func (j Job) WireGuardRecoveryAvailable() bool {
+	return j.Status.State == Approved && j.Invite.Body.WireGuard && len(j.wireGuardRecoveryTicket()) != 0
+}
+
+func (j Job) wireGuardRecoveryTicket() json.RawMessage {
+	if len(j.RecoveryTicket) != 0 {
+		return j.RecoveryTicket
+	}
+	return j.Invite.Body.Bootstrap
+}
+
+func sameRecoveryGateway(a, b cluster.Invite) bool {
+	previous, next := a.Body.Directory, b.Body.Directory
+	return a.Body.WireGuard && b.Body.WireGuard && previous.Configured() &&
+		previous.PrimaryURL == next.PrimaryURL && previous.AuthorityKey == next.AuthorityKey
+}
+
+// RestoreWireGuardRecovery keeps the current invite and enrollment intact.
+// The gateway still verifies device possession and the owner's saved binding.
+func (j *Job) RestoreWireGuardRecovery(dir string, raw []byte) error {
+	if j.Status.State != Approved || j.Status.GrantExpires == 0 || j.WireGuardRecoveryAvailable() {
+		return errors.New("this enrollment does not need a saved recovery ticket")
+	}
+	original, err := cluster.ParseRecoveryInvite(raw, j.ClusterID)
+	if err != nil {
+		return err
+	}
+	var binding ticket
+	if !sameRecoveryGateway(j.Invite, original) || json.Unmarshal(original.Body.Bootstrap, &binding) != nil ||
+		binding.Body.Address != j.Status.IP {
+		return errors.New("the invite does not match this device’s WireGuard enrollment")
+	}
+	next := *j
+	next.RecoveryTicket = original.Body.Bootstrap
+	if err := next.save(dir); err != nil {
+		return err
+	}
+	*j = next
+	return nil
+}
+
 // RefreshInvite updates endpoints for an enrolled peer without changing its
 // identity. An expired certificate goes through approval again with the same key.
 func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
@@ -231,11 +275,17 @@ func (j *Job) RefreshInvite(dir string, raw []byte, now time.Time) error {
 	}
 	next := *j
 	next.Invite = invite
-	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) || !now.Before(cert.NotAfter) || invite.Body.WireGuard != j.Invite.Body.WireGuard {
+	next.RecoveryTicket = nil
+	if sameRecoveryGateway(j.Invite, invite) {
+		next.RecoveryTicket = j.wireGuardRecoveryTicket()
+	}
+	if !bytes.Equal(invite.Body.CA, j.Invite.Body.CA) || (!now.Before(cert.NotAfter) && len(next.RecoveryTicket) == 0) ||
+		invite.Body.WireGuard != j.Invite.Body.WireGuard {
 		if j.Resources().WeightsMiB == 0 {
 			return errors.New("set worker resources before renewing this membership")
 		}
 		next.Claim, next.Submitted, next.Status = rand.Text(), false, Status{}
+		next.RecoveryTicket = nil
 	}
 	if err := next.save(dir); err != nil {
 		return err

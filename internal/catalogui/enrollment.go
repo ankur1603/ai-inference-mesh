@@ -56,6 +56,7 @@ type enrollmentView struct {
 	PastGrantRecovery                         string
 	TunnelHealth                              tunnelHealth
 	CanEnableRecovery, CanUpdateProbe         bool
+	CanRefreshGrant, CanRestoreRecovery       bool
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
 	Mode, Token, Error, Name, Cluster, Status string
 	NextStep, ActionBy                        string
@@ -609,6 +610,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		expired := time.Now().After(job.Invite.Body.Expires) && job.Status.State != enrollment.Approved
 		view.CanJoin = job.Status.State == enrollment.Rejected || expired
 		if job.Status.GrantExpires > 0 {
+			view.CanRefreshGrant = job.WireGuardRecoveryAvailable()
+			view.CanRestoreRecovery = job.Status.State == enrollment.Approved && job.Invite.Body.WireGuard &&
+				job.Invite.Body.Directory.Configured() && !view.CanRefreshGrant
 			view.TunnelExpiry = time.Unix(job.Status.GrantExpires, 0).Local().Format(time.RFC1123)
 			view.TunnelGrantExpired = job.Status.GrantExpires <= time.Now().Unix()
 		}
@@ -628,6 +632,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			if j.waitingForTunnel {
 				view.Status, view.Waiting = "Waiting for WireGuard", true
 				view.ActionBy, view.NextStep = "You", "Check the tunnel controls below and start the tunnel if it is stopped."
+				if view.TunnelGrantExpired && view.CanRestoreRecovery {
+					view.NextStep = "Restore the device recovery ticket below to renew the expired WireGuard grant."
+				}
 			} else if j.restart {
 				view.Status, view.Waiting = "Updating mesh connection", true
 				view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it reconnects."
@@ -778,8 +785,12 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/enroll", http.StatusSeeOther)
 		return
 	}
-	if r.PostForm.Get("action") == "refresh" {
+	switch r.PostForm.Get("action") {
+	case "refresh":
 		j.refresh(w, r, raw)
+		return
+	case "restore-recovery":
+		j.restoreWireGuardRecovery(w, r, raw)
 		return
 	}
 	resources, err := j.workerResources(r.PostForm)

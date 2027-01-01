@@ -126,7 +126,7 @@ func (j *Job) recoverMembership(ctx context.Context, setup wgservice.Setup, comp
 func (j *Job) requestGatewayRenewal(ctx context.Context, setup wgservice.Setup, proof *signedRecord[membershipProof], client *http.Client) (renewalResult, error) {
 	var result renewalResult
 	var original ticket
-	if j.Status.State != Approved || json.Unmarshal(j.Invite.Body.Bootstrap, &original) != nil ||
+	if j.Status.State != Approved || json.Unmarshal(j.wireGuardRecoveryTicket(), &original) != nil ||
 		original.Body.Address != j.Status.IP || original.Body.ID == "" {
 		return result, errors.New("this enrollment does not support WireGuard grant recovery")
 	}

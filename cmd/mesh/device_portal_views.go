@@ -303,7 +303,7 @@ func savedEnrollmentState(job *enrollment.Job, now time.Time) (string, string) {
 	case job.Status.State == enrollment.Rejected:
 		return "Join declined", "Check enrollment for the owner’s decision."
 	case job.MembershipExpired(now):
-		if len(job.Invite.Body.Bootstrap) != 0 && job.Status.GrantExpires > 0 {
+		if job.WireGuardRecoveryAvailable() && job.Status.GrantExpires > 0 {
 			return "Credentials expired", "Keep Mesh open. This device can recover through its gateway when the owner is online."
 		}
 		return "Credentials expired", "Open enrollment to apply an updated invite from the owner."

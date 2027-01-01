@@ -111,8 +111,8 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	job := *j.job
-	recoverOnStart := action == "wireguard-start" && job.Status.State == enrollment.Approved &&
-		len(job.Invite.Body.Bootstrap) > 0 && job.Status.GrantExpires > 0 && job.Status.GrantExpires <= time.Now().Unix()
+	recoverOnStart := action == "wireguard-start" && job.WireGuardRecoveryAvailable() &&
+		job.Status.GrantExpires > 0 && job.Status.GrantExpires <= time.Now().Unix()
 	if recoverOnStart {
 		action = "wireguard-refresh"
 	}
@@ -201,6 +201,24 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		j.tunnelBusy = false
 	}()
+	http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
+}
+
+func (j *joining) restoreWireGuardRecovery(w http.ResponseWriter, r *http.Request, raw []byte) {
+	j.mu.Lock()
+	err := errors.New("WireGuard recovery settings are unavailable during this operation")
+	if j.job != nil && !j.tunnelBusy {
+		err = j.job.RestoreWireGuardRecovery(j.dir, raw)
+		if err == nil {
+			j.renewalNext, j.membershipNext = time.Time{}, time.Time{}
+			j.tunnelError, j.tunnelNotice = "", "Device recovery ticket restored."
+		}
+	}
+	j.mu.Unlock()
+	if err != nil {
+		j.page(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
 }
 
@@ -397,7 +415,7 @@ func (j *joining) renewMembershipIfDue(ctx context.Context) {
 	}
 	job := *j.job
 	setup, canRecover := j.tunnelSetup()
-	canRecover = canRecover && len(job.Invite.Body.Bootstrap) != 0 &&
+	canRecover = canRecover && job.WireGuardRecoveryAvailable() &&
 		(job.TunnelRunRequested == nil || *job.TunnelRunRequested)
 	j.membershipNext = now.Add(time.Minute)
 	j.tunnelBusy = true

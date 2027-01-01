@@ -3,6 +3,7 @@ package enrollment
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -371,5 +372,107 @@ func TestApprovedEntryIsRetainedWhileCertificateIsValid(t *testing.T) {
 	}
 	if !entry.pastRetention(now.Add(8 * 24 * time.Hour)) {
 		t.Fatal("expired membership was retained past its approval lifetime")
+	}
+}
+
+func TestWireGuardPortRefreshPreservesOrRestoresOriginalRecoveryTicket(t *testing.T) {
+	now := time.Now().UTC()
+	root := t.TempDir()
+	author, joined := filepath.Join(root, "author"), filepath.Join(root, "joined")
+	seed := "/ip4/10.77.0.10/tcp/41001/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"
+	desc, err := cluster.Create(author, "Recovery mesh", []string{seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, key, err := CreateAuthority("Test CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := NewAuthority(ca, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, signer, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := cluster.WireGuardDirectory{PrimaryURL: "https://gateway.example.test", AuthorityKey: base64.StdEncoding.EncodeToString(pub)}
+	network := cluster.InviteNetwork{WireGuard: true, Directory: directory}
+	manual, err := cluster.NewNetworkInvite(author, "https://10.77.0.10:38094", "private", ca, nil, now.Add(time.Hour), network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workerIP = "10.77.0.11"
+	oldExpiry := now.Add(-time.Hour)
+	createOriginal := func(ip string) []byte {
+		t.Helper()
+		base, err := cluster.NewNetworkInvite(author, "https://10.77.0.10:8094", "private", ca, nil, now.Add(time.Hour), network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setup := OwnerSetup(joined, directory)
+		oldTicket, err := json.Marshal(signRecord(signer, "bootstrap-ticket", ticketBody{
+			Cluster: setup.ClusterID, ID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Address: ip, Expires: oldExpiry.Unix(),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err := base.WithWireGuardBootstrap(author, desc, oldTicket, oldExpiry.Add(-time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	originalRaw := createOriginal(workerIP)
+	if _, _, err := cluster.ParseInvite(originalRaw, desc.Body.ID, now); err == nil {
+		t.Fatal("an expired invite must not authorize new enrollment")
+	}
+	original, err := cluster.ParseRecoveryInvite(originalRaw, desc.Body.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := Issuer{authority: authority, clusterID: desc.Body.ID, now: func() time.Time { return now }}
+	entry := Entry{Status: Status{IP: workerIP}}
+	if err := issuer.approve(&entry, &x509.CertificateRequest{PublicKey: peer}); err != nil {
+		t.Fatal(err)
+	}
+	job := Job{Invite: original, ClusterID: desc.Body.ID, Claim: "original approval", Submitted: true, Status: entry.Status}
+	job.Status.GrantExpires = oldExpiry.Unix()
+	newRaw, err := json.Marshal(manual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := job.RefreshInvite(joined, newRaw, now); err != nil {
+		t.Fatal(err)
+	}
+	if !job.WireGuardRecoveryAvailable() || !bytes.Equal(job.wireGuardRecoveryTicket(), original.Body.Bootstrap) ||
+		job.Invite.Body.Endpoint != manual.Body.Endpoint || len(job.Invite.Body.Bootstrap) != 0 {
+		t.Fatal("port refresh lost the authorized recovery binding or changed the signed invite")
+	}
+	// Reproduce a Preview 26 profile whose manual refresh already lost the ticket.
+	job.RecoveryTicket = nil
+	if err := job.RestoreWireGuardRecovery(joined, createOriginal("10.77.0.12")); err == nil {
+		t.Fatal("accepted another device's original invitation")
+	}
+	if err := job.RestoreWireGuardRecovery(joined, originalRaw); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := ReadJob(joined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.WireGuardRecoveryAvailable() || !bytes.Equal(reopened.wireGuardRecoveryTicket(), original.Body.Bootstrap) ||
+		reopened.Invite.Body.Endpoint != manual.Body.Endpoint || reopened.Claim != "original approval" ||
+		reopened.Status.State != Approved || reopened.Status.IP != workerIP {
+		t.Fatal("restoration did not preserve the port and the existing approval")
 	}
 }
