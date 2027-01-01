@@ -94,6 +94,7 @@ type reservation struct {
 type TunnelRow struct {
 	ID, Label, Address, Key, WireKey, State string
 	Pending, Cancelable, Retry              bool
+	Expires                                 time.Time
 }
 type TunnelView struct {
 	WireGuard           bool
@@ -102,12 +103,12 @@ type TunnelView struct {
 	Rows                []TunnelRow
 }
 type bootstrapStore struct {
-	service   string
-	key       ed25519.PrivateKey
-	records   map[string]reservation
-	path      string
-	client    *http.Client
-	bindOwner func(context.Context, string, []byte) error
+	service                   string
+	key                       ed25519.PrivateKey
+	records                   map[string]reservation
+	path                      string
+	client                    *http.Client
+	bindOwner, bindSavedOwner func(context.Context, string, []byte) error
 }
 
 func (i *Issuer) loadBootstrap(dir, managed string) {
@@ -140,7 +141,7 @@ func (i *Issuer) loadBootstrap(dir, managed string) {
 	}
 	s := &bootstrapStore{service: service, key: raw, path: filepath.Join(dir, "wireguard-invites.json"), records: map[string]reservation{}, client: &http.Client{
 		Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, bindOwner: wgservice.BindOwner}
+	}, bindOwner: wgservice.BindOwner, bindSavedOwner: wgservice.BindSavedOwner}
 	if data, err := os.ReadFile(s.path); err == nil {
 		if json.Unmarshal(data, &s.records) != nil || s.records == nil {
 			return
@@ -188,7 +189,7 @@ var errAddressAssigned = errors.New("this address is already assigned to a membe
 // deviceInvite requires the issuer lock.
 func (i *Issuer) deviceInvite(label, address string, join *cluster.PublicJoinRequest) ([]byte, error) {
 	now := i.now()
-	if err := i.rotateInvite(); err != nil {
+	if err := i.refreshInvite(now); err != nil {
 		return nil, err
 	}
 	if !i.configured() {
@@ -312,7 +313,7 @@ func (i *Issuer) Tunnels(ctx context.Context, probe bool) TunnelView {
 	i.mu.Unlock()
 	sort.Slice(records, func(a, b int) bool { return records[a].Ticket.Body.Expires > records[b].Ticket.Body.Expires })
 	for _, r := range records {
-		row := TunnelRow{ID: r.Ticket.Body.ID, Label: r.Label, Address: r.Ticket.Body.Address, State: "Waiting for device", Cancelable: true}
+		row := TunnelRow{ID: r.Ticket.Body.ID, Label: r.Label, Address: r.Ticket.Body.Address, State: "Waiting for device", Cancelable: true, Expires: time.Unix(r.Ticket.Body.Expires, 0)}
 		if r.PublicJoin != nil && !r.Published {
 			row.State = "Approved public join · Waiting for WireGuard setup"
 			row.Cancelable = len(r.Peer) == 0
@@ -345,16 +346,16 @@ func (i *Issuer) Tunnels(ctx context.Context, probe bool) TunnelView {
 }
 
 func (i *Issuer) DecideTunnel(ctx context.Context, id, public, wire string, approve bool) error {
-	return i.decideTunnel(ctx, id, public, wire, approve, true)
+	return i.decideTunnel(ctx, id, public, wire, approve, false)
 }
 
-// QueueTunnelApproval verifies and saves the approval without changing a
-// stopped owner's host routes. The live owner delivers it when it returns.
-func (i *Issuer) QueueTunnelApproval(ctx context.Context, id, public, wire string) error {
-	return i.decideTunnel(ctx, id, public, wire, true, false)
+// DecideSavedTunnel publishes a grant only after the stopped owner's
+// privileged companion confirms the peer binding is persisted.
+func (i *Issuer) DecideSavedTunnel(ctx context.Context, id, public, wire string) error {
+	return i.decideTunnel(ctx, id, public, wire, true, true)
 }
 
-func (i *Issuer) decideTunnel(ctx context.Context, id, public, wire string, approve, deliver bool) error {
+func (i *Issuer) decideTunnel(ctx context.Context, id, public, wire string, approve, savedOnly bool) error {
 
 	i.mu.Lock()
 	if !i.configured() {
@@ -400,13 +401,17 @@ func (i *Issuer) decideTunnel(ctx context.Context, id, public, wire string, appr
 	}
 	owner, _ := url.Parse(i.invite.Body.Endpoint)
 	i.mu.Unlock()
-	if !deliver {
-		return nil
+	bindOwner := s.bindOwner
+	if savedOnly {
+		if s.service == "" || s.bindSavedOwner == nil {
+			return errors.New("approval saved; grant delivery requires a stopped managed owner tunnel")
+		}
+		bindOwner = s.bindSavedOwner
 	}
 	if name := s.service; name != "" {
 		binding := signRecord(s.key, "peer-binding", ownerBinding{owner.Hostname(), r.Ticket.Body.Address, wire, time.Now().Add(5 * time.Minute).Unix()})
 		data, _ := json.Marshal(binding)
-		if err := s.bindOwner(ctx, name, data); err != nil {
+		if err := bindOwner(ctx, name, data); err != nil {
 			return fmt.Errorf("update owner tunnel before grant delivery: %w", err)
 		}
 	}

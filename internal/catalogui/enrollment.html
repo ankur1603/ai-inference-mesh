@@ -4,25 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{if .Waiting}}<script src="/enroll?asset=status" defer></script>{{end}}
-  <title>Join a cluster · AI Inference Mesh</title>
+  <title>Join a mesh · AI Inference Mesh</title>
   {{template "device-styles"}}
 </head>
 <body>
 {{template "shell" .Navigation}}
 <main id="main" class="enrollment-page stack">
-<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Meshes</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
 
   <header class="heading"><div>
-    <h1>{{if .CanRefresh}}Enrollment{{else}}Join a cluster{{end}}</h1>
+    <h1>{{if .CanRefresh}}Enrollment{{else}}Join a mesh{{end}}</h1>
     {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{if .WireGuard}}WireGuard{{else}}LAN{{end}}</p>{{end}}
   </div></header>
   {{if or .Status .Error}}
   <section class="enrollment-status" aria-label="Enrollment status">
     {{if .Status}}<h2 role="status">{{.Status}}</h2>{{end}}
-    {{if .NextStep}}<p>{{.NextStep}}</p>{{end}}
+    {{if .NextStep}}
+    <p>{{if .ActionBy}}<strong>Next action · {{.ActionBy}}</strong><br>{{end}}{{.NextStep}}</p>
+    {{end}}
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     {{if .Waiting}}<a data-enrollment-refresh href="/enroll">Refresh status</a>{{end}}
-    {{if and .CanRefresh (not .Waiting) (not .Error)}}<a class="button" href="/cluster">Open cluster</a>{{end}}
+    {{if .Joined}}<a class="button" href="/catalog/status">View model readiness</a>{{end}}
   </section>
   {{end}}
   {{if .Tunnel.Available}}
@@ -30,8 +32,11 @@
   <section id="wireguard">
     {{if .CanRefresh}}<h2>Tunnel status</h2>{{else}}<h2>WireGuard setup</h2>{{end}}
     {{if and .Tunnel.State (not (and .Tunnel.Bootstrap (not .Tunnel.Installed)))}}<p role="status">{{.Tunnel.State}}</p>{{end}}
+    {{if .Tunnel.PeerUnreachable}}
+    <p>The tunnel has its assigned address, but Mesh could not verify the owner’s enrollment endpoint. Keep Mesh open while it retries. If this persists, ask the owner to verify that the mesh and enrollment listener are running. If only this device is affected, ask its network administrator to check access to the owner’s enrollment endpoint.</p>
+    {{end}}
     {{if not .TunnelHealth.Checked.IsZero}}
-    <p class="hint">Background check · {{.TunnelHealth.Checked.Format "02 Jan 2006 15:04:05 MST"}}{{if .TunnelHealth.Problem}} · {{.TunnelHealth.Problem}}{{else}} · Owner reachable{{end}}</p>
+    <p class="hint">Last background check · {{.TunnelHealth.Checked.Format "02 Jan 2006 15:04:05 MST"}}{{if .TunnelHealth.Problem}} · {{.TunnelHealth.Problem}}{{else if not .Tunnel.PeerUnreachable}} · Owner enrollment endpoint verified{{end}}</p>
     {{end}}
     {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh starts trying to renew four hours before expiry and can use the HTTPS gateway if WireGuard is down. On macOS, scheduled renewals use the authorized background service.</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
@@ -39,7 +44,7 @@
     {{if and .Tunnel.Busy .CanRefresh}}<p role="status">Applying WireGuard changes… <a data-enrollment-refresh href="/enroll">Check status</a></p>{{end}}
     {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
         {{if .Tunnel.PublicKey}}
-        <p class="hint">Device signing key for the cluster owner</p>
+        <p class="hint">Device signing key for the mesh owner</p>
         <p><code>{{.Tunnel.PublicKey}}</code></p>
         {{end}}
         {{if and .Tunnel.Retry (not .Tunnel.Busy)}}
@@ -56,7 +61,7 @@
       </form>
       {{else}}
       {{if not .Tunnel.Installed}}
-      <p>Share this device’s public signing key with the cluster owner to receive its WireGuard grant.</p>
+      <p>Share this device’s public signing key with the mesh owner to receive its WireGuard grant.</p>
       <p><code>{{.Tunnel.PublicKey}}</code></p>
       {{else}}
       <form method="post" action="/enroll" enctype="multipart/form-data">
@@ -67,6 +72,16 @@
         <button class="secondary" name="action" value="wireguard-refresh">Refresh grant</button>
         {{end}}
       </form>
+      {{if .CanUpdateProbe}}
+      <details{{if .Tunnel.Error}} open{{end}}>
+        <summary>Update tunnel health check</summary>
+        <p>Apply the enrollment endpoint from your saved invite to the WireGuard service.</p>
+        <form method="post" action="/enroll" enctype="multipart/form-data">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <button class="secondary" name="action" value="wireguard-update-probe">Update tunnel health check</button>
+        </form>
+      </details>
+      {{end}}
       {{if .CanEnableRecovery}}
       <details>
         <summary>Automatic recovery on macOS</summary>
@@ -110,27 +125,27 @@
     <summary>Use a replacement invite</summary>
     <form method="post" action="/enroll" enctype="multipart/form-data">
       <input type="hidden" name="token" value="{{.Token}}">
-      <label for="replacement">New WireGuard invite for this cluster</label>
+      <label for="replacement">New WireGuard invite for this mesh</label>
       <input id="replacement" name="invite" type="file" accept=".mesh-invite" required>
       <button name="action" value="replace-wireguard">Replace invite</button>
     </form>
   </details>
   {{end}}
   {{if .CanJoin}}
-  {{if .Additional}}<p class="notice">This saves the invite on this device. Switch to the saved mesh from Clusters to start enrollment before the invite expires. Only one mesh runs at a time.</p>{{end}}
-  <p class="intro">{{if .ClusterID}}Select the invite file for this cluster. Mesh will verify it against the trusted ID.{{else}}Open the join link shared by the owner to fill in the trusted ID automatically, or enter it below.{{end}}</p>
+  {{if .Additional}}<p class="notice">This saves the invite on this device. Switch to the saved mesh from Meshes to start enrollment before the invite expires. Only one mesh runs at a time.</p>{{end}}
+  <p class="intro">{{if .ClusterID}}Select the invite file for this mesh. Mesh will verify it against the trusted ID.{{else}}Open the join link shared by the owner to fill in the trusted ID automatically, or enter it below.{{end}}</p>
   <form class="wide" method="post" action="{{if .Additional}}/join-worker{{else}}/enroll{{end}}" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
-    <label for="invite">Cluster invite</label>
+    <label for="invite">Mesh invite</label>
     <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
     {{if .ClusterID}}
     <input type="hidden" name="cluster_id" value="{{.ClusterID}}">
     <details>
-      <summary>Trusted cluster ID</summary>
+      <summary>Trusted mesh ID</summary>
       <code>{{.ClusterID}}</code>
     </details>
     {{else}}
-    <label for="cluster-id">Trusted cluster ID</label>
+    <label for="cluster-id">Trusted mesh ID</label>
     <input id="cluster-id" name="cluster_id" maxlength="64" autocomplete="off" required>
     {{end}}
     <label for="name">Node name</label>
@@ -151,11 +166,11 @@
   </form>
   </details>
   <details class="details"><summary>Use an updated invite</summary>
-  <p class="hint">Use this if the owner changed the cluster’s network settings. Downloaded stages stay on this device.</p>
+  <p class="hint">Use this if the owner changed the mesh’s network settings. Downloaded stages stay on this device.</p>
   <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="refresh">
-    <label for="invite">Updated invite for this cluster</label>
+    <label for="invite">Updated invite for this mesh</label>
     <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
     <button type="submit">Refresh connection settings</button>
   </form>

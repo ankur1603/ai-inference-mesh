@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -134,6 +135,8 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		switch action {
 		case "wireguard-enable-recovery":
 			err = j.tunnel.EnableRecovery(ctx, setup)
+		case "wireguard-update-probe":
+			err = j.tunnel.UpdateProbe(ctx, setup)
 		case "wireguard-prepare":
 			err = j.tunnel.Prepare(ctx, setup)
 		case "wireguard-install":
@@ -167,6 +170,9 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 			j.tunnelNotice = "Automatic renewal enabled for this macOS user. A running service may take a moment to reconnect."
 			j.renewalNext = time.Now().Add(30 * time.Second)
 		}
+		if err == nil && action == "wireguard-update-probe" {
+			j.tunnelNotice = "WireGuard health check updated. The tunnel may take a moment to reconnect."
+		}
 		if err == nil && action == "wireguard-renew" && j.job.Claim == job.Claim && j.job.Status.GrantExpires > 0 {
 			var applied struct {
 				Body struct{ Expires int64 }
@@ -193,6 +199,40 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 		j.tunnelBusy = false
 	}()
 	http.Redirect(w, r, "/enroll#wireguard", http.StatusSeeOther)
+}
+
+// updateRefreshedTunnelProbe is called with the enrollment lock held.
+// The signed invite is saved first so the portal can use the new endpoint
+// even if the user declines the background service update.
+func (j *joining) updateRefreshedTunnelProbe(setup wgservice.Setup) {
+	if runtime.GOOS != "darwin" || j.tunnelContext == nil || j.tunnelContext.Err() != nil {
+		return
+	}
+	j.tunnelBusy, j.tunnelError = true, ""
+	j.tunnelNotice = "Updating the WireGuard health check. macOS may ask for administrator approval."
+	done := make(chan struct{})
+	j.tunnelDone = done
+	go func() {
+		defer close(done)
+		ctx, cancel := context.WithTimeout(j.tunnelContext, 2*time.Minute)
+		defer cancel()
+		state := j.tunnel.Status(ctx, setup)
+		var err error
+		switch state {
+		case "running", "waiting", "stopped":
+			err = j.tunnel.UpdateProbe(ctx, setup)
+		case "not installed":
+		default:
+			err = fmt.Errorf("could not check the background WireGuard service (%s)", state)
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.tunnelBusy = false
+		j.tunnelNotice = "Connection settings saved."
+		if err != nil {
+			j.tunnelError = "The app has the new endpoint. Use Update tunnel health check below to retry the service update. " + err.Error()
+		}
+	}()
 }
 
 // startWireGuardBootstrap is called with the enrollment lock held. The

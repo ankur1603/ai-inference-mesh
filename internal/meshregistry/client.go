@@ -35,6 +35,14 @@ func NewClient(raw string) (*Client, error) {
 	}, nil
 }
 
+// ShareURL omits local-development HTTP endpoints from portable invites.
+func (c *Client) ShareURL() string {
+	if c == nil || !strings.HasPrefix(c.base, "https://") {
+		return ""
+	}
+	return c.base
+}
+
 func (c *Client) List(ctx context.Context, purpose string) ([]cluster.PublicListing, error) {
 	var query string
 	if purpose != "" {

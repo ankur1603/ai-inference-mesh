@@ -137,3 +137,29 @@ func TestEnrollmentShowsBudgetsAndRequiresComputeChoice(t *testing.T) {
 		t.Fatal("the form hides the budgets or offers requester-only mode")
 	}
 }
+
+func TestInstalledGrantExplainsWaitingForOwner(t *testing.T) {
+	for _, opts := range []struct {
+		name                                            string
+		waiting, running, addressMissing, expired, want bool
+	}{
+		{"owner unavailable after grant install", true, true, false, false, true},
+		{"missing tunnel address", true, true, true, false, false},
+		{"stopped tunnel", true, false, false, false, false},
+		{"expired invite", true, true, false, true, false},
+		{"other error", false, true, false, false, false},
+	} {
+		t.Run(opts.name, func(t *testing.T) {
+			v := enrollmentView{Status: "Connecting to the mesh", Error: "original error", CanJoin: opts.expired,
+				Tunnel: tunnelSetupView{Bootstrap: true, Running: opts.running, AddressMissing: opts.addressMissing}}
+			describeInstalledGrant(&v, opts.waiting)
+			if opts.want {
+				if v.Status != "WireGuard grant installed" || v.ActionBy != "Mesh owner" || !strings.Contains(v.NextStep, "Waiting for the mesh owner") || !v.Waiting || v.Error != "" {
+					t.Fatalf("incorrect waiting state: %+v", v)
+				}
+			} else if v.Status != "Connecting to the mesh" || v.Error != "original error" {
+				t.Fatalf("unexpected grant status: %+v", v)
+			}
+		})
+	}
+}

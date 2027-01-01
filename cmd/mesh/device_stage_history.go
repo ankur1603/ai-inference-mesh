@@ -154,7 +154,7 @@ var stageHistoryPage = template.Must(catalogui.ParseDevicePage(template.New("sta
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Stage history</title>{{template "device-styles"}}</head>
 <body>{{template "shell" .Navigation}}<main id="main">
-<p><a href="/catalog/status">Back to Cluster status</a></p>
+<p><a href="/catalog/status">Back to Mesh status</a></p>
 <h1>{{.Stage.Model}} · Stage {{.Stage.Rank}}</h1>
 <p>Recent inference timing and placement decisions for the current bundle, newest first per device.</p>
 {{if .Truncated}}<p>The first 24 enrolled workers are shown.</p>{{end}}
@@ -180,6 +180,7 @@ var stageHistoryPage = template.Must(catalogui.ParseDevicePage(template.New("sta
 {{if .Entries}}<ul>
 {{range .Entries}}<li><time>{{.Time.Format "15:04:05 UTC"}}</time>
 · {{decisionText .Stage.Action}}{{if .Stage.Reason}} · {{decisionText .Stage.Reason}}{{end}}
+{{if .Stage.ConflictStage}} · Conflicting cached stage {{.Stage.ConflictStage}}{{end}}
 {{if .Stage.RequiredBytes}} · Needs {{printf "%.1f" (toMiB .Stage.RequiredBytes)}} MiB, {{printf "%.1f" (toMiB .Stage.AvailableBytes)}} MiB available{{end}}
 {{if .Stage.TransferBytes}} · {{printf "%.1f" (toMiB .Stage.TransferBytes)}} MiB transferred{{end}}
 {{if .Stage.ReusedBytes}} · {{printf "%.1f" (toMiB .Stage.ReusedBytes)}} MiB reused after verification{{end}}

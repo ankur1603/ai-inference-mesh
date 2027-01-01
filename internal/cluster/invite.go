@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -38,7 +39,55 @@ type Invite struct {
 		Bootstrap     json.RawMessage    `json:"wireguard_bootstrap,omitempty"`
 		RequesterOnly bool               `json:"requester_only,omitempty"`
 	} `json:"invite"`
+	Signature       []byte           `json:"signature"`
+	PublicDirectory *inviteDirectory `json:"public_directory,omitempty"`
+}
+
+// Keep directory settings separately signed so older versions can still
+// verify the unchanged enrollment body and import the invite.
+type inviteDirectory struct {
+	URL       string `json:"url"`
 	Signature []byte `json:"signature"`
+}
+
+func (i Invite) directoryMessage() ([]byte, error) {
+	raw := i.PublicDirectory.URL
+	u, err := url.Parse(raw)
+	if len(raw) > 2048 || strings.TrimSpace(raw) != raw || err != nil || u.Scheme != "https" ||
+		u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid invitation public directory URL")
+	}
+	return signedBytes("mesh-invite-public-directory-v1", struct {
+		URL    string `json:"url"`
+		Invite []byte `json:"invite_signature"`
+	}{raw, i.Signature})
+}
+
+// DiscoveryURL returns a verified directory from a saved invitation. The
+// directory remains usable after the invite's enrollment deadline.
+func (i Invite) DiscoveryURL(expectedID string) (string, error) {
+	if i.PublicDirectory == nil {
+		return "", nil
+	}
+	desc, err := VerifyDescriptor(i.Body.Descriptor, expectedID)
+	if err != nil {
+		return "", err
+	}
+	if err := i.verifyDirectory(desc); err != nil {
+		return "", err
+	}
+	return i.PublicDirectory.URL, nil
+}
+
+func (i Invite) verifyDirectory(desc Descriptor) error {
+	message, err := i.directoryMessage()
+	if err != nil {
+		return err
+	}
+	if !ed25519.Verify(desc.Body.Key, message, i.PublicDirectory.Signature) {
+		return errors.New("invalid invitation public directory signature")
+	}
+	return nil
 }
 
 // AsRequesterInvite creates a short-lived private LAN invitation for one requester.
@@ -55,8 +104,9 @@ func NewInvite(dir, endpoint, mode string, ca []byte, seeds []string, expires ti
 }
 
 type InviteNetwork struct {
-	WireGuard bool
-	Directory WireGuardDirectory
+	WireGuard          bool
+	Directory          WireGuardDirectory
+	PublicDirectoryURL string
 }
 
 // NewNetworkInvite signs the address policy alongside the enrollment credentials.
@@ -65,6 +115,9 @@ func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, exp
 	invite.Body.Version, invite.Body.Endpoint, invite.Body.Mode = 1, endpoint, mode
 	invite.Body.CA, invite.Body.Seeds, invite.Body.Expires = ca, seeds, expires.UTC()
 	invite.Body.WireGuard, invite.Body.Directory = network.WireGuard, network.Directory
+	if network.PublicDirectoryURL != "" {
+		invite.PublicDirectory = &inviteDirectory{URL: network.PublicDirectoryURL}
+	}
 	invite.Body.Token = rand.Text()
 	var err error
 	invite.Body.Descriptor, err = readRecord(filepath.Join(dir, DescriptorFile))
@@ -84,6 +137,15 @@ func NewNetworkInvite(dir, endpoint, mode string, ca []byte, seeds []string, exp
 // WithWireGuardDirectory refreshes a live invite without changing its token or lifetime.
 func (i Invite) WithWireGuardDirectory(dir string, desc Descriptor, directory WireGuardDirectory, now time.Time) (Invite, error) {
 	i.Body.Directory = directory
+	return i.sign(dir, desc, now)
+}
+
+// WithPublicDirectory updates a live invite without changing enrollment.
+func (i Invite) WithPublicDirectory(dir string, desc Descriptor, directory string, now time.Time) (Invite, error) {
+	i.PublicDirectory = nil
+	if directory != "" {
+		i.PublicDirectory = &inviteDirectory{URL: directory}
+	}
 	return i.sign(dir, desc, now)
 }
 
@@ -150,6 +212,13 @@ func (i Invite) sign(dir string, desc Descriptor, now time.Time) (Invite, error)
 		return i, err
 	}
 	i.Signature = ed25519.Sign(key, message)
+	if i.PublicDirectory != nil {
+		message, err := i.directoryMessage()
+		if err != nil {
+			return i, err
+		}
+		i.PublicDirectory = &inviteDirectory{URL: i.PublicDirectory.URL, Signature: ed25519.Sign(key, message)}
+	}
 	return i, nil
 }
 
@@ -165,6 +234,11 @@ func ParseInvite(raw []byte, expectedID string, now time.Time) (Invite, Descript
 	message, err := signedBytes(inviteDomain, invite.Body)
 	if err != nil || !ed25519.Verify(desc.Body.Key, message, invite.Signature) {
 		return invite, desc, errors.New("invalid invitation signature")
+	}
+	if invite.PublicDirectory != nil {
+		if err := invite.verifyDirectory(desc); err != nil {
+			return invite, desc, err
+		}
 	}
 	return invite, desc, invite.validate(now)
 }

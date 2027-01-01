@@ -6,6 +6,9 @@ import ServiceManagement
 
 final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let files = FileManager.default
+    #if MESH_CASK
+    private static let openedFirstDashboard = "OpenedFirstDashboard"
+    #endif
     private let login = SMAppService.mainApp
     private var portal: URL? {
         didSet { dashboard.isEnabled = portal != nil }
@@ -18,7 +21,10 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var updateLog = logs.appendingPathComponent("homebrew.log")
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let status = NSMenuItem()
-    #if MESH_FORMULA
+    #if MESH_CASK
+    private lazy var brewManaged = Bundle.main.bundlePath == "/Applications/Mesh.app"
+        && files.fileExists(atPath: "/opt/homebrew/Caskroom/ai-inference-mesh")
+    #elseif MESH_FORMULA
     private let brewManaged = true
     #else
     private var updates: SPUStandardUpdaterController?
@@ -41,7 +47,11 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var oldAgent: Bool { files.fileExists(atPath: agent.path) }
 
     #if MESH_FORMULA
-    private static let formulaApp = URL(fileURLWithPath: "/opt/homebrew/opt/mesh-local/libexec/Mesh.app")
+    #if MESH_CASK
+    private static let installedApp = URL(fileURLWithPath: "/Applications/Mesh.app")
+    #else
+    private static let installedApp = URL(fileURLWithPath: "/opt/homebrew/opt/mesh-local/libexec/Mesh.app")
+    #endif
     private static let updateInterval: TimeInterval = 3600
     private static let updatePollInterval: TimeInterval = 60
     private var updateRelaunchURL: URL?
@@ -49,11 +59,14 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let runningVersion = Bundle.main.object(forInfoDictionaryKey: "MeshReleaseVersion") as? String ?? "local build"
 
     private func installedUpdate() -> (bundle: URL, version: String)? {
-        let bundle = Self.formulaApp.resolvingSymlinksInPath()
+        guard brewManaged else { return nil }
+        let bundle = Self.installedApp.resolvingSymlinksInPath()
+        #if !MESH_CASK
         let cellar = "/opt/homebrew/Cellar/mesh-local/"
         guard Bundle.main.bundleURL.resolvingSymlinksInPath().path.hasPrefix(cellar),
-              bundle.path.hasPrefix(cellar),
-              files.isExecutableFile(atPath: bundle.appendingPathComponent("Contents/MacOS/Mesh").path),
+              bundle.path.hasPrefix(cellar) else { return nil }
+        #endif
+        guard files.isExecutableFile(atPath: bundle.appendingPathComponent("Contents/MacOS/Mesh").path),
               let data = try? Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")),
               let info = try? PropertyListDecoder().decode(ReleaseInfo.self, from: data),
               info.MeshReleaseVersion != runningVersion else { return nil }
@@ -212,8 +225,14 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         #if MESH_FORMULA
         configureRecovery(menu)
+        #if MESH_CASK
+        if brewManaged {
+            add("Check for Homebrew Updates…", #selector(checkNow), check)
+        }
+        #else
         add("Check for Homebrew Updates…", #selector(checkNow), check)
         add("Automatically Update with Homebrew", #selector(toggleChecks), automatic)
+        #endif
         #else
         if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
@@ -249,6 +268,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { self.confirmRecovery(CommandLine.arguments[2]) }
         }
         #endif
+        #if !MESH_CASK
         if brewManaged {
             #if MESH_FORMULA
             let interval = Self.updatePollInterval
@@ -258,6 +278,7 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.checkIfDue() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkIfDue() }
         }
+        #endif
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.probe() }
     }
 
@@ -354,7 +375,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.portal = URL(string: "http://127.0.0.1:\(port)/")
                     self.report("Portal · \(port)")
                     #if MESH_FORMULA
-                    if self.revealDashboard {
+                    #if MESH_CASK
+                    let showFirstDashboard = !UserDefaults.standard.bool(forKey: Self.openedFirstDashboard)
+                    #else
+                    let showFirstDashboard = false
+                    #endif
+                    if self.revealDashboard || showFirstDashboard {
                         self.revealDashboard = false
                         self.openPortal()
                     }
@@ -439,7 +465,9 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkNow() {
-        #if !MESH_FORMULA
+        #if MESH_CASK
+        guard brewManaged else { return }
+        #elseif !MESH_FORMULA
         guard brewManaged else { updates?.checkForUpdates(nil); return }
         #endif
         #if MESH_FORMULA
@@ -507,7 +535,12 @@ final class MeshApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openPortal() {
         if let portal, child?.isRunning == true,
            let dashboard = URL(string: "/?dashboard=1", relativeTo: portal)?.absoluteURL {
-            NSWorkspace.shared.open(dashboard)
+            let opened = NSWorkspace.shared.open(dashboard)
+            #if MESH_CASK
+            if opened { UserDefaults.standard.set(true, forKey: Self.openedFirstDashboard) }
+            #else
+            _ = opened
+            #endif
         }
     }
     @objc private func showLogs() {

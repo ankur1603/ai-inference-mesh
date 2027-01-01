@@ -77,7 +77,7 @@ func TestJoinClusterOpensSeparateEnrollment(t *testing.T) {
 				}
 				return w.Body.String()
 			}
-			if !strings.Contains(get("/"), `href="/join-worker">Join cluster`) {
+			if !strings.Contains(get("/"), `href="/join-worker">Join a mesh`) {
 				t.Fatal("wrong join destination")
 			}
 			body := get("/join-worker")

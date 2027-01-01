@@ -62,9 +62,35 @@ func TestApprovalsInboxDecidesAcrossMeshesWithoutSwitching(t *testing.T) {
 	defer closeActive()
 	current.approvalIssuer = active
 	routes := current.routes(nil, nil)
+	streamOpen := make(chan struct{})
+	finishStream := make(chan struct{})
+	defer close(finishStream)
+	streamDone := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			routes.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: active\n\n"))
+		close(streamOpen)
+		<-finishStream
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	})
+	switcher := &meshSwitcher{current: current, handler: handler}
+	streamed := httptest.NewRecorder()
+	go func() {
+		defer close(streamDone)
+		switcher.ServeHTTP(streamed, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/chat/completions", nil))
+	}()
+	select {
+	case <-streamOpen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("active mesh stream did not start")
+	}
 	get := httptest.NewRecorder()
 	routes.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/approvals", nil))
-	for _, want := range []string{"First mesh worker", "Second mesh worker", "Approve all 2 shown", `aria-label="Approvals, 2 waiting"`} {
+	for _, want := range []string{"First mesh worker", "Second mesh worker", "Approve all 2 shown", "Approve by ", `aria-label="Approvals, 2 waiting"`} {
 		if !strings.Contains(get.Body.String(), want) {
 			t.Fatalf("missing %q in inbox (HTTP %d): %.900s", want, get.Code, get.Body.String())
 		}
@@ -77,7 +103,7 @@ func TestApprovalsInboxDecidesAcrossMeshesWithoutSwitching(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/approvals", strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()
-		routes.ServeHTTP(w, r)
+		switcher.ServeHTTP(w, r)
 		return w
 	}
 	if w := doPost("wrong"); w.Code != http.StatusForbidden {
@@ -89,6 +115,12 @@ func TestApprovalsInboxDecidesAcrossMeshesWithoutSwitching(t *testing.T) {
 	if current.dir != root || current.approvalIssuer != active {
 		t.Fatal("approving requests changed the active profile")
 	}
+	select {
+	case <-streamDone:
+		t.Fatal("approving requests interrupted the active stream")
+	default:
+	}
+
 	inactive, _, _, _, release, err := openIssuerState(context.Background(), enrollmentConfig{author: two, endpoint: "https://127.0.0.1:8094", mode: "private"})
 	if err != nil {
 		t.Fatal(err)

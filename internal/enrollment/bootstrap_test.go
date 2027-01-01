@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,10 +149,6 @@ func TestDeviceInviteRoundTrip(t *testing.T) {
 	if owner.DecideTunnel(t.Context(), row.ID, "wrong key", row.WireKey, true) == nil {
 		t.Fatal("approved wrong key")
 	}
-	check(owner.QueueTunnelApproval(t.Context(), row.ID, row.Key, row.WireKey))
-	if stored := owner.Tunnels(t.Context(), false).Rows[0]; !stored.Retry || stored.Pending {
-		t.Fatal("offline decision did not persist without attempting delivery")
-	}
 	if owner.DecideTunnel(t.Context(), row.ID, row.Key, row.WireKey, true) == nil {
 		t.Fatal("failed gateway delivery reported success")
 	}
@@ -159,7 +156,39 @@ func TestDeviceInviteRoundTrip(t *testing.T) {
 	if !owner.Tunnels(t.Context(), false).Rows[0].Retry {
 		t.Fatal("lost approval during outage")
 	}
-	check(owner.DecideTunnel(t.Context(), row.ID, row.Key, row.WireKey, true))
+
+	// An inactive owner's separate binder must finish writing before
+	// the gateway receives the grant.
+	owner.bootstrap.service = "saved"
+	owner.bootstrap.bindOwner = func(context.Context, string, []byte) error {
+		t.Fatal("saved approval tried to mutate the running interface")
+		return nil
+	}
+	owner.bootstrap.bindSavedOwner = func(context.Context, string, []byte) error {
+		return errors.New("stopped service has not been upgraded")
+	}
+	if err := owner.DecideSavedTunnel(t.Context(), row.ID, row.Key, row.WireKey); err == nil {
+		t.Fatal("grant delivery succeeded without a saved binding")
+	}
+	mu.Lock()
+	premature := granted != nil
+	mu.Unlock()
+	if premature {
+		t.Fatal("gateway got grant before peer was persisted")
+	}
+	owner.bootstrap.bindSavedOwner = func(_ context.Context, service string, data []byte) error {
+		if service != "saved" {
+			t.Fatalf("wrong owner service %q", service)
+		}
+		var b signedRecord[ownerBinding]
+		check(json.Unmarshal(data, &b))
+		if b.Body.Address != ip || b.Body.Owner != "10.77.0.10" || b.Body.Key != row.WireKey ||
+			!bytes.Equal(signRecord(priv, "peer-binding", b.Body).Signature, b.Signature) {
+			t.Fatal("saved binder did not receive the expected signed peer")
+		}
+		return nil
+	}
+	check(owner.DecideSavedTunnel(t.Context(), row.ID, row.Key, row.WireKey))
 	if companion != "" {
 		cert := filepath.Join(root, "gateway.pem")
 		check(os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: gateway.Certificate().Raw}), 0600))

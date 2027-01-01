@@ -12,6 +12,7 @@ var accessHTML string
 // AccessConfig lists the local operator's configured observability endpoints.
 type AccessConfig struct {
 	Setup, ClusterURL, Grafana, Prometheus, Tempo, OTLP, Metrics string
+	webSearch                                                    bool
 }
 
 func (config AccessConfig) Normalized() AccessConfig {
@@ -47,7 +48,7 @@ func accessInfo(ctx context.Context, host string) accessView {
 	base := (&url.URL{Scheme: "http", Host: host}).String()
 	config := accessConfig(ctx)
 	view := accessView{API: base + "/v1", Links: []accessLink{
-		{"Cluster status", base + "/catalog/status"},
+		{"Mesh status", base + "/catalog/status"},
 		{"Models endpoint (JSON)", base + "/v1/models"},
 	}}
 	if dashboard := config.GrafanaDashboard(); dashboard != "" {

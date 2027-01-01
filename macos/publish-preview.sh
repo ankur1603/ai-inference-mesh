@@ -11,11 +11,14 @@ out="$PWD/.mesh-runtime/preview/$version"
 tap=$(mktemp -d)
 gh repo clone ankur1603/homebrew-tap "$tap" -- --depth 1
 cask=Casks/ai-inference-mesh.rb
-[[ ! -e "$tap/updates/mesh.xml" ]] || { echo "Stable updates are active. Use the signed workflow." >&2; exit 1; }
+[[ ! -e "$tap/updates/mesh.xml" ]] || { echo "Stable updates are active. Use the stable cask release instructions in macos/cask.md." >&2; exit 1; }
 if [[ -e "$tap/$cask" ]]; then
     python3 - "$tap/$cask" "$version" <<'PY'
 import pathlib, re, sys
-old = re.search(r'(?m)^  version "([^"]+)"$', pathlib.Path(sys.argv[1]).read_text())[1]
+match = re.search(r'(?m)^  version "([^"]+)"$', pathlib.Path(sys.argv[1]).read_text())
+if not match or not re.fullmatch(r'\d+\.\d+\.\d+-preview\.\d+', match[1]):
+    sys.exit("The tap has a stable or unrecognized cask. Use macos/cask.md.")
+old = match[1]
 def parts(v):
     return tuple(map(int, re.fullmatch(r'(\d+)\.(\d+)\.(\d+)-preview\.(\d+)', v).groups()))
 if parts(old) >= parts(sys.argv[2]):

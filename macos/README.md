@@ -23,6 +23,8 @@ macos/build.sh
 python3 macos/smoke.py "/path/to/Mesh.app"
 ```
 
+Before publishing a release that changes the desktop app, enrollment, or the bundled WireGuard companion, complete the [physical tunnel recovery gate](../docs/tunnel-release-gate.md) on the exact candidate.
+
 The build reuses the versioned worker archive in .mesh-runtime/mac-build.
 After changing dependencies, move the cached archive and checksum aside to
 rebuild Python. Local builds use ad hoc signing. Distribution requires separate
@@ -73,78 +75,10 @@ Publishing creates a `mesh-preview-v*` tag and a GitHub prerelease. It verifies
 the uploaded archive before pushing the generated cask to the tap. If the tap
 push fails, compare the released asset against its checksum and regenerate
 only the cask with `macos/make_cask.py --preview` from those exact bytes.
-A stable Sparkle feed stops the preview publisher from replacing the cask.
+A stable cask or Sparkle feed prevents the preview publisher from replacing the cask.
 
-## Homebrew cask
+## Stable Homebrew cask
 
-Use Python 3.11+ to generate a cask for the shared homebrew-tap tap. Supply
-the exact release ZIP containing Mesh.app at its root. Use a signed, notarized
-build approved for the target machines and a versioned URL accessible to them.
-The generator hashes the local archive and does not publish anything.
-
-```sh
-python3 macos/make_cask.py /path/to/Mesh.app.zip /path/to/homebrew-tap \
-  --version 0.1.0-preview.1 --url https://example.org/releases/0.1.0-preview.1/Mesh.app.zip
-```
-
-Omit --url for local testing only. This embeds an absolute file URL.
-After publishing the generated Casks/ai-inference-mesh.rb in the tap, review the cask before trusting it.
-
-```sh
-brew tap ankur1603/tap
-brew trust --cask ankur1603/tap/ai-inference-mesh
-brew install --cask ankur1603/tap/ai-inference-mesh
-```
-
-Use the trust command on Homebrew versions that require it. Open Mesh.app
-and choose Launch at Login. Homebrew installation does not enable login startup.
-
-## Signed release workflow
-
-Use local checks for routine changes. Pushes to branches and pull requests
-do not start builds. A manual run of **Mesh macOS** tests the bundled portal
-with 8086 occupied and exercises the feed with a temporary key. Only explicit
-release tags trigger the publication workflow.
-For a release, configure the GitHub environment `macos-release` with reviewers
-and restrict it to protected tags matching `mesh-macos-v*`. Set these secrets
-in that environment, never in the repository files.
-
-- `MAC_CERT_P12_BASE64` holds a base64-encoded Developer ID Application
-  certificate and private key exported as a password-protected P12.
-- `MAC_CERT_PASSWORD` unlocks the P12.
-- `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` are the Apple account,
-  team identifier and app-specific password for notarytool.
-- `TAP_TOKEN` is a fine-grained token with Contents read/write access to
-  `ankur1603/homebrew-tap` only.
-
-After merging and testing, push a new version tag such as `mesh-macos-v0.1.0`
-at the reviewed commit. This submits a signed build to Apple, staples an
-accepted ticket, checks Gatekeeper, repeats the runtime tests, publishes a
-release and updates the cask. Only run notarize.sh on disposable CI runners,
-as it sets the user keychain search list. If only the tap update fails, use
-the exact published ZIP and URL with make_cask.py instead of rebuilding.
-
-## Sparkle updates
-
-Release builds check daily by default. The menu allows manual checks and
-disabling scheduled checks. Installation requires a user decision. Wait for
-active inference to finish before agreeing to restart. The app does not yet
-coordinate draining with other peers. Local builds without a configured
-public key leave the updater disabled. The cask declares `auto_updates true`
-so ordinary Homebrew upgrades leave app updates to Sparkle.
-
-Run `tools=$(macos/sparkle.sh)` then `"$tools/bin/generate_keys" --account mesh`
-on a trusted development Mac. Save the public key as the Actions repository
-variable `SPARKLE_PUBLIC_KEY`. Export the matching key with the tool's
-`--account mesh -x` option to a protected temporary file. Store the exported
-value as the `SPARKLE_PRIVATE_KEY` secret in the protected macos-release
-environment. Keep a secure backup and remove the temporary export.
-These keys are separate from the Apple Developer ID certificate.
-
-The release workflow signs the stapled ZIP and appcast with Sparkle, checks
-the enclosure against the key inside Mesh.app, and commits the feed and cask
-together in the tap. Never edit the generated XML by hand. Only tag stable
-versions for this feed. Preserve the increasing CFBundleVersion sequence
-when moving the workflow. Each new feed advertises the latest complete ZIP.
-If publishing the tap fails, regenerate the feed with macos/feed.sh from
-the exact published archive and tag URL prefix ending in a slash.
+See the [cask installation, migration, and release instructions](cask.md).
+Homebrew updates the stable app. The **Mesh macOS** workflow is available
+for manual verification of the legacy Sparkle bundle and feed.

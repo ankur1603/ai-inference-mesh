@@ -18,6 +18,29 @@ import (
 	"ai-inference-mesh/internal/wgservice"
 )
 
+func TestEnrollmentExplainsCurrentOwnerEndpointFailure(t *testing.T) {
+	view := enrollmentView{
+		CanRefresh: true,
+		Tunnel: tunnelSetupView{
+			Available: true, Installed: true, Running: true, PeerUnreachable: true,
+			State: "WireGuard is running · Owner connection unavailable",
+		},
+		TunnelHealth: tunnelHealth{Checked: time.Now()},
+	}
+	response := httptest.NewRecorder()
+	renderEnrollment(response, http.StatusOK, view)
+	body := response.Body.String()
+	for _, want := range []string{"Owner connection unavailable", "could not verify the owner’s enrollment endpoint",
+		"Last background check", "ask its network administrator"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("enrollment page is missing %q", want)
+		}
+	}
+	if strings.Contains(body, "Owner enrollment endpoint verified") {
+		t.Fatal("a historical successful probe conflicts with the current owner endpoint failure")
+	}
+}
+
 func TestTunnelSetupUsesOnlyTheVerifiedWireGuardInvite(t *testing.T) {
 	job := &enrollment.Job{ClusterID: strings.Repeat("a", 64)}
 	job.Invite.Body.Endpoint = "https://10.77.0.10:8094"
@@ -169,7 +192,7 @@ func TestTunnelMonitorChecksBeforeRenewalAndRespectsStop(t *testing.T) {
 	if strings.Contains(response.Body.String(), "Enable automatic recovery") != (runtime.GOOS == "darwin" && os.Getuid() > 0) {
 		t.Fatal("unexpected automatic recovery control for this platform")
 	}
-	if !strings.Contains(response.Body.String(), "Background check") || !strings.Contains(response.Body.String(), "service is stopped") {
+	if !strings.Contains(response.Body.String(), "Last background check") || !strings.Contains(response.Body.String(), "service is stopped") {
 		t.Fatal("health diagnosis missing from enrollment page")
 	}
 	// An explicit start can recover an expired managed grant that background

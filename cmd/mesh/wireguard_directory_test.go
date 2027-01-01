@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -165,5 +166,80 @@ func TestOwnerGrantPolicyUpdatesSavedCluster(t *testing.T) {
 	d.create(response, request)
 	if response.Code != http.StatusSeeOther || d.ownerGrantDays() != 3 || !d.owner.Stopped || d.done != nil {
 		t.Fatalf("grant policy response %d, days %d, stopped %t", response.Code, d.ownerGrantDays(), d.owner.Stopped)
+	}
+}
+
+func TestOwnerInviteSettingsCarryBothURLs(t *testing.T) {
+	const seed = "/ip4/10.77.0.10/tcp/41001/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"
+	const gateway = "https://gateway.example.test"
+	const directory = "https://discover.example.test/mesh"
+
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := ownerSettings{Name: "Home", IP: "10.77.0.10", Mode: "private", WireGuard: true,
+		Directory: cluster.WireGuardDirectory{PrimaryURL: gateway, AuthorityKey: base64.StdEncoding.EncodeToString(pub)}}
+	d := &devicePortal{dir: t.TempDir(), token: "form-token", owner: &settings}
+	desc, err := cluster.Create(d.author(), settings.Name, []string{seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeOwnerSettings(d.author(), settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.WritePrivate(filepath.Join(d.author(), "enrollment", "wireguard-authority.key"), key); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MESH_WIREGUARD_AUTHORITY_KEY", "")
+	issuer, _, _, _, release, err := openIssuerState(t.Context(), enrollmentConfig{
+		author: d.author(), endpoint: "https://10.77.0.10:8094", mode: settings.Mode, wireGuard: true,
+		directory: d.ownerDirectory, publicDirectory: func() (string, error) { return d.invitePublicDirectory(d.author()) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	submit := func(directory string) *httptest.ResponseRecorder {
+		t.Helper()
+		form := url.Values{"token": {d.token}, "action": {"public-directory"}, "public_directory_url": {directory}}
+		r := httptest.NewRequest(http.MethodPost, "/create", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		d.create(w, r)
+		return w
+	}
+	if response := submit("http://discover.example.test"); response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("accepted an invalid directory, status %d", response.Code)
+	}
+	if response := submit(directory); response.Code != http.StatusSeeOther {
+		t.Fatalf("saving discovery returned %d", response.Code)
+	}
+	// Export the device invite before any generic invite download refreshes it.
+	raw, err := issuer.DeviceInvite("Ash", "10.77.0.11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, _, err := cluster.ParseInvite(raw, desc.Body.ID, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source, err := invite.DiscoveryURL(desc.Body.ID); err != nil || source != directory ||
+		invite.Body.Directory.PrimaryURL != gateway || len(invite.Body.Bootstrap) == 0 {
+		t.Fatalf("device invite missing directory or WireGuard settings: %v", err)
+	}
+	page := httptest.NewRecorder()
+	d.createPage(page, httptest.NewRequest(http.MethodGet, "/create", nil))
+	for _, expected := range []string{"Invite settings", directory, gateway} {
+		if !strings.Contains(page.Body.String(), expected) {
+			t.Errorf("owner settings are missing %q", expected)
+		}
+	}
+	if err := cluster.WritePublicListingSettings(d.author(), cluster.PublicListingSettings{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if response := submit("https://other.example.test"); response.Code != http.StatusConflict {
+		t.Fatalf("expected an explicit withdrawal before changing the live listing, status %d", response.Code)
 	}
 }

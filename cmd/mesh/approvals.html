@@ -30,7 +30,7 @@
         <li class="member-row">
           <div>
             <strong>{{.Name}}</strong>
-            <p class="hint">{{.Detail}}</p>
+            <p class="hint">{{.Detail}}{{with .Deadline}} · Approve by {{.}}{{end}}</p>
             {{if .Key}}<p class="hint">Match this signing key with the joining device before approving.</p><code>{{.Key}}</code>{{end}}
           </div>
           <div class="actions">

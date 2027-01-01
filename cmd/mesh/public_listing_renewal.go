@@ -33,9 +33,6 @@ func (d *devicePortal) publicListingEligibility() (owned, public, running bool) 
 }
 
 func (d *devicePortal) maintainPublicListing() {
-	if d.publicDirectory == nil {
-		return
-	}
 	ticker := time.NewTicker(publicListingPollInterval)
 	defer ticker.Stop()
 	var retryAt time.Time
@@ -69,6 +66,12 @@ func (d *devicePortal) reconcilePublicListing(ctx context.Context, now time.Time
 	if !owned {
 		return nil
 	}
+	d.mu.Lock()
+	directory := d.ownerPublicDirectory(d.owner)
+	d.mu.Unlock()
+	if directory == nil {
+		return nil
+	}
 	settings, err := cluster.ReadPublicListingSettings(d.author())
 	if err != nil {
 		return err
@@ -98,19 +101,19 @@ func (d *devicePortal) reconcilePublicListing(ctx context.Context, now time.Time
 	if err != nil {
 		return err
 	}
-	return d.sendPublicListing(ctx, settings, item)
+	return d.sendPublicListing(ctx, directory, settings, item)
 }
 
 // sendPublicListing requires publicListingMu so a renewal cannot race a withdrawal.
 // The desired state is written before the network call. A failed call is retried.
-func (d *devicePortal) sendPublicListing(ctx context.Context, settings cluster.PublicListingSettings, item cluster.PublicListing) error {
+func (d *devicePortal) sendPublicListing(ctx context.Context, directory *meshregistry.Client, settings cluster.PublicListingSettings, item cluster.PublicListing) error {
 	join := settings.Enabled && settings.DirectoryJoin && !item.Body.Withdrawn
 	if !join && settings.JoinPolicyLive {
-		if err := d.publishJoinPolicy(ctx, false); err != nil && !errors.Is(err, meshregistry.ErrNotFound) {
+		if err := d.publishJoinPolicy(ctx, directory, false); err != nil && !errors.Is(err, meshregistry.ErrNotFound) {
 			return err
 		}
 	}
-	if err := d.publicDirectory.Publish(ctx, item); err != nil {
+	if err := directory.Publish(ctx, item); err != nil {
 		return err
 	}
 	if join {
@@ -122,7 +125,7 @@ func (d *devicePortal) sendPublicListing(ctx context.Context, settings cluster.P
 				return err
 			}
 		}
-		if err := d.publishJoinPolicy(ctx, true); err != nil {
+		if err := d.publishJoinPolicy(ctx, directory, true); err != nil {
 			return err
 		}
 	}
@@ -136,10 +139,10 @@ func (d *devicePortal) sendPublicListing(ctx context.Context, settings cluster.P
 	return cluster.WritePublicListingSettings(d.author(), settings)
 }
 
-func (d *devicePortal) publishJoinPolicy(ctx context.Context, accepting bool) error {
+func (d *devicePortal) publishJoinPolicy(ctx context.Context, directory *meshregistry.Client, accepting bool) error {
 	cmd, err := cluster.SignPublicJoinCommand(d.author(), "policy", "", cluster.PublicJoinReply{}, accepting, time.Now())
 	if err != nil {
 		return err
 	}
-	return d.publicDirectory.OwnerJoinDecision(ctx, cmd)
+	return directory.OwnerJoinDecision(ctx, cmd)
 }

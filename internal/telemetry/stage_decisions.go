@@ -16,6 +16,7 @@ type StageDecision struct {
 	Rank           int    `json:"rank"`
 	Action         string `json:"action"`
 	Reason         string `json:"reason,omitempty"`
+	ConflictStage  string `json:"conflict_stage,omitempty"`
 	RequiredBytes  int64  `json:"required_bytes,omitempty"`
 	AvailableBytes int64  `json:"available_bytes,omitempty"`
 	ExpectedBytes  int64  `json:"expected_bytes,omitempty"`

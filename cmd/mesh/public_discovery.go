@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,17 +28,28 @@ var publicDiscoveryHTML string
 var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
-	DirectoryURL                                                             string
-	CanConfigure, DirectorySaved                                             bool
-	Navigation                                                               catalogui.Navigation
-	Owner, Configured, CanImport, AtLimit, Enabled, WithdrawPending, Running bool
-	CanPublicJoin, HasPublicJoin, ManagedTunnel                              bool
-	PublicJoinPool                                                           string
-	PublicJoinLimit                                                          int
-	Name, Token, Error, PublishedUntil, Purpose                              string
-	Tags, Models                                                             []string
-	Details                                                                  cluster.PublicListingDetails
-	Listings                                                                 []cluster.PublicListing
+	DirectoryURL                                                      string
+	CanConfigure, DirectorySaved, DirectoryFromInvite, OwnsCluster    bool
+	Navigation                                                        catalogui.Navigation
+	Owner, Configured, AtLimit, Enabled, WithdrawPending, Running     bool
+	CanPublicJoin, HasPublicJoin, ManagedTunnel, DirectoryUnavailable bool
+	PublicJoinPool                                                    string
+	PublicJoinLimit                                                   int
+	Name, Token, Error, PublishedUntil, Purpose, Query, InviteURL     string
+	Tags, Models                                                      []string
+	Details                                                           cluster.PublicListingDetails
+	Listings                                                          []cluster.PublicListing
+}
+
+func (v publicDiscoveryView) SearchURL(purpose string) string {
+	query := url.Values{}
+	if v.Query != "" {
+		query.Set("q", v.Query)
+	}
+	if purpose != "" {
+		query.Set("purpose", purpose)
+	}
+	return (&url.URL{Path: "/discover", RawQuery: query.Encode()}).String()
 }
 
 const publicDirectorySettings = "public-directory-url"
@@ -73,8 +85,111 @@ func (d *devicePortal) publicDiscoveryRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /cluster/discovery", d.admin.protect(http.HandlerFunc(d.changePublicListing)))
 }
 
+// Older owners inherit the portal-wide setting until they save a choice.
+func (d *devicePortal) ownerPublicDirectory(settings *ownerSettings) *meshregistry.Client {
+	if settings == nil || !settings.PublicDirectorySet {
+		return d.publicDirectory
+	}
+	client, _ := meshregistry.NewClient(settings.PublicDirectoryURL)
+	return client
+}
+
+func (d *devicePortal) invitePublicDirectory(author string) (string, error) {
+	settings, err := readOwnerSettings(author)
+	if err != nil {
+		return "", err
+	}
+	return d.ownerPublicDirectory(settings).ShareURL(), nil
+}
+
+func parseOwnerPublicDirectory(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if client, err := meshregistry.NewClient(raw); err == nil && len(raw) <= 2048 && client.ShareURL() != "" {
+		return client.ShareURL(), nil
+	}
+	return "", errors.New("Enter a valid HTTPS discovery directory URL.")
+}
+
+// Keep location changes serialized with renewal and listing publication.
+func (d *devicePortal) updateOwnerPublicDirectory(w http.ResponseWriter, r *http.Request) {
+	d.publicListingMu.Lock()
+	defer d.publicListingMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.owner == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if d.starting || d.stopping || d.provisioning {
+		http.Error(w, "Wait for the cluster to finish its current operation.", http.StatusConflict)
+		return
+	}
+	settings := *d.owner
+	view := d.ownerSettingsView(settings)
+	view.PublicDirectoryURL = strings.TrimSpace(r.PostForm.Get("public_directory_url"))
+	next, err := parseOwnerPublicDirectory(view.PublicDirectoryURL)
+	status := http.StatusUnprocessableEntity
+	current := d.ownerPublicDirectory(&settings)
+	if err == nil && (current.ShareURL() != next || (current != nil) != (next != "")) {
+		listing, readErr := cluster.ReadPublicListingSettings(d.author())
+		switch {
+		case readErr != nil:
+			err, status = errors.New("Could not check the current public listing."), http.StatusInternalServerError
+		case listing.Enabled || listing.WithdrawPending || listing.JoinPolicyLive:
+			err, status = errors.New("Withdraw the current public listing before changing its directory."), http.StatusConflict
+		}
+	}
+	if err != nil {
+		view.Error = err.Error()
+		renderCreatePage(w, r, status, view)
+		return
+	}
+	settings.PublicDirectoryURL, settings.PublicDirectorySet = next, true
+	if err := writeOwnerSettings(d.author(), settings); err != nil {
+		http.Error(w, "Could not save the discovery directory.", http.StatusInternalServerError)
+		return
+	}
+	d.owner = &settings
+	d.wakePublicListing()
+	http.Redirect(w, r, "/create?discovery=saved#invite-settings", http.StatusSeeOther)
+}
+
+// An invite supplies discovery for its joined profile. Device-wide settings,
+// including an explicitly disabled directory, take precedence.
+func (d *devicePortal) discoveryDirectory() (*meshregistry.Client, bool) {
+	d.mu.Lock()
+	owner := d.owner
+	d.mu.Unlock()
+	if owner != nil {
+		return d.ownerPublicDirectory(owner), false
+	}
+	if d.publicDirectory != nil || d.discoveryURLOverride {
+		return d.publicDirectory, false
+	}
+	if _, err := os.Stat(filepath.Join(d.root(), publicDirectorySettings)); !errors.Is(err, os.ErrNotExist) {
+		return nil, false
+	}
+	job, err := enrollment.ReadJob(d.joinState())
+	if err != nil || job.Status.State == enrollment.Rejected {
+		return nil, false
+	}
+	raw, err := job.Invite.DiscoveryURL(job.ClusterID)
+	if err != nil || raw == "" {
+		return nil, false
+	}
+	client, err := meshregistry.NewClient(raw)
+	return client, err == nil
+}
+
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
-	view := publicDiscoveryView{Configured: d.publicDirectory != nil, Tags: cluster.PublicPurposeTags(), Purpose: r.URL.Query().Get("purpose")}
+	directory, fromInvite := d.discoveryDirectory()
+	view := publicDiscoveryView{
+		Configured: directory != nil, DirectoryFromInvite: fromInvite, Tags: cluster.PublicPurposeTags(),
+		Purpose: r.URL.Query().Get("purpose"), Query: strings.TrimSpace(r.URL.Query().Get("q")),
+	}
 	view.CanConfigure = !d.joinOnly && !d.discoveryURLOverride
 	if view.CanConfigure {
 		view.Token = d.token
@@ -84,28 +199,43 @@ func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	d.mu.Lock()
-	view.CanImport = d.owner == nil
+	owner := d.owner != nil
 	d.mu.Unlock()
-	if view.CanImport && d.canJoinPublic {
-		joined, _ := d.hasJoin()
-		view.CanPublicJoin = !joined
+	joined, joinErr := d.hasJoin()
+	view.OwnsCluster = owner
+	view.CanConfigure = view.CanConfigure && !owner && !joined
+	switch {
+	case !d.joinOnly && (owner || joined):
+		view.InviteURL = "/join-worker"
+	case !owner && joinErr == nil && !joined:
+		view.InviteURL = "/enroll"
+	}
+	if !owner && d.canJoinPublic && joinErr == nil && !joined {
+		view.CanPublicJoin = true
 		_, err := os.Stat(filepath.Join(d.dir, "public-join-attempt.json"))
 		view.HasPublicJoin = view.CanPublicJoin && err == nil
 	}
-	if d.publicDirectory != nil {
+	if directory != nil {
 		if view.Purpose != "" && !cluster.ValidPublicPurpose(view.Purpose) {
 			view.Error = "Choose a purpose from the list."
 			renderPublicDiscovery(w, r, http.StatusBadRequest, view)
 			return
 		}
-		items, err := d.publicDirectory.List(r.Context(), view.Purpose)
+		items, err := directory.List(r.Context(), view.Purpose)
 		if err != nil {
-			view.Error = "The public mesh directory is temporarily unavailable."
+			view.DirectoryUnavailable = true
+			view.Error = "Mesh couldn’t reach the public directory. Try again in a moment."
 			renderPublicDiscovery(w, r, http.StatusBadGateway, view)
 			return
 		}
-		view.Listings = items
 		view.AtLimit = len(items) == meshregistry.PageLimit
+		if view.Query != "" {
+			query := strings.ToLower(view.Query)
+			items = slices.DeleteFunc(items, func(item cluster.PublicListing) bool {
+				return !strings.Contains(strings.ToLower(item.Body.Name), query)
+			})
+		}
+		view.Listings = items
 	}
 	renderPublicDiscovery(w, r, http.StatusOK, view)
 }
@@ -134,25 +264,26 @@ func (d *devicePortal) saveDiscoveryURL(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/discover?directory=saved", http.StatusSeeOther)
 }
 
-func (d *devicePortal) publicListingView() (publicDiscoveryView, bool) {
+func (d *devicePortal) publicListingView() (publicDiscoveryView, *meshregistry.Client, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.owner == nil || d.owner.Mode != "public" {
-		return publicDiscoveryView{}, false
+		return publicDiscoveryView{}, nil, false
 	}
+	directory := d.ownerPublicDirectory(d.owner)
 	return publicDiscoveryView{
-		Owner: true, Name: d.owner.Name, Token: d.token, Configured: d.publicDirectory != nil,
+		Owner: true, Name: d.owner.Name, Token: d.token, Configured: directory != nil,
 		Tags: cluster.PublicPurposeTags(), ManagedTunnel: d.owner.ManagedTunnel,
-	}, true
+	}, directory, true
 }
 
 func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Request) {
-	view, ok := d.publicListingView()
+	view, directory, ok := d.publicListingView()
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	if d.publicDirectory == nil {
+	if directory == nil {
 		renderPublicDiscovery(w, r, http.StatusOK, view)
 		return
 	}
@@ -183,7 +314,7 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 	}
 	view.Details, view.Enabled, view.WithdrawPending = settings.PublicListingDetails, settings.Enabled, settings.WithdrawPending
 	_, _, view.Running = d.publicListingEligibility()
-	item, err := d.publicDirectory.Get(r.Context(), desc.Body.ID)
+	item, err := directory.Get(r.Context(), desc.Body.ID)
 	if err == nil {
 		view.PublishedUntil = item.Body.ExpiresAt.Local().Format("02 Jan 2006, 15:04 MST")
 	} else if !errors.Is(err, meshregistry.ErrNotFound) {
@@ -193,8 +324,10 @@ func (d *devicePortal) managePublicListing(w http.ResponseWriter, r *http.Reques
 }
 
 func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Request) {
-	view, ok := d.publicListingView()
-	if !ok || d.publicDirectory == nil {
+	d.publicListingMu.Lock()
+	defer d.publicListingMu.Unlock()
+	view, directory, ok := d.publicListingView()
+	if !ok || directory == nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -235,8 +368,6 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	d.publicListingMu.Lock()
-	defer d.publicListingMu.Unlock()
 	_, public, running := d.publicListingEligibility()
 	if !public {
 		http.NotFound(w, r)
@@ -286,7 +417,7 @@ func (d *devicePortal) changePublicListing(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if withdraw || running {
-		if err := d.sendPublicListing(r.Context(), settings, item); err != nil {
+		if err := d.sendPublicListing(r.Context(), directory, settings, item); err != nil {
 			log.Printf("public mesh listing: %v", err)
 			d.wakePublicListing()
 		}

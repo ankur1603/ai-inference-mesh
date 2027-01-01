@@ -10,13 +10,15 @@ Build the service from the repository root using `docker/mesh-directory/Dockerfi
 
 Save the tenant’s directory URL as a single line in `public-directory-url` inside the portal’s device directory. On macOS the default is `~/Library/Application Support/AI Inference Mesh/device/public-directory-url`. With `MESH_DATA_DIR` set, use `$MESH_DATA_DIR/device/public-directory-url`. With `mesh portal -dir`, use that directory directly. Homebrew upgrades keep this setting with the existing device data.
 
-Use the same directory URL on the owner and browsing devices. Restart Mesh after changing the file and open **Discover meshes** to check it. The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, which takes precedence over the saved URL. To disable discovery for one run, pass `-public-directory=""`; to disable it in the saved configuration, remove or empty the file.
+The owner configures the mesh’s discovery directory in **Create mesh** or **Mesh settings → Invite settings**. The same settings page shows the WireGuard gateway for that mesh. A new invite carries the discovery URL and, for a WireGuard cluster with a configured gateway, the gateway settings and authority. Members import the invite to receive both. Existing invites without a discovery directory still work for enrollment. To move a published mesh to a different directory, withdraw the listing before saving the new URL.
+
+Devices can configure a directory separately to browse before enrolling. Restart Mesh after changing a device-wide URL. The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, followed by the saved device URL and then the active invite’s directory. Pass `-public-directory=""` to disable device-wide discovery for one run or save a blank URL to disable it on the device. Removing the settings file restores invite-based discovery. Older owned meshes inherit the device-wide URL until the owner saves a mesh-specific choice.
 
 ## Publish and discover
 
 1. On the owner device, open the details for a cluster created in **Public** mode and choose **Public directory**. Write a short description, choose mesh purposes, and optionally set a primary purpose for each model. Set whether you are accepting new members by invite and publish any minimum worker resources. Choose **Publish listing** when ready. This enables automatic renewal. Choose **Update listing** to edit the details or **Withdraw listing** to turn discovery off.
-2. On another device, open **Clusters → Discover meshes**. Filter by a purpose such as Coding or Document Q&A. Meshes match if the owner tagged the mesh or one of its models with that purpose. Expand an entry to see its catalog aliases, model tags, worker requirements, and cluster ID. A search shows up to 100 recent matches.
-3. Choose **Join mesh** to check whether the mesh allows a join request. Meshes that use invite-only enrollment continue to accept invites through **Import an invite**.
+2. On another device, open **Meshes → Discover meshes**. Filter by a purpose such as Coding or Document Q&A. Meshes match if the owner tagged the mesh or one of its models with that purpose. Expand an entry to see its catalog aliases, model tags, worker requirements, and cluster ID. A search shows up to 100 recent matches.
+3. Choose **Check how to join** to check whether the mesh allows a join request. Meshes that use invite-only enrollment continue to accept invites through **Import an invite**.
 
 ## Join from discovery
 

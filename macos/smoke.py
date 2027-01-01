@@ -14,6 +14,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("app", type=Path)
 parser.add_argument("--require-wireguard", action="store_true",
                     help="verify the bundled companion and automatic WireGuard setup")
+parser.add_argument("--require-mlx", action="store_true",
+                    help="run a GPU calculation with the bundled Python and MLX")
 args = parser.parse_args()
 app = args.app.resolve(strict=True)
 runtime = app / "Contents/Resources/runtime"
@@ -22,6 +24,13 @@ if args.require_wireguard:
     if not companion.is_file() or not os.access(companion, os.X_OK):
         raise RuntimeError("The app is missing an executable bundled mesh-vpn companion")
     subprocess.run([companion, "bootstrap", "request", "-h"], check=True, capture_output=True)
+if args.require_mlx:
+    subprocess.run([runtime / "python/bin/python3", "-I", "-B", "-c",
+                    "import mlx.core as mx; import mlx_lm; "
+                    "x = mx.arange(16, dtype=mx.float32, stream=mx.gpu); "
+                    "result = mx.sum(x*x, stream=mx.gpu).item(); "
+                    "assert result == 1240, result"], check=True)
+    print("Bundled MLX Metal execution passed")
 with tempfile.TemporaryDirectory() as data:
     env = dict(os.environ, MESH_DATA_DIR=data, PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     env.pop("MESH_RUNTIME_CONFIG", None)

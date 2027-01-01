@@ -1,5 +1,5 @@
 #!/bin/bash
-# Called only by the Homebrew preview. Leave the running worker alone.
+# Called by the Homebrew cask. Leave the running worker alone.
 set -euo pipefail
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1

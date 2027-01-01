@@ -1,4 +1,4 @@
-"""Sign native components inside-out, then seal the app. Run on a disposable CI Mac."""
+"""Sign native components inside-out, then seal the app. Use a Developer ID Application identity."""
 from pathlib import Path
 import subprocess
 import sys
@@ -10,7 +10,8 @@ if not identity.startswith("Developer ID Application: "):
 
 # Mach-O and universal binaries include Python extension modules without
 # executable permission. Exclude static archives and Metal shader data.
-magic = {bytes.fromhex(x) for x in ("cffaedfe", "cefaedfe", "cafebabe", "cafebabf")}
+magic = {bytes.fromhex(x) for x in ("cffaedfe", "cefaedfe", "feedfacf", "feedface",
+                                    "cafebabe", "cafebabf", "bebafeca", "bfbafeca")}
 runtime = app / "Contents/Resources/runtime"
 def sign(path):
     subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp",
@@ -26,9 +27,10 @@ for path in runtime.rglob("*"):
         sign(path)
 
 framework = app / "Contents/Frameworks/Sparkle.framework"
-version = framework / "Versions/B"
-for helper in ("XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "Autoupdate", "Updater.app"):
-    sign(version / helper)
-sign(framework)
+if framework.exists():
+    version = framework / "Versions/B"
+    for helper in ("XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "Autoupdate", "Updater.app"):
+        sign(version / helper)
+    sign(framework)
 sign(app)
 subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)

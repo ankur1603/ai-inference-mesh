@@ -230,6 +230,8 @@ func (p provisioner) install(ctx context.Context, a assignment, root *string) er
 	install = artifact.WithDownloadLimit(install, limit)
 	if p.cacheOnly != nil && p.cacheOnly(a.stage()) {
 		install = artifact.WithVerifiedCacheOnly(install)
+	} else if p.rank == -1 && a.peers == 0 {
+		install = artifact.WithStageCoverageRepair(install)
 	}
 	install, transferred := telemetry.CountStageTransfer(install, func(bytes, expected, reused int64) {
 		stageDecision(ctx, a.stage(), telemetry.StageDecision{Action: "downloading", TransferBytes: bytes, ExpectedBytes: expected, ReusedBytes: reused})

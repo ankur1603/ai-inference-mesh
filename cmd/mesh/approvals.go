@@ -36,6 +36,14 @@ type approvalRef struct {
 
 type approvalRow struct {
 	Name, Detail, Key, Value, Label string
+	Expires                         time.Time
+}
+
+func (r approvalRow) Deadline() string {
+	if r.Expires.IsZero() {
+		return ""
+	}
+	return r.Expires.Local().Format("2 Jan 15:04 MST")
 }
 
 type approvalGroup struct {
@@ -104,7 +112,7 @@ func (d *devicePortal) withApprovalIssuer(ctx context.Context, row membershipRow
 		}
 	}
 	issuer, _, _, _, release, err := openIssuerState(ctx, enrollmentConfig{
-		seeds:  seeds,
+		seeds: seeds, publicDirectory: func() (string, error) { return d.invitePublicDirectory(inactive.author()) },
 		author: inactive.author(), managedDir: managed,
 		endpoint: "https://" + net.JoinHostPort(settings.IP, strconv.Itoa(port)),
 		mode:     settings.Mode, wireGuard: settings.WireGuard,
@@ -128,20 +136,26 @@ func (d *devicePortal) ownerApprovalProfiles() []membershipRow {
 	})
 }
 
-func (d *devicePortal) publicApprovalRequests(ctx context.Context, row membershipRow) ([]meshregistry.JoinRecord, error) {
-	if d.publicDirectory == nil {
-		return nil, nil
-	}
+func (d *devicePortal) publicApprovalRequests(ctx context.Context, row membershipRow) ([]meshregistry.JoinRecord, *meshregistry.Client, error) {
 	author := filepath.Join(row.dir, "owner")
 	s, err := cluster.ReadPublicListingSettings(author)
 	if err != nil || !s.Enabled || !s.DirectoryJoin {
-		return nil, nil
+		return nil, nil, nil
+	}
+	owner, err := readOwnerSettings(author)
+	if err != nil {
+		return nil, nil, err
+	}
+	directory := d.ownerPublicDirectory(owner)
+	if directory == nil {
+		return nil, nil, nil
 	}
 	cmd, err := cluster.SignPublicJoinCommand(author, "list", "", cluster.PublicJoinReply{}, false, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return d.publicDirectory.OwnerJoins(ctx, cmd)
+	requests, err := directory.OwnerJoins(ctx, cmd)
+	return requests, directory, err
 }
 
 func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []approvalGroup {
@@ -166,7 +180,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 				if entry.RequesterTicket != "" {
 					detail = "Requester enrollment"
 				}
-				group.Rows = append(group.Rows, approvalRow{Name: entry.Request.Name, Detail: detail,
+				group.Rows = append(group.Rows, approvalRow{Name: entry.Request.Name, Detail: detail, Expires: entry.ApprovalDeadline(),
 					Value: approvalValue(approvalRef{Profile: row.Key, Kind: kind, ID: entry.ID}), Label: "Approve"})
 			}
 			tunnels := issuer.Tunnels(check, true)
@@ -174,17 +188,15 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 				if !tunnel.Pending && !tunnel.Retry {
 					continue
 				}
-				// A saved decision can only be delivered after the owner tunnel is
-				// available. Keep it out of the actionable count while inactive.
-				if tunnel.Retry && !active {
-					group.Notice = "An approved WireGuard invitation is waiting for its owner tunnel to resume."
-					continue
-				}
 				label := "Approve Mesh and WireGuard"
 				if tunnel.Retry {
 					label = "Finish grant delivery"
 				}
-				group.Rows = append(group.Rows, approvalRow{Name: tunnel.Label, Detail: "WireGuard enrollment · " + tunnel.Address, Key: tunnel.Key,
+				detail := "WireGuard enrollment · " + tunnel.Address
+				if !active {
+					detail += " · Owner tunnel stays stopped"
+				}
+				group.Rows = append(group.Rows, approvalRow{Name: tunnel.Label, Detail: detail, Key: tunnel.Key, Expires: tunnel.Expires,
 					Value: approvalValue(approvalRef{Profile: row.Key, Kind: "tunnel", ID: tunnel.ID, Public: tunnel.Key, Wire: tunnel.WireKey}), Label: label})
 			}
 			return nil
@@ -192,7 +204,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 		if err != nil {
 			group.Notice = "Could not check enrollment for this mesh. Refresh to retry."
 		}
-		public, publicErr := d.publicApprovalRequests(check, row)
+		public, _, publicErr := d.publicApprovalRequests(check, row)
 		if publicErr != nil {
 			group.Notice = "Could not check public join requests. Refresh to retry."
 		}
@@ -200,7 +212,7 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 			if item.Reply.Decision != "" || item.Request.Verify(time.Now()) != nil {
 				continue
 			}
-			group.Rows = append(group.Rows, approvalRow{Name: item.Request.Name, Detail: "Public directory request",
+			group.Rows = append(group.Rows, approvalRow{Name: item.Request.Name, Detail: "Public directory request", Expires: item.Request.ExpiresAt,
 				Value: approvalValue(approvalRef{Profile: row.Key, Kind: "public", ID: item.Request.ID}), Label: "Approve"})
 		}
 		cancel()
@@ -255,7 +267,7 @@ func (d *devicePortal) decideApproval(ctx context.Context, ref approvalRef, appr
 			return issuer.Decide(ref.ID, approve)
 		case "tunnel":
 			if approve && !active {
-				return issuer.QueueTunnelApproval(ctx, ref.ID, ref.Public, ref.Wire)
+				return issuer.DecideSavedTunnel(ctx, ref.ID, ref.Public, ref.Wire)
 			}
 			return issuer.DecideTunnel(ctx, ref.ID, ref.Public, ref.Wire, approve)
 		default:
@@ -265,7 +277,7 @@ func (d *devicePortal) decideApproval(ctx context.Context, ref approvalRef, appr
 }
 
 func (d *devicePortal) decidePublicApproval(ctx context.Context, row membershipRow, id string, approve bool) error {
-	requests, err := d.publicApprovalRequests(ctx, row)
+	requests, directory, err := d.publicApprovalRequests(ctx, row)
 	if err != nil {
 		return err
 	}
@@ -293,7 +305,7 @@ func (d *devicePortal) decidePublicApproval(ctx context.Context, row membershipR
 	if err != nil {
 		return err
 	}
-	return d.publicDirectory.OwnerJoinDecision(ctx, cmd)
+	return directory.OwnerJoinDecision(ctx, cmd)
 }
 
 func (d *devicePortal) serveApprovalCount(w http.ResponseWriter, _ *http.Request) {
