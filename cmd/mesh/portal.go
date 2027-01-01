@@ -167,10 +167,11 @@ var meshHomeHTML string
 var meshHome = template.Must(catalogui.ParseDevicePage(template.New("home"), meshHomeHTML))
 
 type meshHomeView struct {
+	Memberships                                                                          []membershipRow
 	Navigation                                                                           catalogui.Navigation
-	Discover, PublicListing                                                              bool
+	Discover, PublicListing, ConfirmCreate, ShowLauncher                                 bool
 	Cluster, State, Detail, Error, Role, CreateURL, JoinURL, Action, Token, ManagedError string
-	Join, Members, Status, Editor, Network, Transitioning, Details, JoiningWorker        bool
+	Join, Members, Status, Editor, Network, Transitioning, Details                       bool
 	Managed                                                                              managedClusterList
 	Saved                                                                                *managedClusterDetails
 	Tools                                                                                clusterToolLinks

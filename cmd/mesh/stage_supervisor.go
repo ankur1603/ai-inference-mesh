@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -93,7 +92,6 @@ type stageSupervisor struct {
 	checking       bool
 	offer          placement.WorkerOffer
 	nextTry        time.Time
-	lastCacheTrim  time.Time
 	lastCacheOffer time.Time
 	lastColdScan   time.Time
 	workers        sync.WaitGroup
@@ -112,6 +110,8 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 	if err != nil {
 		return err
 	}
+	p.nativeEndpoints = p.middleOnly && w.supportsNativeEndpoints(ctx)
+	p.nativeQ8 = p.nativeEndpoints && w.supportsNativeQ8(ctx)
 	p.hybridText = w.supportsHybrid(ctx)
 	p.qwenMoE = w.supportsQwenMoE(ctx)
 	s := &stageSupervisor{worker: w, plan: p, control: control, host: host, limit: limit, budget: p.weights, idle: idle,
@@ -261,7 +261,6 @@ func (s *stageSupervisor) reconcile(ctx context.Context) {
 		}
 	}
 	s.enforceStageLimit(ctx)
-	s.trimCacheIfNeeded()
 	if time.Since(s.lastCacheOffer) >= 30*time.Second {
 		s.lastCacheOffer = time.Now()
 		used, _, _, err := artifact.StageCacheDisk(s.plan.cache)
@@ -375,7 +374,13 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 		}
 		if a.hub != nil && (a.hub.Hybrid != nil || p.middleOnly) {
 			weights, state := a.memoryInputs()
-			if memory, _ := placement.StageCost(p.middleOnly, weights, state); memory > p.weights {
+			memory, _ := placement.StageCost(p.middleOnly, weights, state)
+			if p.nativeQ8 {
+				// Actual Q8 size and KV are reserved after conversion.
+				// Avoid rejecting a cached stage on a source-byte estimate.
+				memory = 0
+			}
+			if memory > p.weights {
 				return false
 			}
 		}
@@ -400,26 +405,16 @@ func protectActiveCache(policy artifact.CachePolicy, active map[discovery.Stage]
 	if policy == nil {
 		return nil
 	}
-	return func(digest string, remove func() error) (bool, error) {
-		for _, item := range active {
+	return func(digest string, rank int) bool {
+		for id, item := range active {
+			if id.Rank != rank {
+				continue
+			}
 			if model := item.prepared.model; model.Bundle == digest || model.ArtifactHash == digest {
-				return false, nil
+				return false
 			}
 		}
-		return policy(digest, remove)
-	}
-}
-
-func (s *stageSupervisor) trimCacheIfNeeded() {
-	if s.plan.cachePolicy == nil || s.selecting != nil || time.Since(s.lastCacheTrim) < time.Minute {
-		return
-	}
-	s.lastCacheTrim = time.Now()
-	err := artifact.TrimStageCache(s.plan.cache, s.plan.disk, protectActiveCache(s.plan.cachePolicy, s.active))
-	if errors.Is(err, artifact.ErrCacheFull) && s.plan.cacheHealth != nil {
-		s.plan.cacheHealth(err)
-	} else if err != nil {
-		log.Printf("trim model cache: %v", err)
+		return policy(digest, rank)
 	}
 }
 
@@ -499,7 +494,7 @@ func (l *budgetLease) Close() (err error) {
 
 func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *managedStage) error {
 	prepared := stage.prepared
-	lease, slots, err := reserveStage(ctx, &prepared, worker.backend, func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
+	reserve := func(ctx context.Context, bytes, disk int64) (io.Closer, error) {
 		for {
 			used := s.used.Load()
 			if bytes > s.budget-used {
@@ -515,7 +510,11 @@ func (s *stageSupervisor) serve(ctx context.Context, worker stageWorker, stage *
 			return nil, err
 		}
 		return &budgetLease{Closer: file, release: func() { s.used.Add(-bytes) }}, nil
-	})
+	}
+	if err := worker.prepareNativeQ8(ctx, &prepared, reserve); err != nil {
+		return err
+	}
+	lease, slots, err := reserveStage(ctx, &prepared, worker.backend, reserve)
 	if err != nil {
 		return err
 	}
@@ -612,7 +611,7 @@ func (s *stageSupervisor) reconcileEvicted(ctx context.Context, catalog cluster.
 			digest = model.ArtifactHash
 		}
 		for rank := range model.Stages {
-			if s.plan.middleOnly && (rank == 0 || rank == model.Stages-1) {
+			if s.plan.middleOnly && (!s.plan.nativeEndpoints || model.HubRepo == "") && (rank == 0 || rank == model.Stages-1) {
 				continue
 			}
 			id := discovery.Stage{Model: model.Alias, Bundle: model.Bundle, Rank: rank}

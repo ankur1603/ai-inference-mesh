@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model cache · AI Inference Mesh</title>
+  {{template "device-styles"}}
+</head>
+<body>
+  {{template "shell" .Navigation}}
+  <main id="main" class="stack">
+    <header class="heading">
+      <div><h1>Model cache</h1><p>Stage files on this device</p></div>
+      <a class="button secondary" href="/model-cache">Refresh</a>
+    </header>
+    <p>Mesh keeps unused stages for reuse. When a download needs space, Mesh clears interrupted transfers first, then the least recently used stages. Stages in use stay protected.</p>
+    <p class="hint">If a download would complete a model in this cache, Mesh removes the least recently used eligible stage of that model or blocks the download.</p>
+    {{range .Caches}}
+    <section class="stack">
+      <header class="section-heading"><h2>{{.Name}}</h2>{{if not .Problem}}<strong>{{size .Total}} on disk</strong>{{end}}</header>
+      {{if .Problem}}<p role="status">{{.Problem}}</p>{{else}}
+      {{range .Complete}}<p class="notice" role="alert">This cache contains directories for every stage of {{.}}. Clear unused cache to remove inactive stages. File integrity has not been verified.</p>{{end}}
+      <div class="action-grid">
+        <section class="action-card"><h3>In use</h3><strong>{{size .Active}}</strong><p>Loading, serving or finishing requests</p></section>
+        <section class="action-card"><h3>Reclaimable</h3><strong>{{size .Reclaimable}}</strong><p>{{size .Unused}} unused · {{size .Interrupted}} interrupted</p></section>
+        <section class="action-card"><h3>Other files</h3><strong>{{size .Other}}</strong><p>Runtime scratch and files left untouched by cleanup</p></section>
+      </div>
+      {{if .Entries}}
+      <div class="table-scroll"><table aria-label="{{.Name}} cached stages">
+        <thead><tr><th>Model</th><th>Stage</th><th>Layers</th><th>State</th><th>Size</th></tr></thead>
+        <tbody>{{range .Entries}}<tr><th scope="row">{{.Model}}</th><td>{{.Rank}}</td><td>{{.Layers}}</td><td>{{.State}}</td><td>{{size .Bytes}}</td></tr>{{end}}</tbody>
+      </table></div>
+      {{else}}<p>No cached stages.</p>{{end}}
+      <form method="post" action="/model-cache" class="stack">
+        <input type="hidden" name="token" value="{{$.Token}}">
+        <input type="hidden" name="cache" value="{{.ID}}">
+        {{if .Reclaimable}}<details class="details">
+          <summary>Clear unused cache</summary>
+          <p>This removes all currently unused stages and interrupted downloads in this cache. Mesh checks again for active stages before deleting files.</p>
+          <button name="action" value="clear">Confirm cleanup</button>
+        </details>{{end}}
+      </form>
+      {{end}}
+    </section>
+    {{else}}<p>No managed model caches on this device yet.</p>{{end}}
+  </main>
+</body>
+</html>

@@ -45,7 +45,7 @@ func (v *CreateView) ReadResources(form url.Values) (enrollment.WorkerResources,
 	v.Resources = resourceView{Runtimes: v.Resources.Runtimes, OptionalCompute: true, Compute: form.Get("compute") == "on",
 		MemoryPreset: form.Get("memory_preset"), CPUPreset: form.Get("cpu_preset"), DiskInput: form.Get("disk"),
 		WeightsInput: form.Get("weights"), CPUInput: form.Get("cpu_threads")}
-	resources, err := parseWorkerResources(modelMemoryOptions(hostinfo.PhysicalMemory()), cpuOptions(runtime.NumCPU()), form, v.Resources.Compute, true)
+	resources, err := parseWorkerResources(modelMemoryOptions(hostinfo.PhysicalMemory()), cpuOptions(runtime.NumCPU()), form, v.Resources.Compute)
 	if err == nil && v.Resources.Compute {
 		resources.Runtime, err = v.Resources.Runtimes.preference(form.Get("runtime"))
 	}

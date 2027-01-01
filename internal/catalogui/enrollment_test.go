@@ -43,7 +43,7 @@ func TestCPUThreadOptions(t *testing.T) {
 		want           int
 		wantError      bool
 	}{
-		{name: "default is light", available: 11, want: 2},
+		{name: "default is half", available: 11, want: 5},
 		{name: "explicit light", available: 11, preset: "light", want: 2},
 		{name: "more compute", available: 11, preset: "more", want: 5},
 		{name: "minimum of one", available: 1, preset: "light", want: 1},

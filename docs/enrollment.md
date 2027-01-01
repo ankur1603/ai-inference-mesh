@@ -2,6 +2,18 @@
 
 Install a runtime on devices that will run model stages.
 
+## Join another cluster from the device portal
+
+The desktop portal remembers multiple meshes and selects one at a time. Existing profiles keep their files. On restart, the portal opens the last selected mesh. With no previous selection, it opens the original profile.
+
+1. Use **Clusters → Join cluster** and import the next signed invitation. Choose **Save mesh**. This step keeps the current connection open.
+2. Before the invitation expires, choose **Switch mesh** beside the saved name and confirm. Enrollment begins when you switch. Check approval under **View enrollment**.
+3. Switch back from **Clusters** to reuse the previous identity, settings and cached layers. Each profile has its own disk budget. Inactive caches still occupy disk space.
+
+Switching waits for open portal requests and gives the worker up to 90 seconds to drain. If it stays busy, try again later. The local API address stays the same during a switch. New requests after the switch go to the selected mesh, so pause any automated clients first. The selected mesh can still be pending approval, stopped or waiting for its tunnel.
+
+When an owner switches away, this device stops handling approvals and grant renewals for that mesh. Switching can prompt for administrator permission to stop or resume Mesh-managed VPN services. Manage external VPN clients separately. The optional development launcher and standalone daemons run independently of the desktop selection.
+
 ## Check local runtimes before enrollment
 
 Run `mesh runtimes` for a local JSON report. Use `mesh runtimes -cache PATH` to measure free space on the intended cache volume. This runs local dependency checks without joining a cluster, installing software or fetching model weights.
@@ -72,11 +84,11 @@ mesh cluster join-portal -dir ./node-state
 .\mesh.exe cluster join-portal -dir .\node-state
 ```
 
-Open [Join a cluster](http://127.0.0.1:8086/enroll), upload the invite, enter the cluster ID, and choose a node name and resource budgets. The form shows the logical CPUs available on the joining device and how many inference threads each option offers. **Light** defaults to 25% of logical CPUs and **More compute** uses 50%, both rounded down with a minimum of one thread. **Custom** accepts any whole number from one to the number of logical CPUs. These settings control llama.cpp inference threads.
+Open [Join a cluster](http://127.0.0.1:8086/enroll), upload the invite, enter the cluster ID, and choose a node name and resource budgets. The form shows the logical CPUs available on the joining device and how many inference threads each option offers. **More compute** defaults to 50% of logical CPUs and **Light** uses 25%, both rounded down with a minimum of one thread. **Custom** accepts any whole number from one to the number of logical CPUs. These settings control llama.cpp inference threads.
 
 The model cache defaults to **32 GiB**. Adjust the limit to the size of the models you expect to cache and the drive's free space. Mesh uses the space as it downloads models.
 
-The memory selector shows detected RAM. **Light** offers 25% of RAM for model weights, **More compute** offers 50%, and **Custom** takes a model-weight limit in MiB. Every new member joins with worker and requester roles. The join form suggests **Light** when it detects RAM. Choose a budget that fits your device. Use **View enrollment → Save worker resources** to change the budgets on an approved device while keeping its membership. A CPU-only change updates a running MLX worker's stage limit and lets any excess stages finish their sessions before unloading. Changing memory or disk limits, or changing llama.cpp CPU threads, restarts the worker. The memory budget limits the model weight file size. The runtime and KV cache need additional RAM, and the disk budget must accommodate the downloaded model.
+The memory selector shows detected RAM. **Light** offers 25% of RAM for model weights, **More compute** offers 50%, and **Custom** takes a model-weight limit in MiB. Every new member joins with worker and requester roles. The join form defaults to **More compute** when it detects RAM. Choose a budget that fits your device. Use **View enrollment → Save worker resources** to change the budgets on an approved device while keeping its membership. A CPU-only change updates a running MLX worker's stage limit and lets any excess stages finish their sessions before unloading. Changing memory or disk limits, or changing llama.cpp CPU threads, restarts the worker. The memory budget limits the model weight file size. The runtime and KV cache need additional RAM, and the disk budget must accommodate the downloaded model.
 
 The owner’s **Members and invites** page shows one row per device. Its worker table refreshes while the page is open and shows reachability, the latest model-weight and cache limits, and the CPU budget. For a device that supplies no current offer, the table labels the original enrollment budgets separately.
 

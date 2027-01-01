@@ -21,11 +21,12 @@ type workerServing struct {
 }
 
 type stageControl struct {
-	marker string
-	mu     sync.Mutex
-	view   workerServing
-	change chan struct{}
-	cpu    int
+	switching bool
+	marker    string
+	mu        sync.Mutex
+	view      workerServing
+	change    chan struct{}
+	cpu       int
 }
 
 func openStageControl(dir string) (*stageControl, error) {
@@ -40,7 +41,9 @@ func openStageControl(dir string) (*stageControl, error) {
 func (c *stageControl) snapshot() workerServing {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.view
+	view := c.view
+	view.Paused = view.Paused || c.switching
+	return view
 }
 
 func (c *stageControl) assignments(value []workerAssignment) {

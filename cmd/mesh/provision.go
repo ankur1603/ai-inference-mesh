@@ -22,29 +22,31 @@ import (
 )
 
 type provisioner struct {
-	native      *installedRuntime // Optional preferred middle adapter alongside MLX.
-	hybridText  bool
-	qwenMoE     bool
-	store       *cluster.Store
-	node        *discovery.Node
-	cache       string
-	disk        int64
-	download    int64
-	adaptive    bool
-	weights     int64
-	alias       string
-	rank        int
-	middleOnly  bool
-	hubRevision uint64
-	hubPlans    map[string]artifact.HubPlan
-	retry       map[discovery.Stage]time.Time
-	cachePolicy artifact.CachePolicy
-	cacheHealth func(error)
-	once        bool
-	exclude     func(discovery.Stage) bool
-	demand      func(discovery.Stage) bool
-	cacheOnly   func(discovery.Stage) bool
-	accept      func(assignment) bool
+	native          *installedRuntime // Optional preferred middle adapter alongside MLX.
+	hybridText      bool
+	qwenMoE         bool
+	store           *cluster.Store
+	node            *discovery.Node
+	cache           string
+	disk            int64
+	download        int64
+	adaptive        bool
+	weights         int64
+	alias           string
+	rank            int
+	middleOnly      bool
+	nativeEndpoints bool
+	nativeQ8        bool
+	hubRevision     uint64
+	hubPlans        map[string]artifact.HubPlan
+	retry           map[discovery.Stage]time.Time
+	cachePolicy     artifact.CachePolicy
+	cacheHealth     func(error)
+	once            bool
+	exclude         func(discovery.Stage) bool
+	demand          func(discovery.Stage) bool
+	cacheOnly       func(discovery.Stage) bool
+	accept          func(assignment) bool
 }
 
 var errNoAssignment = errors.New("no eligible stage assignment")
@@ -66,6 +68,8 @@ func (a assignment) stage() discovery.Stage {
 }
 
 type provisionedStage struct {
+	nativeQ8            bool
+	nativeGGUF          artifact.NativeQ8Stage
 	native              *installedRuntime
 	cacheDir            string
 	cacheBudget         int64
@@ -127,6 +131,11 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 					disk = 0
 				}
 				memory, scratch := placement.StageCost(p.middleOnly || choice.native != nil, weights, kv)
+				if p.nativeQ8 {
+					// The converted output is reserved separately against the
+					// managed cache after the source has been installed.
+					memory, scratch = placement.Memory(weights, 0, 0), 0
+				}
 				lease, budgetErr = host.ReserveInstall(ctx, memory, disk+scratch, p.cache)
 				if budgetErr == nil {
 					budgetErr = p.install(ctx, choice, &root)
@@ -150,7 +159,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 					}
 					telemetry.Placement(ctx, telemetry.PlacementLoading)
 					prepared := provisionedStage{native: choice.native, root: root, stage: choice.stage(), claim: claim, model: choice.model,
-						cacheDir: p.cache, cacheBudget: p.disk}
+						cacheDir: p.cache, cacheBudget: p.disk, nativeQ8: p.nativeQ8}
 					if choice.hub != nil {
 						prepared.selectedWeightBytes = weights
 						prepared.hybrid = choice.hub.Hybrid
@@ -328,7 +337,7 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_artifact"})
 					continue
 				}
-				if p.middleOnly && !plan.NativeMiddle(rank) {
+				if p.middleOnly && !plan.NativeStage(rank, p.nativeEndpoints) {
 					stageDecision(ctx, (assignment{model: model, rank: rank}).stage(), telemetry.StageDecision{Action: "skipped", Reason: "incompatible_backend"})
 					continue
 				}

@@ -122,7 +122,12 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 	// Native runtimes currently allocate fixed-size context pools.
 	sessionKV := layers * kvPerToken * int64(tokens)
 	memory, disk := placement.StageCost(true, weights, sessionKV)
-	if backend != "llama.cpp" {
+	if prepared.nativeQ8 {
+		if backend != "llama.cpp" || prepared.nativeGGUF.Path == "" || prepared.nativeGGUF.Bytes <= 0 {
+			return nil, 0, errors.New("verified quantized GGUF required for native stage")
+		}
+		memory, disk = placement.NativeQ8ResidentCost(prepared.nativeGGUF.Bytes, sessionKV), 0
+	} else if backend != "llama.cpp" {
 		disk = 0
 	}
 	extra := placement.Memory(0, sessionKV*2, 0)

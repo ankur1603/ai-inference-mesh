@@ -44,7 +44,7 @@ func Install(ctx context.Context, cache, source, indexHash string, index Index, 
 	}
 	needed, _ := index.Sizes(rank)
 	payload := needed - int64(len(index.raw))
-	return cacheStage(ctx, cache, indexHash, rank, needed, budget, payload, false, policy, func(path string) error {
+	return cacheStage(ctx, cache, indexHash, rank, needed, budget, payload, false, policy, len(index.Stages), "", index.Bundle.Hash, func(path string) error {
 		return verifyInstall(path, index, rank)
 	}, func(temp string, _ int64) error {
 		telemetry.ArtifactStart(ctx, payload)
@@ -83,7 +83,7 @@ func WithVerifiedCacheOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, verifiedCacheOnlyKey{}, true)
 }
 
-func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget, payload int64, resumable bool, policy []CachePolicy,
+func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget, payload int64, resumable bool, policy []CachePolicy, count int, repo, bundle string,
 	verify func(string) error, prepare func(string, int64) error) (string, error) {
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		return "", err
@@ -96,6 +96,18 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if err := filelock.Acquire(ctx, lock); err != nil {
 		return "", err
 	}
+	var incoming *incomingStage
+	var evict CachePolicy
+	if len(policy) > 0 && policy[0] != nil {
+		evict = policy[0]
+		incoming = &incomingStage{key: key, repo: repo, bundle: bundle, rank: rank, count: count}
+	}
+	checkHit := func() error {
+		if incoming == nil {
+			return nil
+		}
+		return incoming.checkHit(cache)
+	}
 	if ctx.Value(verifiedCacheOnlyKey{}) == true {
 		if needed > budget {
 			return "", errors.New("stage exceeds the artifact cache disk budget")
@@ -104,6 +116,9 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 		target := filepath.Join(cache, key+"-"+stageDir(rank))
 		if err := verify(target); err != nil {
 			return "", fmt.Errorf("verified stage cache required: %w", err)
+		}
+		if err := checkHit(); err != nil {
+			return "", err
 		}
 		telemetry.ArtifactStart(ctx, 0)
 		telemetry.Event(ctx, "placement.cache_hit", telemetry.Int("rank", rank))
@@ -134,6 +149,9 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 	if statErr == nil {
 		telemetry.Placement(ctx, telemetry.PlacementVerifying)
 		if err := verify(target); err == nil {
+			if err := checkHit(); err != nil {
+				return "", err
+			}
 			clearStageEvicted(cache, filepath.Base(target))
 			if resumable {
 				_ = os.RemoveAll(filepath.Join(cache, resumeName))
@@ -178,11 +196,7 @@ func cacheStage(ctx context.Context, cache, key string, rank int, needed, budget
 			return "", err
 		}
 	}
-	var evict CachePolicy
-	if len(policy) != 0 {
-		evict = policy[0]
-	}
-	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName, key)
+	available, err := fitCacheExcluding(cache, needed, budget, true, evict, resumeName, incoming)
 	if err != nil {
 		return "", err
 	}

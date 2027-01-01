@@ -50,21 +50,19 @@ func PinStage(ctx context.Context, root string) (*os.File, error) {
 	return pin, nil
 }
 
-// TouchStage records actual use, with at most one timestamp update per minute.
+// TouchStage records each session that used the stage. Cache inspection and
+// idle time must not promote it in the eviction order.
 func TouchStage(root string) error {
 	path := filepath.Join(root, stageLastUsed)
-	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < time.Minute {
-		return nil
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); !os.IsNotExist(err) {
+		return err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0600)
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	now := time.Now()
-	return os.Chtimes(path, now, now)
+	return f.Close()
 }
 
 // StageEvicted is true when this worker reclaimed the cached stage and it

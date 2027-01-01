@@ -55,6 +55,9 @@ type ownerSettings struct {
 }
 
 type devicePortal struct {
+	discoveryURLOverride                bool
+	saveMu                              sync.Mutex
+	profileRoot                         string
 	publicDirectory                     *meshregistry.Client
 	publicListingMu                     sync.Mutex
 	publicJoinMu                        sync.Mutex
@@ -220,81 +223,75 @@ func runDevicePortal(args []string) error {
 	if *mlxScript != "" {
 		rt.Script = *mlxScript
 	}
-	d := &devicePortal{publicDirectory: publicDirectory, publicListingWake: make(chan struct{}, 1), ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: *dir, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
-		discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
-		joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
-	d.runtimeOptions = runtimeOptions(ctx, rt)
-	d.owner, err = readOwnerSettings(d.author())
-	if err == nil {
-		if d.joinOnly {
-			return errors.New("container worker mode requires a device directory without an owner profile")
-		}
-		if !d.owner.Stopped {
-			d.startOwner()
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	go d.retryOwnerTunnel()
-	go d.renewOwner()
-	listingDone := make(chan struct{})
-	go func() {
-		defer close(listingDone)
-		d.maintainPublicListing()
-	}()
-	defer func() {
-		stop()
-		<-listingDone
-		d.mu.Lock()
-		done := d.done
-		d.mu.Unlock()
-		if done != nil {
-			<-done
-		}
-	}()
-
+	var managed *managedClusters
+	var managedUnavailable bool
 	script := *launcher
-	if script == "" && defaultDevice && !d.joinOnly && runtime.GOOS != "windows" {
+	if script == "" && defaultDevice && containerQUIC == "" && runtime.GOOS != "windows" {
 		if info, err := os.Stat(defaultManagedLauncher); err == nil && info.Mode().IsRegular() {
 			script = defaultManagedLauncher
 		}
 	}
 	if script != "" {
-		d.managed, err = openManagedClusters(ctx, rt.Python, script)
+		managed, err = openManagedClusters(ctx, rt.Python, script)
 		if err != nil {
-			d.managedUnavailable = true
+			managedUnavailable = true
 			log.Printf("saved clusters unavailable: %v", err)
 		} else {
-			defer d.managed.close()
+			defer managed.close()
 		}
 	}
 
-	var join, manualJoin http.Handler
-	if d.owner == nil {
-		var tunnel *wgservice.Companion
-		if !d.joinOnly {
-			tunnel, err = wgservice.Open(*wireGuardCompanion)
-			if err != nil {
-				return fmt.Errorf("open WireGuard companion: %w", err)
-			}
-		}
-		d.canJoinPublic = tunnel != nil
-		var closeJoin func()
-		join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime, runtimeOptions: d.runtimeOptions,
-			advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost, tunnel: tunnel})
-		if err != nil {
-			return err
-		}
-		defer closeJoin()
-		manualJoin = catalogui.JoinPortal(d.joinState())
+	options := runtimeOptions(ctx, rt)
+	switcher := &meshSwitcher{ctx: ctx, root: *dir}
+	switcher.makePortal = func(ctx context.Context, profile string) *devicePortal {
+		d := &devicePortal{publicDirectory: publicDirectory, publicListingWake: make(chan struct{}, 1), ownerCompanion: *wireGuardCompanion, ctx: ctx, dir: profile, profileRoot: *dir, managed: managed, managedUnavailable: managedUnavailable, token: rand.Text(), stageRuntime: rt, metrics: *metrics, metricsHost: *metricsHost,
+			discoveryPort: *dhtPort, enrollPort: *enrollPort, peerPort: *peerPort, admin: admin,
+			joinOnly: containerQUIC != "", serveRelay: *serveRelay, nodeLogs: nodeLogs}
+		d.runtimeOptions = options
+		d.discoveryURLOverride = directoryOverride
+		return d
 	}
-	if *openBrowser && !d.joinOnly {
+	switcher.open = func(d *devicePortal) (http.Handler, func(), error) {
+		ctx := d.ctx
+		var err error
+		cleanup := func() {}
+		var join, manualJoin http.Handler
+		if d.owner == nil {
+			var tunnel *wgservice.Companion
+			if !d.joinOnly {
+				tunnel, err = wgservice.Open(*wireGuardCompanion)
+				if err != nil {
+					return nil, nil, fmt.Errorf("open WireGuard companion: %w", err)
+				}
+			}
+			d.canJoinPublic = tunnel != nil
+			var closeJoin func()
+			var clusterID string
+			if filepath.Dir(d.dir) == filepath.Join(d.root(), "memberships") {
+				clusterID = filepath.Base(d.dir)
+			}
+			join, closeJoin, err = openJoin(ctx, joinOptions{dir: d.joinState(), clusterID: clusterID, connected: d.pages.attach, wan: *wan, stageRuntime: d.stageRuntime, runtimeOptions: d.runtimeOptions,
+				advertiseQUIC: containerQUIC, quicPort: containerPort, metrics: d.metrics, metricsHost: d.metricsHost, tunnel: tunnel})
+			if err != nil {
+				return nil, nil, err
+			}
+			cleanup = closeJoin
+			manualJoin = catalogui.JoinPortal(d.joinState())
+		}
+
+		return d.routes(join, manualJoin), cleanup, nil
+	}
+	if err := switcher.restore(containerQUIC != ""); err != nil {
+		return err
+	}
+	defer func() { switcher.mu.Lock(); defer switcher.mu.Unlock(); switcher.close() }()
+	if *openBrowser && containerQUIC == "" {
 		openWindowsDashboard(listener.Addr().String())
 	}
 	if *printPort {
 		fmt.Println(listener.Addr().(*net.TCPAddr).Port)
 	}
-	return serveBoundHTTP(ctx, listener, label, "/", d.routes(join, manualJoin), nil)
+	return serveBoundHTTP(ctx, listener, label, "/", switcher, nil)
 }
 
 func (d *devicePortal) author() string    { return filepath.Join(d.dir, "owner") }

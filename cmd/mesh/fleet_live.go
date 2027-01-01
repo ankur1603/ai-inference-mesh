@@ -50,7 +50,7 @@ func fleetTargets(providers []discovery.CapacityProvider) ([]placement.FleetWork
 		if o.Name != "" {
 			names[o.Host] = o.Name
 		}
-		if o.Fleet == nil || o.MiddleOnly() {
+		if o.Fleet == nil || o.Native() {
 			continue
 		}
 		next := *o.Fleet
@@ -212,7 +212,7 @@ func fleetStageChoices(asset assignment, offers []discovery.CapacityProvider, ca
 	targets := make(map[string]string)
 	for _, provider := range offers {
 		offer := provider.Offer
-		if offer.Fleet == nil || offer.MiddleOnly() || offer.Host == occupant ||
+		if offer.Fleet == nil || offer.Native() || offer.Host == occupant ||
 			resident[fleetTarget{stage, offer.Host}] || weight > offer.Weights ||
 			(asset.hub != nil && asset.hub.RuntimeBlocker(offer) != "") {
 			continue

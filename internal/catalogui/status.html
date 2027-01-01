@@ -24,7 +24,7 @@
     {{range .Stages}}<p>{{.Model}} · Stage {{.Rank}} <span class="state{{if eq .State "Ready"}} ready{{end}}">{{if eq .State "Busy"}}Reachable · busy{{else}}{{.State}}{{end}}</span></p>{{end}}
     {{with .Profile}}{{if .DiskBudget}}<p class="hint">Cache allowance · {{storageSize .DiskBudget}}</p>{{end}}{{end}}</article>
     {{else}}<p>No devices reported stages for these models.</p>{{end}}</section>
-    {{with .LocalCache}}<section class="section-gap"><h2>This device’s model cache</h2><label>{{storageSize .Used}} of {{storageSize .Budget}}<meter min="0" max="{{.Budget}}" value="{{.Used}}"></meter></label><p class="hint">Measured {{.CheckedAt}}</p></section>{{end}}
+    {{with .LocalCache}}<section class="section-gap"><h2>This device’s model cache</h2><label>{{storageSize .Used}} of {{storageSize .Budget}}<meter min="0" max="{{.Budget}}" value="{{.Used}}"></meter></label><p class="hint">Measured {{.CheckedAt}}</p><a href="/model-cache">Manage model cache</a></section>{{end}}
     <nav class="actions section-gap" aria-label="Device settings">
     {{if .Members}}<a class="button secondary" href="/members">Members and approvals</a>{{end}}
     {{with .Navigation.ClusterURL}}<a class="button secondary" href="{{.}}">Cluster settings</a>{{end}}
@@ -33,10 +33,13 @@
     {{range $runtime, $problem := .CacheProblems}}
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
-    {{if .CanEdit}}<nav class="actions" aria-label="Cluster management">
+    <nav class="actions" aria-label="Cluster management">
+      <a href="?view=chat&amp;page={{.Page}}">Open chat and API details</a>
+      {{if .CanEdit}}
+      <a href="/catalog">Model catalog</a>
       {{if .Members}}<a href="/members#join-requests">Review join requests</a>{{if not .LAN}}<a href="/members/network">Network health</a>{{end}}{{end}}
       <a href="/catalog?add=1#add-model">Add model</a>
-    </nav>{{end}}
+    {{end}}</nav>
     <details class="details status-details">
       <summary>Status diagnostics</summary>
       <p>{{if .Static}}Configured stage route{{else if .Revision}}Signed catalog revision {{.Revision}}{{else}}Waiting for a signed catalog{{end}} · <a href="?page={{.Page}}&amp;format=json">View JSON</a></p>

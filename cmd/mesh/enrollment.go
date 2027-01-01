@@ -210,7 +210,7 @@ func managedRuntimeConfig(dir string, disk, weights int64, threads int, rt insta
 
 func workerThreads(threads int) int {
 	if threads <= 0 {
-		return max(1, runtime.NumCPU()/4)
+		return max(1, runtime.NumCPU()/2)
 	}
 	return threads
 }

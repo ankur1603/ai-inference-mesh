@@ -92,7 +92,7 @@ func run() error {
 	python := flag.String("python", "", "override the installed runtime Python")
 	backend := flag.String("runtime", "auto", "stage runtime: auto, mlx, llama.cpp, or vllm (experimental)")
 	script := flag.String("worker", "", "override the selected stage worker script")
-	llamaStage := flag.String("llama-stage-library", "", "native llama.cpp stage library (Qwen3 middle ranks)")
+	llamaStage := flag.String("llama-stage-library", "", "native llama.cpp stage library (Qwen3)")
 	llamaStageScript := flag.String("llama-stage-worker", "worker/llama_stage_worker.py", "llama.cpp stage worker script")
 	llamaStageThreads := flag.Int("llama-stage-threads", 4, "CPU threads for a native llama.cpp stage")
 	var portal portalOptions
@@ -149,7 +149,7 @@ func run() error {
 			*llamaStageScript = rt.Script
 		}
 		if *stageRoot != "" && *peerListen == "" && rt.Backend != "mlx" {
-			return errors.New("local stage rings require MLX. Use an independent llama.cpp middle stage with -peer-listen")
+			return errors.New("local stage rings require MLX. Use an independent llama.cpp stage with -peer-listen")
 		}
 	}
 
@@ -169,8 +169,8 @@ func run() error {
 		return errors.New("-member-streams requires -cluster-state and uses a discovery identity instead of -peer-advertise")
 	}
 	provision := *artifactCache != ""
-	if *llamaStage != "" && (*peerListen == "" || (*stageIndex < 1 && (!provision || *stageIndex != -1)) || *llamaStageThreads < 1 || *llamaStageThreads > 256) {
-		return errors.New("-llama-stage-library requires -peer-listen, a middle -stage-index or automatic provisioning, and 1..256 threads")
+	if *llamaStage != "" && (*peerListen == "" || (*stageIndex < 0 && (!provision || *stageIndex != -1)) || *llamaStageThreads < 1 || *llamaStageThreads > 256) {
+		return errors.New("-llama-stage-library requires -peer-listen, a valid -stage-index or automatic provisioning, and 1..256 threads")
 	}
 	if provision {
 		if *clusterState == "" || *peerListen == "" || *stageRoot != "" ||

@@ -8,9 +8,7 @@
       <a href="{{.HomeURL}}">Clusters</a>
       {{if .Connected}}
       <a href="/catalog/status"{{if eq .Page "Cluster status"}} aria-current="page"{{end}}>Cluster status</a>
-      {{if .CanEdit}}<a href="/catalog"{{if eq .Page "Model catalog"}} aria-current="page"{{else if eq .Page "Placement plan"}} aria-current="location"{{end}}>Models</a>{{else}}<a href="/catalog/status#models">Models</a>{{end}}
       <a href="/catalog/status?view=devices"{{if eq .Page "Devices"}} aria-current="page"{{end}}>Devices</a>
-      <a href="/catalog/status?view=chat"{{if eq .Page "Chat & API"}} aria-current="page"{{end}}>Chat &amp; API</a>
       {{end}}
       {{end}}
       <a href="{{.HomeURL}}terms"{{if eq .Page "Terms and usage"}} aria-current="page"{{end}}>Terms and usage</a>

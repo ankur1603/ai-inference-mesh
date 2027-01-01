@@ -46,6 +46,7 @@ func memorySize(mib int64) string {
 }
 
 type enrollmentView struct {
+	Additional                                bool
 	Navigation                                Navigation
 	CanReplace                                bool
 	TunnelRunRequested                        bool
@@ -146,7 +147,7 @@ func (c cpuThreadOptions) threads(preset, custom string) (int, error) {
 		return c.More, nil
 	case "":
 		if custom == "" {
-			return c.Light, nil
+			return c.More, nil
 		}
 		if custom == "0" {
 			return 0, nil // Older join forms used zero for automatic selection.
@@ -332,7 +333,26 @@ type EnrolledWorker struct {
 
 type LaunchEnrolledWorker func(context.Context, enrollment.Job) (EnrolledWorker, error)
 
+// AdditionalJoin creates a separate membership after form validation. The
+// main enrollment handler keeps ownership of its own job and worker.
+type AdditionalJoin func(raw []byte, id string, request enrollment.Request, preference string) error
+
+func NewJoinForm(options RuntimeOptions, create AdditionalJoin) http.Handler {
+	j := &joining{additional: create, token: rand.Text(), runtimes: options, memory: modelMemoryOptions(hostinfo.PhysicalMemory())}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+			j.page(w, r, http.StatusOK, "")
+		case http.MethodPost:
+			j.submit(w, r)
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
+	})
+}
+
 type joining struct {
+	additional                 AdditionalJoin
 	runtimes                   RuntimeOptions
 	dir, clusterID, token, err string
 	mu                         sync.Mutex
@@ -549,13 +569,13 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	j.mu.Lock()
 	id := j.clusterID
 	if id == "" {
-		if len(candidate) == 64 {
+		if r.Method == http.MethodGet && len(candidate) == 64 {
 			if _, err := hex.DecodeString(candidate); err == nil {
 				id = candidate
 			}
 		}
 	}
-	view := enrollmentView{CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
+	view := enrollmentView{Additional: j.additional != nil, CanJoin: true, Token: j.token, Name: cluster.LoginName(), Error: message,
 		ClusterID: id, Directory: j.directorySettings(), Resources: resourceView{Runtimes: j.runtimes, CPU: cpuOptions(runtime.NumCPU()), Memory: j.memory,
 			WorkerResources: enrollment.WorkerResources{DiskMiB: 32768}}}
 	if message == "" {
@@ -668,6 +688,10 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid enrollment form", http.StatusForbidden)
 		return
 	}
+	if j.additional != nil && r.PostForm.Get("action") != "" {
+		http.Error(w, "Expected a new enrollment request", http.StatusBadRequest)
+		return
+	}
 	if r.PostForm.Get("action") == "resources" {
 		j.updateResources(w, r)
 		return
@@ -723,6 +747,17 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.page(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
+	id := strings.TrimSpace(r.PostForm.Get("cluster_id"))
+	request := enrollment.Request{Name: r.PostForm.Get("name"), Platform: runtime.GOOS + "/" + runtime.GOARCH,
+		DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}
+	if j.additional != nil {
+		if err := j.additional(raw, id, request, resources.Runtime); err != nil {
+			j.page(w, r, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	j.mu.Lock()
 	if j.tunnelBusy || (j.job != nil && (j.job.Status.State == enrollment.Approved ||
 		(j.job.Status.State != enrollment.Rejected && time.Now().Before(j.job.Invite.Body.Expires)))) {
@@ -730,15 +765,12 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 		j.page(w, r, http.StatusConflict, "This node already has an enrollment request.")
 		return
 	}
-	id := strings.TrimSpace(r.PostForm.Get("cluster_id"))
 	if j.clusterID != "" && id != j.clusterID {
 		j.mu.Unlock()
 		j.page(w, r, http.StatusConflict, "This daemon is already configured for another cluster.")
 		return
 	}
-	job, err := enrollment.NewJobWithRuntime(j.dir, raw, id, enrollment.Request{
-		Name: r.PostForm.Get("name"), Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		DiskMiB: resources.DiskMiB, WeightsMiB: resources.WeightsMiB, CPUThreads: resources.CPUThreads}, resources.Runtime)
+	job, err := enrollment.NewJobWithRuntime(j.dir, raw, id, request, resources.Runtime)
 	if err == nil {
 		j.job, j.err, j.started = job, "", false
 		j.bootstrapReady, j.bootstrapNeedsRetry = false, false
@@ -753,14 +785,14 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (j *joining) workerResources(form url.Values) (enrollment.WorkerResources, error) {
-	resources, err := parseWorkerResources(j.memory, cpuOptions(runtime.NumCPU()), form, true, false)
+	resources, err := parseWorkerResources(j.memory, cpuOptions(runtime.NumCPU()), form, true)
 	if err == nil {
 		resources.Runtime, err = j.runtimes.preference(form.Get("runtime"))
 	}
 	return resources, err
 }
 
-func parseWorkerResources(memory memoryOptions, cpu cpuThreadOptions, form url.Values, compute, defaultCompute bool) (enrollment.WorkerResources, error) {
+func parseWorkerResources(memory memoryOptions, cpu cpuThreadOptions, form url.Values, compute bool) (enrollment.WorkerResources, error) {
 	disk, err := strconv.ParseInt(form.Get("disk"), 10, 64)
 	if err != nil || disk < 1 || disk > 1<<20 {
 		return enrollment.WorkerResources{}, errors.New("Enter a disk budget from 1 to 1048576 MiB.")
@@ -769,8 +801,8 @@ func parseWorkerResources(memory memoryOptions, cpu cpuThreadOptions, form url.V
 		return enrollment.WorkerResources{DiskMiB: disk}, nil
 	}
 	preset := form.Get("memory_preset")
-	if defaultCompute && preset == "" && form.Get("weights") == "" {
-		preset = "light"
+	if preset == "" && form.Get("weights") == "" && memory.More > 0 {
+		preset = "more"
 	}
 	weights, err := memory.weightsMiB(preset, form.Get("weights"))
 	if err != nil {

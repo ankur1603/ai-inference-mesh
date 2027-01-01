@@ -230,11 +230,9 @@ func (w workerNode) runAutomatic(ctx context.Context, c workerRuntimeConfig, con
 		p.middleOnly = true
 	}
 	if c.managedCache {
-		p.cachePolicy = func(digest string, remove func() error) (bool, error) {
-			if _, ok := w.store.Current(); !ok {
-				return false, nil
-			}
-			return true, remove()
+		p.cachePolicy = func(_ string, _ int) bool {
+			_, ok := w.store.Current()
+			return ok
 		}
 	}
 	var err error
@@ -293,6 +291,18 @@ for name in ("load", "unload", "open", "close", "forward"):
 		return false
 	}
 	return true
+}
+
+// Probe the installed script and endpoint ABI together. Old packages keep
+// advertising middle-only placement through the existing profile.
+func (w stageWorker) supportsNativeEndpoints(ctx context.Context) bool {
+	if w.backend != "llama.cpp" || len(w.options) < 2 || w.options[0] != "--library" {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probe, w.python, w.script, "--probe-endpoints", w.options[1]).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "native_endpoints_v1"
 }
 
 func mlxAvailable(ctx context.Context, python, script string) bool {

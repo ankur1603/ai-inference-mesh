@@ -32,9 +32,26 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 	})
 	mux.HandleFunc("GET /{$}", d.serveClusterList)
 	mux.HandleFunc("GET /cluster", d.serveClusterDetails)
-	mux.HandleFunc("GET /join-worker", d.serveJoinWorker)
+	primary := d.onlyWhenJoining(join)
+	var enroll http.Handler = primary
+	if !d.joinOnly {
+		form := catalogui.NewJoinForm(d.runtimeOptions, d.addMembership)
+		mux.Handle("/join-worker", d.admin.protect(form))
+		enroll = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if id := r.URL.Query().Get("cluster_id"); r.Method == http.MethodGet && id != "" {
+				if current := d.primaryID(); current != "" && current != id {
+					form.ServeHTTP(w, r)
+					return
+				}
+			}
+			primary.ServeHTTP(w, r)
+		})
+	}
+	mux.Handle("/enroll", d.admin.protect(enroll))
 	mux.Handle("POST /cluster/start", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
 	mux.Handle("POST /cluster/stop", d.admin.protect(http.HandlerFunc(d.changeOwnerState)))
+	mux.Handle("GET /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
+	mux.Handle("POST /model-cache", d.admin.protect(http.HandlerFunc(d.modelCache)))
 	mux.Handle("POST /worker/serving", d.admin.protect(http.HandlerFunc(d.changeServing)))
 	if d.managed != nil {
 		controls := d.admin.protect(d.managed.proxy)
@@ -50,12 +67,12 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		})
 	}
 	if !d.joinOnly {
+		mux.Handle("GET /create-another", d.admin.protect(http.HandlerFunc(d.serveNewOwner)))
 		mux.Handle("GET /create", d.admin.protect(http.HandlerFunc(d.createPage)))
 		mux.Handle("POST /create", d.admin.protect(http.HandlerFunc(d.create)))
 		mux.HandleFunc("GET /create/network.js", catalogui.ServeCreateScript)
 		mux.Handle("GET /create/wireguard-directory", d.admin.protect(http.HandlerFunc(d.downloadOwnerDirectory)))
 	}
-	mux.Handle("/enroll", d.admin.protect(d.onlyWhenJoining(join)))
 	mux.Handle("/join", d.admin.protect(d.onlyWhenJoining(manualJoin)))
 	mux.Handle("/members", d.admin.protect(http.HandlerFunc(d.serveMembers)))
 	mux.Handle("/members/", d.admin.protect(http.HandlerFunc(d.serveMembers)))
@@ -75,6 +92,21 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
 	view := d.clusterView(r.Host)
 	view.Navigation = catalogui.PortalNavigation(r.Context(), "Clusters")
+	view.Token = d.token
+	if !d.joinOnly {
+		for _, m := range d.savedMeshes() {
+			if m.dir != d.dir {
+				view.Memberships = append(view.Memberships, m)
+			}
+		}
+		if view.State != "" && view.Error == "" {
+			view.ShowLauncher = view.CreateURL == "/new"
+			view.CreateURL = "/create-another"
+		}
+	}
+	if !d.joinOnly && (view.Network || view.Join && view.State != "") {
+		view.JoinURL = "/join-worker"
+	}
 	if view.Status && r.URL.Query().Get("dashboard") == "1" {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, "/catalog/status", http.StatusSeeOther)
@@ -173,16 +205,6 @@ func (d *devicePortal) changeServing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/cluster", http.StatusSeeOther)
-}
-
-func (d *devicePortal) serveJoinWorker(w http.ResponseWriter, r *http.Request) {
-	view := d.homeView()
-	if !view.Network {
-		http.Redirect(w, r, "/enroll", http.StatusSeeOther)
-		return
-	}
-	renderMeshHome(w, meshHomeView{JoiningWorker: true, Cluster: view.Cluster, Members: view.Members,
-		Navigation: catalogui.PortalNavigation(r.Context(), "Join cluster")})
 }
 
 func (d *devicePortal) serveManagedDetails(w http.ResponseWriter, r *http.Request, state string) {

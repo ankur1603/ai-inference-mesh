@@ -51,17 +51,28 @@ Grafana defaults to `http://127.0.0.1:3000` and the metrics listener defaults to
 
 Worker IPC timing covers the local worker round trip. Stage replies also record separate execution, tensor input setup, and tensor output serialization timings. Input setup measures the byte view and MLX array construction. Lazy evaluation of its dtype conversion can appear in execution. Output serialization is timed after MLX materializes the tensor. Downstream wait runs through the application acknowledgment and can include work on later workers.
 
-Stage-to-stage activation streams require the updated attach protocol. Upgrade all serving workers together. Tensors are packed as BF16 when the receiver can reconstruct the original Float32 bits. Tensors that use the low 16 bits keep their original Float32 payload. The **Activation packing savings** panel compares actual activation bytes with the Float32 size reported by the sender. The `worker.phase` log includes the model, stage rank, and both byte counts for each session phase.
+Stage-to-stage activation streams require the updated attach protocol. Upgrade all serving workers together. Tensors are packed as BF16 when the receiver can reconstruct the original Float32 bits. Tensors that use the low 16 bits keep their original Float32 payload. The `worker.phase` log includes the model, stage rank, and both byte counts for each session phase.
 
 The Grafana overview puts **Decode speed** next to **Time to first text**. Decode speed uses the inverse of the mean request-level seconds per token in a five-minute window. The requester writes exact per-request timing to `decode.summary` in its structured log. Find the record using the API's `X-Request-ID`. Both measurements use the interval from the first emitted token to the last. **Where startup time goes** breaks out discovery, route reservation, prompt processing, and checkpoint saves. **Where decode time goes by worker** shows local worker time and downstream wait. Downstream waits overlap, so adding them across workers would double-count time.
 
-Under **Network and placement diagnostics**, **Activation streams opened by path** shows direct and relayed libp2p activation streams. It counts new stage-to-stage streams. A stream can carry many tokens, and a zero rate can mean an open stream is still in use. For a physical cluster, the dashboard needs a scrape target for each daemon whose timings or paths you want to see.
+**Worker activity and storage** shows one row per monitored target across the cluster. The model and stage filters apply to the Model stages table. The worker table always shows the whole cluster.
+
+| Column | How to read it |
+| --- | --- |
+| Metrics | **Reporting** means Prometheus received a response. For **Missing**, check the device and its metrics endpoint before diagnosing a tunnel failure. |
+| Active sessions | Current local stage and speech sessions. One distributed request can appear on several devices. Zero means idle. |
+| CPU and GPU | Utilization across the device, including other apps. A dash means no measurement. |
+| Cache used and Cache limit | Local stage files and temporary storage compared with the configured limit. Open **Model cache** on the device to inspect individual stages. |
+
+**Model stages** distinguishes current worker advertisements from past route checks. **Serving on** names the device advertising a stage through `mesh_worker_stage_published`. A busy worker can still advertise a stage. When no worker report is available, **Checked by** identifies the device that most recently tested that stage in the last 24 hours. The result applies to the time shown. Open Cluster status for a new check. A worker can serve requests without checking the route itself.
+
+For deeper investigation, query the metrics above in Grafana Explore with the Mesh Prometheus data source. For example, `sum by (path) (rate(mesh_peer_streams_total{purpose="activation"}[5m])) * 60` shows new direct and relayed activation streams per minute. A stream can carry many tokens, so a zero rate may mean a connection is being reused. The placement metric describes the assignment process. A worker waiting for another assignment can still serve an existing stage. Use **Cluster status** to check readiness.
 
 To compare cold and warm routes, use the same ready model and prompt, then send a second request before the 30-second connection idle timeout. Compare first output latency with the `quic.handshake`, `route.lookup`, `route.reserve`, and `route.prefill` operation timings. Run against a fresh requester and freshly started serving peers for a staged route with cold requester and activation links.
 
 ## Where per-node metrics live
 
-Each requester and serving daemon records its own metrics. `-metrics-listen` exposes them on that Mac. In the Grafana demo, the launcher's file discovery registers each endpoint with Prometheus. The demo labels targets with `node` and `role`, while `mesh_node_info` supplies the node name chosen during cluster join. The Grafana overview shows online node identities, request counts and outcomes, and first-response latency. Expand **Worker and runtime diagnostics** for MLX timing, worker outcomes, and memory usage. Expand **Network and placement diagnostics** for transport and artifact metrics. Use **Cluster status** to check model coverage and standby stages. On a physical cluster, collect from each Mac's local endpoint using a local collector or an explicitly configured secure scrape path.
+Each requester and serving daemon records its own metrics. `-metrics-listen` exposes them on that Mac. In the Grafana demo, the launcher's file discovery registers each endpoint with Prometheus. The demo labels targets with `node` and `role`, while `mesh_node_info` supplies the node name chosen during cluster join. The Grafana overview shows online node identities, request counts and outcomes, and first-response latency. Use **Cluster status** to check model coverage and standby stages. On a physical cluster, collect from each Mac's local endpoint using a local collector or an explicitly configured secure scrape path.
 
 The host gauges are sampled every five seconds on the configured daemon. CPU utilization uses deltas from Mach CPU counters on cgo-enabled macOS builds. GPU utilization uses the accelerator driver's device utilization field when available. These are host totals and can include other applications. KV metrics count allocated tensor storage, including capacity padding. Prefix-cache hits and evictions belong to a future cache reuse or paging feature. Placement metrics observe the current startup assignment and its artifact download. Live rebalancing is a separate feature.
 
@@ -127,3 +138,35 @@ tab is active. Search by device name, peer ID or tunnel IP.
 Handshake and recovery details require an updated managed macOS owner service
 with the local renewal socket enabled. Older services continue to show
 membership, Mesh reachability and recorded grant deadlines.
+
+## Model cache on this device
+
+Open **Clusters → Model cache** or visit `/model-cache` on the local portal.
+Owner and joined worker caches appear separately. Each row shows the Hub
+repository or bundle identifier, stage number, inclusive layer range when
+available, logical file size and usage. The page checks local file leases.
+An in-use stage can be loading, serving or finishing a request. A busy cache
+can be inspected after the install or cleanup finishes.
+
+Idle stages remain available for reuse. When a download would exceed the
+cache budget, Mesh reclaims interrupted transfers first, except the one
+being resumed. It then selects the least recently used inactive stages
+across models until the download fits. An active stage protects its own
+files. Other stages of the same model remain eligible. **Clear unused
+cache** provides a manual override with confirmation and a fresh lease
+check.
+
+If a new download would complete a model, Mesh must free a rank of that
+model even if disk space is plentiful. It selects the least recently used
+eligible sibling rank. For a different partition of the same Hub repository,
+the old layout must first leave the cache. Mesh checks eligibility and
+capacity before deleting selected stages. If either check fails, the
+download is blocked and the cached stages remain available. Cache hits
+never trigger stage eviction. Existing complete sets are flagged and
+blocked on reuse until the conflict is cleared.
+
+This check applies independently to each managed stage cache. It cannot
+prevent a device operator from copying files, retaining backups, using
+another cache or downloading published weights separately. Deletion does
+not securely erase disk blocks. A directory for every stage indicates
+possible full coverage, without verifying that all tensors are present.

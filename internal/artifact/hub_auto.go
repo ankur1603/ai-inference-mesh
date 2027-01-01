@@ -27,11 +27,11 @@ func AutoHub(ctx context.Context, repo, revision string, offers []placement.Offe
 // RuntimeBlocker explains why a worker cannot execute this checkpoint's stages.
 func (p HubPlan) RuntimeBlocker(offer placement.Offer) string {
 	switch {
-	case p.QwenMoE && (!offer.QwenMoE || offer.MiddleOnly()):
+	case p.QwenMoE && (!offer.QwenMoE || offer.Native()):
 		return "Requires an MLX worker with Qwen3 MoE support"
 	case p.Hybrid != nil && !offer.HybridText:
 		return "Requires hybrid MLX attention"
-	case offer.MiddleOnly() && !p.native:
+	case offer.Native() && !p.native:
 		return "Requires standard Qwen3 with supported full-precision or affine tensors"
 	}
 	return ""
@@ -48,6 +48,11 @@ func placeHub(source HubPlan, offers []placement.Offer) (HubPlan, []int, error) 
 	var eligible []placement.Offer
 	for _, o := range offers {
 		if source.exclusion(o) == "" {
+			// A probed native worker remains eligible for middle layers even
+			// when this specific checkpoint's endpoint artifacts are unsupported.
+			if !source.nativeEndpoints {
+				o.NativeEndpoints = false
+			}
 			eligible = append(eligible, o)
 		}
 	}
@@ -66,10 +71,10 @@ func placeHub(source HubPlan, offers []placement.Offer) (HubPlan, []int, error) 
 		return HubPlan{}, nil, errors.New("waiting for capacity: Qwen3.5 needs two hybrid-capable MLX hosts")
 	}
 	if endpoints == 1 && !local.Valid() && !slices.ContainsFunc(hosts, func(o placement.Offer) bool { return !o.MiddleOnly() && o.DualEndpoint }) {
-		return HubPlan{}, nil, errors.New("waiting for capacity: add a second MLX endpoint or offer two managed MLX slots with a compatible middle worker")
+		return HubPlan{}, nil, errors.New("waiting for capacity: add a second endpoint worker or offer two managed MLX slots with a compatible middle worker")
 	}
 	if endpoints == 0 {
-		return HubPlan{}, nil, errors.New("waiting for capacity: ingress and egress require MLX")
+		return HubPlan{}, nil, errors.New("waiting for capacity: ingress and egress need MLX or a compatible native endpoint runtime")
 	}
 	if source.KVBytesPerLayer == 0 {
 		return HubPlan{}, nil, errors.New("cannot estimate KV memory for this checkpoint")
@@ -122,8 +127,17 @@ func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []pl
 			endpoints = append(endpoints, o)
 		}
 	}
-	// Search by stage count. Keep native workers between two MLX endpoints,
-	// trying MLX-only routes before mixed routes of the same length.
+	// Keep MLX ahead of native endpoint workers for comparable layouts.
+	slices.SortStableFunc(endpoints, func(a, b placement.Offer) int {
+		if a.Native() == b.Native() {
+			return 0
+		}
+		if a.Native() {
+			return 1
+		}
+		return -1
+	})
+	// Search by stage count. Middle-only workers still stay between endpoints.
 	for count := 2; count <= min(len(hosts)+1, source.Layers); count++ {
 		for n := max(0, count-len(endpoints)); n <= min(len(middle), count-2); n++ {
 			parts := endpoints[:count-n]
@@ -134,6 +148,11 @@ func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []pl
 				if plan, cuts, ok := tryRoute(source, layers, first, last, order); ok {
 					return plan, cuts, true
 				}
+			}
+		}
+		if source.nativeEndpoints && slices.ContainsFunc(endpoints, func(o placement.Offer) bool { return o.NativeEndpoints }) {
+			if plan, cuts, ok := tryNativeEndpointOrders(source, layers, first, last, hosts, endpoints, count); ok {
+				return plan, cuts, true
 			}
 		}
 		// Managed workers can hold two endpoint processes on one device. Split
@@ -151,6 +170,41 @@ func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []pl
 				if plan, cuts, ok := tryRoute(source, layers, first, last, order); ok {
 					return plan, cuts, true
 				}
+			}
+		}
+	}
+	return HubPlan{}, nil, false
+}
+
+// Try additional endpoint pairs when prioritizing MLX would exclude usable
+// native workers. Keep the widest offers for any intervening ranks.
+func tryNativeEndpointOrders(source HubPlan, layers []int64, first, last int64, hosts, endpoints []placement.Offer, count int) (HubPlan, []int, bool) {
+	if count > len(hosts) {
+		return HubPlan{}, nil, false
+	}
+	attempts := 0
+	for _, ingress := range endpoints {
+		for _, egress := range endpoints {
+			if ingress.Host == egress.Host || (!ingress.NativeEndpoints && !egress.NativeEndpoints) {
+				continue
+			}
+			if attempts == 256 {
+				return HubPlan{}, nil, false
+			}
+			attempts++
+			order := make([]placement.Offer, 1, count)
+			order[0] = ingress
+			for _, worker := range hosts {
+				if len(order) >= count-1 {
+					break
+				}
+				if worker.Host != ingress.Host && worker.Host != egress.Host {
+					order = append(order, worker)
+				}
+			}
+			order = append(order, egress)
+			if plan, cuts, ok := tryRoute(source, layers, first, last, order); ok {
+				return plan, cuts, true
 			}
 		}
 	}
@@ -175,8 +229,8 @@ func validateRoute(source HubPlan, cuts []int, order []placement.Offer) (HubPlan
 	plan := repartition(source, cuts)
 	for rank, host := range order {
 		disk, weights, download := plan.Sizes(rank)
-		_, scratch := placement.StageCost(host.MiddleOnly(), weights, 0)
-		if disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
+		_, scratch := host.StageCost(weights, 0)
+		if (host.Native() && !plan.NativeStage(rank, host.NativeEndpoints)) || disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
 			return HubPlan{}, false
 		}
 	}
@@ -188,7 +242,9 @@ func validateRoute(source HubPlan, cuts []int, order []placement.Offer) (HubPlan
 // offer can still have little room for a native stage or a bounded download.
 func usableWeights(o placement.Offer) int64 {
 	bound := min(o.Weights, o.Memory, o.Disk)
-	if o.MiddleOnly() {
+	if o.NativeQ8 {
+		bound = min(bound, o.Memory/6, o.Disk/6)
+	} else if o.Native() {
 		bound = min(bound, o.Memory/25, o.Disk/17)
 	}
 	if o.Download > 0 {
@@ -331,7 +387,7 @@ func limitedPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []plac
 				}
 			}
 			weights := prefix[end] - prefix[start] + overhead
-			memory, scratch := placement.StageCost(host.MiddleOnly(), weights, plan.StateBytes(start, end))
+			memory, scratch := host.StageCost(weights, plan.StateBytes(start, end))
 			return weights <= host.Weights && weights+scratch <= host.Disk && memory <= host.Memory*fraction/1024
 		}
 		if i == len(hosts)-1 && !fits(end) {

@@ -84,3 +84,27 @@ func TestNativeOfferUsesSeparateDiscoveryKey(t *testing.T) {
 		t.Fatalf("native offer missing: %v", offers)
 	}
 }
+
+func TestNativeEndpointsPreserveLegacyMiddleOffer(t *testing.T) {
+	n, err := Open(t.Context(), Config{Cluster: t.Name(), Listen: "/ip4/127.0.0.1/tcp/0", Identity: filepath.Join(t.TempDir(), "worker.key")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	endpoint := placement.Offer{Host: strings.Repeat("12", 16), Memory: 8 << 30, Weights: 4 << 30, Disk: 16 << 30,
+		RuntimeProfile: placement.RuntimeProfile{Version: 1, Runtime: "llama.cpp", OS: "windows", NativeEndpoints: true}}
+	n.AdvertiseNativeEndpointCapacity(t.Context(), func(context.Context) (placement.Offer, error) { return endpoint, nil })
+	offers := n.CapacityOffers(t.Context())
+	if len(offers) != 1 || offers[0] != endpoint {
+		t.Fatalf("upgraded worker must appear once, with endpoint support: %v", offers)
+	}
+	legacy, ok := n.capacity.Load(n.capacityKey("middle-1").String())
+	if !ok {
+		t.Fatal("upgraded native worker dropped the legacy middle offer")
+	}
+	want := endpoint
+	want.NativeEndpoints = false
+	if got, err := legacy.(func(context.Context) (placement.Offer, error))(t.Context()); err != nil || got != want {
+		t.Fatalf("legacy view = %v, %v", got, err)
+	}
+}
