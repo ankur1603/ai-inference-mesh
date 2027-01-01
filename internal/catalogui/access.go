@@ -12,6 +12,7 @@ var accessHTML string
 // AccessConfig lists the local operator's configured observability endpoints.
 type AccessConfig struct {
 	Setup, ClusterURL, Grafana, Prometheus, Tempo, OTLP, Metrics string
+	webSearch                                                    bool
 }
 
 func (config AccessConfig) Normalized() AccessConfig {

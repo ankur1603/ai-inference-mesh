@@ -8,12 +8,21 @@
     <select id="mesh-chat-model" name="model" required>{{range .Models}}<option value="{{.}}"{{if eq . $.Selected}} selected{{end}}>{{.}}</option>{{end}}</select>
     <label for="mesh-chat-prompt">Message</label>
     <textarea id="mesh-chat-prompt" name="prompt" rows="3" maxlength="10000" required></textarea>
+    {{if .WebSearch}}
+    <label class="choice"><input type="checkbox" data-web-search> Search the web</label>
+    <div hidden data-search-fields>
+      <label for="mesh-chat-search-query">Search query</label>
+      <input id="mesh-chat-search-query" name="search_query" type="search" maxlength="600" aria-describedby="mesh-chat-search-note">
+      <p id="mesh-chat-search-note">Mesh sends this query to Brave Search. The model receives your message and the source excerpts.</p>
+    </div>
+    {{end}}
     <div class="actions">
       <button type="submit">Send</button>
       <button type="button" class="secondary" data-sample>Use a sample prompt</button>
     </div>
   </form>
   <div class="chat-reply" data-reply aria-live="polite"></div>
+  {{if .WebSearch}}<section hidden data-search-sources aria-label="Web sources"><h3>Web sources</h3><ol></ol></section>{{end}}
   <dl class="chat-metrics" aria-label="Request timing" hidden data-timing></dl>
   <details class="details"><summary>API request example</summary>
     <p>Send this JSON body to the chat completions endpoint below.</p><pre data-example></pre>

@@ -43,6 +43,16 @@ Both packages use `~/Library/Application Support/AI Inference Mesh` by default.
 If you use a custom data location, keep the same `MESH_DATA_DIR` when launching
 the cask. For this migration, use **Quit Mesh** to stop the preview.
 
+## Search the web in chat
+
+To enable **Search the web** in local Mesh chat, quit Mesh and launch the cask app from a terminal with `BRAVE_SEARCH_API_KEY` set in the environment. Use a [Brave Search API key with LLM Context access](https://api-dashboard.search.brave.com/documentation/quickstart).
+
+```sh
+/Applications/Mesh.app/Contents/MacOS/Mesh
+```
+
+Turn on **Search the web** for the message and enter a separate query. Brave receives the query, and the selected model receives your message and up to three source excerpts. Leave the key unset to keep search disabled.
+
 ## Release maintainer checklist
 
 Use a clean Apple silicon checkout and record the Mesh source commit, companion

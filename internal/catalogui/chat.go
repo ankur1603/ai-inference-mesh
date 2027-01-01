@@ -4,6 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"net/http"
+	"os"
+	"strings"
 )
 
 //go:embed chat.html
@@ -16,10 +18,11 @@ var stagesJS string
 var chatJS string
 
 type chatView struct {
-	Selected string
-	Models   []string
-	Grafana  string
-	Empty    string
+	Selected  string
+	Models    []string
+	Grafana   string
+	Empty     string
+	WebSearch bool
 }
 
 // Pages mounts the catalog, coverage page and shared chat client.
@@ -42,6 +45,10 @@ func Pages(editor, status http.Handler, config AccessConfig) http.Handler {
 		_, _ = w.Write([]byte(stagesJS))
 	})
 	config = config.Normalized()
+	if key := strings.TrimSpace(os.Getenv("BRAVE_SEARCH_API_KEY")); key != "" {
+		config.webSearch = true
+		mux.Handle("POST /catalog/chat/search", chatSearchHandler(newBraveSearch(key).search))
+	}
 	mux.HandleFunc("GET /catalog/chat.js", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -73,6 +73,16 @@ The menu shows the running version and flags pending upgrades. Run `mesh-local -
 
 Set the tenant directory URL once in [the device’s public discovery configuration](../docs/public-discovery.md#run-the-directory). The Homebrew app reuses it when launched after an upgrade.
 
+## Search the web in chat
+
+To enable **Search the web** in local Mesh chat, quit Mesh and start its Homebrew app executable from a terminal with `BRAVE_SEARCH_API_KEY` set in the environment. Use a [Brave Search API key with LLM Context access](https://api-dashboard.search.brave.com/documentation/quickstart).
+
+```sh
+/opt/homebrew/opt/mesh-local/libexec/Mesh.app/Contents/MacOS/Mesh
+```
+
+Turn on **Search the web** for a message and enter a separate query. Brave receives the query. Mesh sends up to three source excerpts with the message to the selected model and links the sources in the reply. Leave the key unset when starting Mesh to disable search on that device.
+
 ## WireGuard grant renewal
 
 Approve the macOS administrator prompt when Mesh first installs the background

@@ -257,7 +257,9 @@ func renderStatus(w http.ResponseWriter, r *http.Request, view statusView) {
 		_ = json.NewEncoder(w).Encode(view)
 		return
 	}
-	view.Chat = chatView{Grafana: accessConfig(r.Context()).Grafana, Empty: "Refresh when a text model on this page has a ready route."}
+	config := accessConfig(r.Context())
+	view.Chat = chatView{Grafana: config.Grafana, WebSearch: config.webSearch && localSearchRequest(r),
+		Empty: "Refresh when a text model on this page has a ready route."}
 	for _, model := range view.Models {
 		if model.CanStart() && !model.Kind.IsSpeech() {
 			view.Chat.Models = append(view.Chat.Models, model.Model)
