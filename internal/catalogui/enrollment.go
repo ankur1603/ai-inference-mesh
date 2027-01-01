@@ -53,6 +53,7 @@ type enrollmentView struct {
 	TunnelGrantExpired                        bool
 	TunnelExpiry                              string
 	TunnelNotice                              string
+	PastGrantRecovery                         string
 	TunnelHealth                              tunnelHealth
 	CanEnableRecovery, CanUpdateProbe         bool
 	Waiting, CanJoin, CanRefresh, WireGuard   bool
@@ -651,9 +652,11 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 	}
 	setup, available := j.tunnelSetup()
 	var tunnelIP string
+	var grantExpires int64
 	waitingForGrantOwner := false
 	if j.job != nil {
 		tunnelIP = j.job.TunnelAddress()
+		grantExpires = j.job.Status.GrantExpires
 		waitingForGrantOwner = j.waitingForEnrollmentPeer && !j.job.Submitted
 	}
 	companion, busy, tunnelError := j.tunnel, j.tunnelBusy, j.tunnelError
@@ -677,6 +680,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 				view.Tunnel.State = "WireGuard is running · Owner connection unavailable"
 			} else {
 				view.Tunnel.State = "Owner reachable over WireGuard"
+				describePastGrantRecovery(&view, time.Now(), grantExpires)
 			}
 		}
 		view.Tunnel.Bootstrap, view.Tunnel.Retry = bootstrap, retry

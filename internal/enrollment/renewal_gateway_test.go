@@ -32,9 +32,14 @@ func TestGatewayRecoveryRequiresTheApprovedWorkerBinding(t *testing.T) {
 	var mu sync.Mutex
 	var pending signedRecord[renewalRequest]
 	var result renewalResult
+	var gatewayDown bool
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if gatewayDown {
+			http.Error(w, "gateway unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		switch r.URL.Path {
 		case renewalPath:
 			if err := json.NewDecoder(r.Body).Decode(&pending); err != nil {
@@ -146,7 +151,7 @@ func TestGatewayRecoveryRequiresTheApprovedWorkerBinding(t *testing.T) {
 	if _, err := owner.pollGatewayRenewals(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := job.recoverTunnel(t.Context(), setup, companion, gateway.Client()); err == nil || companion.applied != 1 {
+	if _, err := job.recoverTunnel(t.Context(), setup, companion, gateway.Client()); !errors.Is(err, ErrGrantRecoveryDeclined) || companion.applied != 1 {
 		t.Fatalf("rejected worker recovery applications=%d error=%v", companion.applied, err)
 	}
 	// The same expired tunnel can recover an expired Mesh credential using
@@ -175,29 +180,39 @@ func TestGatewayRecoveryRequiresTheApprovedWorkerBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	job.Status.Certificate = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rawLeaf})
+	job.Status.GrantExpires = expired
 	entry.ID, entry.Status = identity(job.Claim), job.Status
 	entry.Request = Request{Name: "existing worker", DiskMiB: 2048, WeightsMiB: 1024, CSR: csr}
 	owner.path = filepath.Join(dir, "approvals.json")
 	owner.entries[entry.ID] = entry
 	mu.Lock()
-	result = renewalResult{}
+	result, gatewayDown = renewalResult{}, true
 	mu.Unlock()
-	proof, err := job.membershipProof(dir, true)
-	if err != nil {
-		t.Fatal(err)
+	if got, expiry, err := job.recoverMembership(t.Context(), setup, companion, gateway.Client()); err == nil ||
+		len(got) != 0 || expiry != 0 || companion.applied != 1 {
+		t.Fatalf("gateway outage must leave both credentials unchanged: %v", err)
 	}
-	if _, err := job.requestGatewayRenewal(t.Context(), setup, &proof, gateway.Client()); !errors.Is(err, ErrGrantRecoveryPending) {
-		t.Fatalf("expected pending membership recovery, got %v", err)
+	mu.Lock()
+	gatewayDown = false
+	mu.Unlock()
+	if got, expiry, err := job.recoverMembership(t.Context(), setup, companion, gateway.Client()); !errors.Is(err, ErrGrantRecoveryPending) ||
+		len(got) != 0 || expiry != 0 || companion.applied != 1 {
+		t.Fatalf("expected recovery to wait until the owner returns, got %v", err)
 	}
 	if _, err := owner.pollGatewayRenewals(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := job.requestGatewayRenewal(t.Context(), setup, &proof, gateway.Client())
-	if err != nil || recovered.Grant == nil || len(recovered.Certificate) == 0 {
-		t.Fatalf("missing recovered credentials: %v", err)
+	recovered, expiry, err := job.recoverMembership(t.Context(), setup, companion, gateway.Client())
+	if err != nil || len(recovered) == 0 || expiry <= time.Now().Unix() || companion.applied != 2 {
+		t.Fatalf("missing recovered credentials: expiry=%d applications=%d error=%v", expiry, companion.applied, err)
 	}
-	if saved, err := job.SaveRenewedMembership(dir, recovered.Certificate); err != nil || !saved {
+	if err := job.SaveGrantExpiry(dir, expiry); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := job.SaveRenewedMembership(dir, recovered); err != nil || !saved {
 		t.Fatalf("save recovered membership: changed=%t error=%v", saved, err)
 	}
-
+	if job.Claim != "existing mesh approval" || job.Status.IP != ip || job.Status.GrantExpires != expiry {
+		t.Fatal("recovery did not preserve the original enrollment binding")
+	}
 }

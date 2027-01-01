@@ -195,6 +195,9 @@ func (j *joining) configureTunnel(w http.ResponseWriter, r *http.Request) {
 			j.tunnelNotice = err.Error()
 		} else if err != nil {
 			j.tunnelError = err.Error()
+			if action == "wireguard-refresh" {
+				j.tunnelNotice = ""
+			}
 		}
 		j.tunnelBusy = false
 	}()
@@ -298,6 +301,24 @@ func (j *joining) startWireGuardBootstrap() {
 
 // Only automatically enrolled devices have a server-issued renewal deadline.
 // Never wake a tunnel that a user explicitly stopped.
+// A successful live owner probe can coexist with an earlier gateway response.
+// Keep current failures prominent if the grant has already expired.
+func describePastGrantRecovery(view *enrollmentView, now time.Time, grantExpires int64) {
+	if view.Tunnel.Busy || grantExpires <= now.Unix() {
+		return
+	}
+	if view.Tunnel.Error == enrollment.ErrGrantRecoveryDeclined.Error() {
+		view.PastGrantRecovery = view.Tunnel.Error
+		view.Tunnel.Error = ""
+	}
+	if view.TunnelNotice == enrollment.ErrGrantRecoveryPending.Error() {
+		if view.PastGrantRecovery == "" {
+			view.PastGrantRecovery = view.TunnelNotice
+		}
+		view.TunnelNotice = ""
+	}
+}
+
 func (j *joining) renewTunnelIfDue() {
 	now := time.Now()
 	expiry := j.job.Status.GrantExpires
@@ -348,6 +369,7 @@ func (j *joining) renewTunnelIfDue() {
 			j.tunnelNotice = err.Error()
 		} else if err != nil {
 			j.tunnelError = err.Error()
+			j.tunnelNotice = ""
 		} else if next != 0 {
 			j.tunnelError = ""
 			j.tunnelNotice = "WireGuard grant refreshed."

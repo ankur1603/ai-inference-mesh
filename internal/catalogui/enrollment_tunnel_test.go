@@ -41,6 +41,46 @@ func TestEnrollmentExplainsCurrentOwnerEndpointFailure(t *testing.T) {
 	}
 }
 
+func TestEnrollmentKeepsOnlyCurrentGrantRecoveryWarningsProminent(t *testing.T) {
+	now := time.Now()
+	declined := enrollment.ErrGrantRecoveryDeclined.Error()
+	pending := enrollment.ErrGrantRecoveryPending.Error()
+	const updateRequired = "Update tunnel health check requires administrator approval."
+	for _, test := range []struct {
+		name, failure, notice   string
+		expiry                  int64
+		busy                    bool
+		wantFailure, wantNotice string
+		wantHistory             string
+	}{
+		{name: "valid grant after declined recovery", failure: declined, notice: pending,
+			expiry: now.Add(time.Hour).Unix(), wantHistory: declined},
+		{name: "valid grant while a gateway reply was pending", notice: pending,
+			expiry: now.Add(time.Hour).Unix(), wantHistory: pending},
+		{name: "expired grant still needs recovery", notice: pending,
+			expiry: now.Unix(), wantNotice: pending},
+		{name: "service update remains actionable", failure: updateRequired,
+			expiry: now.Add(time.Hour).Unix(), wantFailure: updateRequired},
+		{name: "in-flight recovery still needs attention", notice: pending, busy: true,
+			expiry: now.Add(time.Hour).Unix(), wantNotice: pending},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			view := enrollmentView{CanRefresh: true, TunnelNotice: test.notice,
+				Tunnel: tunnelSetupView{Available: true, Running: true, Installed: true,
+					State: "Owner reachable over WireGuard", Error: test.failure, Busy: test.busy}}
+			describePastGrantRecovery(&view, now, test.expiry)
+			if view.PastGrantRecovery != test.wantHistory || view.Tunnel.Error != test.wantFailure || view.TunnelNotice != test.wantNotice {
+				t.Fatalf("wrong active or historical status: %+v", view)
+			}
+			response := httptest.NewRecorder()
+			renderEnrollment(response, http.StatusOK, view)
+			if shown := strings.Contains(response.Body.String(), "Earlier grant recovery message"); shown != (test.wantHistory != "") {
+				t.Fatalf("historical recovery message visibility = %t", shown)
+			}
+		})
+	}
+}
+
 func TestTunnelSetupUsesOnlyTheVerifiedWireGuardInvite(t *testing.T) {
 	job := &enrollment.Job{ClusterID: strings.Repeat("a", 64)}
 	job.Invite.Body.Endpoint = "https://10.77.0.10:8094"

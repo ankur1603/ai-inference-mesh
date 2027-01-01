@@ -28,6 +28,7 @@ const (
 )
 
 var ErrGrantRecoveryPending = errors.New("waiting for the cluster owner to renew the WireGuard grant through the gateway")
+var ErrGrantRecoveryDeclined = errors.New("the owner declined WireGuard recovery for this device")
 
 // These records are also used by the independently deployed WireGuard gateway.
 type renewalRequest struct {
@@ -104,12 +105,16 @@ func (j *Job) recoverTunnel(ctx context.Context, setup wgservice.Setup, companio
 }
 
 func (j *Job) RecoverMembership(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer) ([]byte, int64, error) {
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	return j.recoverMembership(ctx, setup, companion, client)
+}
+
+func (j *Job) recoverMembership(ctx context.Context, setup wgservice.Setup, companion TunnelRenewer, client *http.Client) ([]byte, int64, error) {
 	proof, err := j.membershipProof(setup.StateDir, true)
 	if err != nil {
 		return nil, 0, err
 	}
-	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
 	result, err := j.requestGatewayRenewal(ctx, setup, &proof, client)
 	if err != nil {
 		return nil, 0, err
@@ -147,7 +152,7 @@ func (j *Job) requestGatewayRenewal(ctx context.Context, setup wgservice.Setup, 
 		return result, err
 	}
 	if result.Declined {
-		return result, errors.New("the owner declined WireGuard recovery for this device")
+		return result, ErrGrantRecoveryDeclined
 	}
 	if result.Grant == nil || proof != nil && len(result.Certificate) == 0 {
 		return result, ErrGrantRecoveryPending

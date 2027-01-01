@@ -41,6 +41,12 @@
     {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh starts trying to renew four hours before expiry and can use the HTTPS gateway if WireGuard is down. On macOS, scheduled renewals use the authorized background service.</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
     {{if .TunnelNotice}}<p class="notice" role="status">{{.TunnelNotice}}</p>{{end}}
+    {{if .PastGrantRecovery}}
+    <details class="details"><summary>Earlier grant recovery message</summary>
+      <p>The current grant is still valid. The gateway previously reported:</p>
+      <p>{{.PastGrantRecovery}}</p>
+    </details>
+    {{end}}
     {{if and .Tunnel.Busy .CanRefresh}}<p role="status">Applying WireGuard changes… <a data-enrollment-refresh href="/enroll">Check status</a></p>{{end}}
     {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
         {{if .Tunnel.PublicKey}}
