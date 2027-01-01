@@ -631,9 +631,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			}
 			if j.waitingForTunnel {
 				view.Status, view.Waiting = "Waiting for WireGuard", true
-				view.ActionBy, view.NextStep = "You", "Check the tunnel controls below and start the tunnel if it is stopped."
+				view.ActionBy, view.NextStep = "You", "Start the tunnel if it is stopped. Mesh will continue enrollment when the owner is reachable."
 				if view.TunnelGrantExpired && view.CanRestoreRecovery {
-					view.NextStep = "Restore the device recovery ticket below to renew the expired WireGuard grant."
+					view.NextStep = "Restore the recovery ticket from this device’s original invite, then refresh the grant and start the tunnel."
 				}
 			} else if j.restart {
 				view.Status, view.Waiting = "Updating mesh connection", true
@@ -716,7 +716,7 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 		}
 		if view.WireGuard && !bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Running && view.Status == "Connecting to the mesh" {
 			view.Status = "Waiting for WireGuard"
-			view.ActionBy, view.NextStep = "You", "Start the tunnel using the controls below so Mesh can submit the join request."
+			view.ActionBy, view.NextStep = "You", "Start the tunnel so Mesh can submit your join request."
 		}
 	}
 	view.Waiting = view.Waiting || view.Tunnel.Busy

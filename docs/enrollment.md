@@ -306,8 +306,8 @@ renewal collection in Firestore.
 
 Keep the joined device’s portal running. About every 30 seconds it checks the
 service, grant deadline, local tunnel address and the owner’s TLS listener.
-Open **View enrollment → WireGuard controls** to see the latest background
-check. A failed owner probe can mean the owner is asleep. The companion
+Open **View enrollment** and look under **WireGuard connection** for the
+latest background check. A failed owner probe can mean the owner is asleep. The companion
 retries endpoint discovery with backoff while the tunnel stays available
 to other peers. A connection change during the renewal window triggers a
 fresh renewal attempt. **Stop tunnel** suspends automatic checks and renewal.

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{if .Waiting}}<script src="/enroll?asset=status" defer></script>{{end}}
-  <title>Join a mesh · AI Inference Mesh</title>
+  <title>{{if .CanRefresh}}Enrollment{{else}}Join a mesh{{end}} · AI Inference Mesh</title>
   {{template "device-styles"}}
 </head>
 <body>
@@ -24,29 +24,31 @@
     {{end}}
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     {{if .Waiting}}<a data-enrollment-refresh href="/enroll">Refresh status</a>{{end}}
-    {{if .Joined}}<a class="button" href="/catalog/status">View model readiness</a>{{end}}
+    {{if .Joined}}
+    <div class="enrollment-actions">
+      <a class="button" href="/catalog/status">View model readiness</a>
+      <a href="#connection-settings">Update connection settings</a>
+      <a href="#worker-settings">Worker resources</a>
+    </div>
+    {{end}}
   </section>
   {{end}}
   {{if .Tunnel.Available}}
-  {{if .CanRefresh}}<details class="details enrollment-tunnel"{{if or .Tunnel.Error .Tunnel.AddressMissing .Tunnel.PeerUnreachable .TunnelHealth.Problem .Tunnel.Busy .TunnelNotice}} open{{end}}><summary>WireGuard controls</summary>{{end}}
-  <section id="wireguard">
-    {{if .CanRefresh}}<h2>Tunnel status</h2>{{else}}<h2>WireGuard setup</h2>{{end}}
-    {{if and .Tunnel.State (not (and .Tunnel.Bootstrap (not .Tunnel.Installed)))}}<p role="status">{{.Tunnel.State}}</p>{{end}}
+  <section id="wireguard" aria-labelledby="wireguard-heading">
+    <h2 id="wireguard-heading">{{if .CanRefresh}}WireGuard connection{{else}}WireGuard setup{{end}}</h2>
+    {{if and .Tunnel.State (not (and .Tunnel.Bootstrap (not .Tunnel.Installed)))}}<p role="status"><strong>{{.Tunnel.State}}</strong></p>{{end}}
     {{if .Tunnel.PeerUnreachable}}
-    <p>The tunnel has its assigned address, but Mesh could not verify the owner’s enrollment endpoint. Keep Mesh open while it retries. If this persists, ask the owner to verify that the mesh and enrollment listener are running. If only this device is affected, ask its network administrator to check access to the owner’s enrollment endpoint.</p>
+    <p>Mesh could not verify the owner’s enrollment endpoint. Keep Mesh open while it retries. If the owner stays unreachable, ask the owner to check that Mesh is running. If only this device is affected, ask its network administrator to check access to the owner’s enrollment endpoint.</p>
     {{end}}
-    {{if not .TunnelHealth.Checked.IsZero}}
-    <p class="hint">Last background check · {{.TunnelHealth.Checked.Format "02 Jan 2006 15:04:05 MST"}}{{if .TunnelHealth.Problem}} · {{.TunnelHealth.Problem}}{{else if not .Tunnel.PeerUnreachable}} · Owner enrollment endpoint verified{{end}}</p>
+    {{if or .TunnelExpiry (not .TunnelHealth.Checked.IsZero)}}
+    <dl class="enrollment-health">
+      {{if .TunnelExpiry}}<div><dt>Grant {{if .TunnelGrantExpired}}expired{{else}}expires{{end}}</dt><dd>{{.TunnelExpiry}}</dd></div>{{end}}
+      {{if not .TunnelHealth.Checked.IsZero}}<div><dt>Last background check</dt><dd>{{.TunnelHealth.Checked.Format "02 Jan 2006 15:04:05 MST"}}</dd></div>{{end}}
+    </dl>
     {{end}}
-    {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh starts trying to renew four hours before expiry and can use the HTTPS gateway if WireGuard is down. On macOS, scheduled renewals use the authorized background service.</p>{{end}}
+    {{if .TunnelHealth.Problem}}<p class="hint">{{.TunnelHealth.Problem}}</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}
     {{if .TunnelNotice}}<p class="notice" role="status">{{.TunnelNotice}}</p>{{end}}
-    {{if .PastGrantRecovery}}
-    <details class="details"><summary>Earlier grant recovery message</summary>
-      <p>The current grant is still valid. The gateway previously reported:</p>
-      <p>{{.PastGrantRecovery}}</p>
-    </details>
-    {{end}}
     {{if and .Tunnel.Busy .CanRefresh}}<p role="status">Applying WireGuard changes… <a data-enrollment-refresh href="/enroll">Check status</a></p>{{end}}
     {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
         {{if .Tunnel.PublicKey}}
@@ -70,84 +72,54 @@
       <p>Share this device’s public signing key with the mesh owner to receive its WireGuard grant.</p>
       <p><code>{{.Tunnel.PublicKey}}</code></p>
       {{else}}
-      <form method="post" action="/enroll" enctype="multipart/form-data">
+      {{if .CanRestoreRecovery}}
+      <div class="enrollment-recovery">
+        <h3>Restore the device recovery ticket</h3>
+        <p>Use the original invite for this device to restore automatic grant renewal. Your mesh membership and connection settings stay in place.</p>
+        <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+          <input type="hidden" name="token" value="{{.Token}}">
+          <label for="recovery-invite">Original device invite</label>
+          <input id="recovery-invite" name="invite" type="file" accept=".mesh-invite" required>
+          <button name="action" value="restore-recovery">Restore recovery ticket</button>
+        </form>
+      </div>
+      {{end}}
+      <form class="enrollment-actions" method="post" action="/enroll" enctype="multipart/form-data">
         <input type="hidden" name="token" value="{{.Token}}">
-        {{if .Tunnel.Running}}<button name="action" value="wireguard-stop">Stop tunnel</button>
-        {{else}}<button name="action" value="wireguard-start">{{if and .CanRefreshGrant .TunnelGrantExpired}}Refresh grant and start tunnel{{else}}Start tunnel{{end}}</button>{{end}}
+        {{if .Tunnel.Running}}<button class="secondary" name="action" value="wireguard-stop">Stop tunnel</button>
+        {{else}}<button{{if .CanRestoreRecovery}} class="secondary"{{end}} name="action" value="wireguard-start">{{if and .CanRefreshGrant .TunnelGrantExpired}}Refresh grant and start tunnel{{else}}Start tunnel{{end}}</button>{{end}}
         {{if and .CanRefreshGrant (or .Tunnel.Running (and .TunnelRunRequested (not .TunnelGrantExpired)))}}
         <button class="secondary" name="action" value="wireguard-refresh">Refresh grant</button>
         {{end}}
       </form>
-      {{if .CanUpdateProbe}}
-      <details{{if .Tunnel.Error}} open{{end}}>
-        <summary>Update tunnel health check</summary>
-        <p>Apply the enrollment endpoint from your saved invite to the WireGuard service.</p>
-        <form method="post" action="/enroll" enctype="multipart/form-data">
-          <input type="hidden" name="token" value="{{.Token}}">
-          <button class="secondary" name="action" value="wireguard-update-probe">Update tunnel health check</button>
-        </form>
-      </details>
       {{end}}
-      {{if .CanEnableRecovery}}
-      <details>
-        <summary>Automatic recovery on macOS</summary>
-        <p>New installations enable automatic renewal during setup. If macOS keeps asking for approval, update the background service once. This allows your account to submit owner-signed grants. A running tunnel may briefly disconnect.</p>
-        <form method="post" action="/enroll" enctype="multipart/form-data">
-          <input type="hidden" name="token" value="{{.Token}}">
-          <button class="secondary" name="action" value="wireguard-enable-recovery">Enable automatic recovery</button>
-        </form>
-      </details>
-      {{end}}
-      {{if .CanRestoreRecovery}}
-      <details open>
-        <summary>Restore the device recovery ticket</summary>
-        <p>Choose the original device invite used to enroll. Mesh keeps your current connection settings and membership.</p>
-        <form method="post" action="/enroll" enctype="multipart/form-data">
-          <input type="hidden" name="token" value="{{.Token}}">
-          <label for="recovery-invite">Original device invite</label>
-          <input id="recovery-invite" name="invite" type="file" accept=".mesh-invite" required>
-          <button class="secondary" name="action" value="restore-recovery">Restore recovery ticket</button>
-        </form>
-      </details>
-      {{end}}
-      <details>
-        <summary>Advanced recovery</summary>
-        <p>Device signing key <code>{{.Tunnel.PublicKey}}</code></p>
-      {{end}}
-      <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
-        <input type="hidden" name="token" value="{{.Token}}">
-        <label for="wireguard-grant">Signed WireGuard device grant</label>
-        <input id="wireguard-grant" name="wireguard_grant" type="file" accept=".json" required>
-        {{if .Tunnel.Installed}}<button name="action" value="wireguard-renew">Apply renewed grant file</button>
-        {{else}}<button name="action" value="wireguard-install">Install and start background tunnel</button>{{end}}
-        <p class="hint">{{if .Tunnel.Installed}}Use this when the owner gives you a signed grant file, for example when the tunnel is down and automatic renewal cannot reach the owner. {{end}}Approve the local administrator prompt to apply the service change.</p>
-      </form>
-      {{if .Tunnel.Installed}}</details>{{end}}
       {{end}}
     {{end}}
   </section>
-  {{if .CanRefresh}}</details>{{end}}
   {{else if .Directory.Configured}}
-  <p class="hint">Install the Mesh WireGuard companion on this device to set up a background tunnel here.</p>
+  <section><h2>WireGuard setup</h2><p>Install the Mesh WireGuard companion on this device to set up a background tunnel.</p></section>
   {{end}}
-  {{if .Directory.Configured}}
-  <details>
-    <summary>WireGuard directory details</summary>
-    <p>Primary <code>{{.Directory.PrimaryURL}}</code></p>
-    {{if .Directory.BackupURL}}<p>Backup <code>{{.Directory.BackupURL}}</code></p>{{end}}
-    <p><a href="/enroll?download=wireguard-directory">Download directory settings</a></p>
-  </details>
+  {{if and .Tunnel.Available (not .Tunnel.Bootstrap) (not .Tunnel.Installed) .Tunnel.PublicKey (not .Tunnel.Busy)}}
+  <section>
+    <h2>Install your WireGuard grant</h2>
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <label for="wireguard-grant">Signed WireGuard device grant from the mesh owner</label>
+      <input id="wireguard-grant" name="wireguard_grant" type="file" accept=".json" required>
+      <button name="action" value="wireguard-install">Install and start tunnel</button>
+    </form>
+  </section>
   {{end}}
   {{if and .CanReplace (not .CanJoin) (not .Tunnel.Installed)}}
-  <details>
-    <summary>Use a replacement invite</summary>
-    <form method="post" action="/enroll" enctype="multipart/form-data">
+  <section>
+    <h2>Replace your invite</h2>
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
       <input type="hidden" name="token" value="{{.Token}}">
       <label for="replacement">New WireGuard invite for this mesh</label>
       <input id="replacement" name="invite" type="file" accept=".mesh-invite" required>
       <button name="action" value="replace-wireguard">Replace invite</button>
     </form>
-  </details>
+  </section>
   {{end}}
   {{if .CanJoin}}
   {{if .Additional}}<p class="notice">This saves the invite on this device. Switch to the saved mesh from Meshes to start enrollment before the invite expires. Only one mesh runs at a time.</p>{{end}}
@@ -158,10 +130,7 @@
     <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
     {{if .ClusterID}}
     <input type="hidden" name="cluster_id" value="{{.ClusterID}}">
-    <details>
-      <summary>Trusted mesh ID</summary>
-      <code>{{.ClusterID}}</code>
-    </details>
+    <p class="hint">Trusted mesh ID <code>{{.ClusterID}}</code></p>
     {{else}}
     <label for="cluster-id">Trusted mesh ID</label>
     <input id="cluster-id" name="cluster_id" maxlength="64" autocomplete="off" required>
@@ -174,25 +143,65 @@
   </form>
   {{if not .Additional}}<p class="home-settings"><a href="/join">Import a descriptor manually</a></p>{{end}}
   {{else if .CanRefresh}}
-  <details class="details"{{if .Error}} open{{end}}><summary>Worker resource limits</summary>
-  <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
-    <input type="hidden" name="token" value="{{.Token}}">
-    <input type="hidden" name="action" value="resources">
-    {{template "worker-resources" .Resources}}
-    <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the worker using the existing membership.</p>
-    <button type="submit">Save worker resources</button>
-  </form>
+  <section id="connection-settings">
+    <h2>Update connection settings</h2>
+    <p>Import an updated invite if the owner changed the mesh’s network settings. Downloaded stages stay on this device.</p>
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <input type="hidden" name="action" value="refresh">
+      <label for="invite">Updated invite for this mesh</label>
+      <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
+      <button class="secondary" type="submit">Refresh connection settings</button>
+    </form>
+  </section>
+  {{end}}
+  {{if or .Tunnel.Installed .Directory.Configured}}
+  <details class="details enrollment-support">
+    <summary>WireGuard troubleshooting</summary>
+    {{if and .Tunnel.Installed (not .Tunnel.Busy)}}
+    {{if .TunnelExpiry}}<p>Mesh tries to renew four hours before expiry and can use the HTTPS gateway if WireGuard is down.</p>{{end}}
+    {{if .PastGrantRecovery}}<p><strong>Earlier grant recovery message</strong> · {{.PastGrantRecovery}}. The current grant is valid.</p>{{end}}
+    {{if .CanUpdateProbe}}
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <p>Use the owner’s current enrollment address from the saved invite for tunnel health checks.</p>
+      <button class="secondary" name="action" value="wireguard-update-probe">Update tunnel health check</button>
+    </form>
+    {{end}}
+    {{if .CanEnableRecovery}}
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <p>If scheduled renewal still asks for a password, authorize the macOS background service once. The tunnel may briefly disconnect.</p>
+      <button class="secondary" name="action" value="wireguard-enable-recovery">Enable automatic recovery</button>
+    </form>
+    {{end}}
+    {{if .Tunnel.PublicKey}}
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <label for="wireguard-grant">Signed WireGuard device grant from the mesh owner</label>
+      <input id="wireguard-grant" name="wireguard_grant" type="file" accept=".json" required>
+      <button class="secondary" name="action" value="wireguard-renew">Apply renewed grant file</button>
+    </form>
+    <p>Device signing key <code>{{.Tunnel.PublicKey}}</code></p>
+    {{end}}
+    {{end}}
+    {{if .Directory.Configured}}
+    <p>Primary directory <code>{{.Directory.PrimaryURL}}</code></p>
+    {{if .Directory.BackupURL}}<p>Backup directory <code>{{.Directory.BackupURL}}</code></p>{{end}}
+    <a href="/enroll?download=wireguard-directory">Download directory settings</a>
+    {{end}}
   </details>
-  <details class="details"><summary>Use an updated invite</summary>
-  <p class="hint">Use this if the owner changed the mesh’s network settings. Downloaded stages stay on this device.</p>
-  <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
-    <input type="hidden" name="token" value="{{.Token}}">
-    <input type="hidden" name="action" value="refresh">
-    <label for="invite">Updated invite for this mesh</label>
-    <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
-    <button type="submit">Refresh connection settings</button>
-  </form>
-  </details>
+  {{end}}
+  {{if .CanRefresh}}
+  <section id="worker-settings">
+    <form class="form-fields" method="post" action="/enroll" enctype="multipart/form-data">
+      <input type="hidden" name="token" value="{{.Token}}">
+      <input type="hidden" name="action" value="resources">
+      {{template "worker-resources" .Resources}}
+      <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the worker using the existing membership.</p>
+      <button class="secondary" type="submit">Save worker resources</button>
+    </form>
+  </section>
   {{end}}
 </main>
 </body>

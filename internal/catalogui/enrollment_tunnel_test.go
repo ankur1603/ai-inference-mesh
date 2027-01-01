@@ -18,6 +18,40 @@ import (
 	"ai-inference-mesh/internal/wgservice"
 )
 
+func TestEnrollmentShowsRequiredActionsOutsideTroubleshooting(t *testing.T) {
+	view := enrollmentView{
+		CanRefresh: true, CanRestoreRecovery: true, CanEnableRecovery: true,
+		Status: "Waiting for WireGuard", TunnelGrantExpired: true,
+		Tunnel: tunnelSetupView{Available: true, Installed: true, PublicKey: "device-key"},
+	}
+	response := httptest.NewRecorder()
+	renderEnrollment(response, http.StatusOK, view)
+	if response.Code != http.StatusOK {
+		t.Fatalf("render enrollment: %d", response.Code)
+	}
+	body := response.Body.String()
+	before, after, found := strings.Cut(body, "<details")
+	if !found || strings.Count(body, "<details") != 1 {
+		t.Fatal("expected one WireGuard troubleshooting disclosure")
+	}
+	troubleshooting, worker, found := strings.Cut(after, "</details>")
+	if !found {
+		t.Fatal("missing closing troubleshooting disclosure")
+	}
+	for _, control := range []string{`value="restore-recovery"`, `value="wireguard-start"`, `value="refresh"`} {
+		if !strings.Contains(before, control) {
+			t.Errorf("expected %s before troubleshooting", control)
+		}
+	}
+	if !strings.Contains(troubleshooting, `value="wireguard-enable-recovery"`) ||
+		!strings.Contains(troubleshooting, `value="wireguard-renew"`) {
+		t.Fatal("missing manual support actions")
+	}
+	if !strings.Contains(worker, `value="resources"`) {
+		t.Fatal("worker settings are missing outside troubleshooting")
+	}
+}
+
 func TestEnrollmentExplainsCurrentOwnerEndpointFailure(t *testing.T) {
 	view := enrollmentView{
 		CanRefresh: true,

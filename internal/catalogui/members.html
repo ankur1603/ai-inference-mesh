@@ -73,7 +73,7 @@
       {{if .Tunnels.Configured}}
       <p><strong>WireGuard · Single device</strong></p>
       <p>Share the invite file and join link privately. The worker has one hour to use the invite.</p>
-      <details class="details"><summary>Move a LAN worker to WireGuard</summary><p>On the worker, open View enrollment → Use an updated invite and choose Refresh connection settings with the new file. The model cache stays on the worker.</p></details>
+      <details class="details"><summary>Move a LAN worker to WireGuard</summary><p>On the worker, open View enrollment, select the new invite under Update connection settings, then choose Refresh connection settings. The model cache stays on the worker.</p></details>
       <details class="details"><summary>WireGuard directory details</summary><p><code>{{.Tunnels.Gateway}}</code></p></details>
       <form class="wide" method="post" action="/members">
         <input type="hidden" name="token" value="{{.Token}}">

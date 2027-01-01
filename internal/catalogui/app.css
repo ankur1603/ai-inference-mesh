@@ -335,7 +335,24 @@
   .enrollment-status { border-inline-start: 4px solid var(--accent); }
   .enrollment-status > :not(:first-child), .enrollment-page #wireguard > :not(:first-child) { margin-block-start: .55rem; }
   .enrollment-status > a { display: inline-block; }
-  .enrollment-tunnel > section { margin-block-start: .7rem; }
+  .enrollment-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; }
+  .enrollment-health {
+    display: flex; flex-wrap: wrap; gap: .55rem 2rem; padding: .75rem 0;
+    border-block: 1px solid var(--line); margin-block: .8rem;
+  }
+  .enrollment-health dt { color: var(--muted); font-size: .86rem; }
+  .enrollment-health dd { margin: .15rem 0 0; font-weight: 600; }
+  .enrollment-recovery {
+    padding: 1rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent);
+    border-radius: 9px; background: var(--canvas);
+  }
+  .enrollment-recovery p { margin-block: .5rem .75rem; }
+  .enrollment-page .form-fields { max-inline-size: 44rem; }
+  .enrollment-page code { overflow-wrap: anywhere; }
+  .enrollment-page input[type="file"] { min-inline-size: 0; max-inline-size: 100%; }
+  .enrollment-support { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 9px; }
+  .enrollment-support form { border-block-start: 1px solid var(--line); padding-block-start: .75rem; margin-block: .75rem; }
+  .enrollment-support form p { margin: 0; }
   .status-details { font-size: .9rem; }
   .stage-history { display: inline-block; margin-block-start: .35rem; }
   .stage-tracker { margin-block: .8rem; font-size: .92rem; }
