@@ -142,14 +142,14 @@ func TestInstalledGrantExplainsWaitingForOwner(t *testing.T) {
 		{"other error", false, true, false, false, false},
 	} {
 		t.Run(opts.name, func(t *testing.T) {
-			v := enrollmentView{Status: "Connecting to the cluster", Error: "original error", CanJoin: opts.expired,
+			v := enrollmentView{Status: "Connecting to the mesh", Error: "original error", CanJoin: opts.expired,
 				Tunnel: tunnelSetupView{Bootstrap: true, Running: opts.running, AddressMissing: opts.addressMissing}}
 			describeInstalledGrant(&v, opts.waiting)
 			if opts.want {
-				if v.Status != "WireGuard grant installed" || v.ActionBy != "Cluster owner" || !strings.Contains(v.NextStep, "Waiting for the cluster owner") || !v.Waiting || v.Error != "" {
+				if v.Status != "WireGuard grant installed" || v.ActionBy != "Mesh owner" || !strings.Contains(v.NextStep, "Waiting for the mesh owner") || !v.Waiting || v.Error != "" {
 					t.Fatalf("incorrect waiting state: %+v", v)
 				}
-			} else if v.Status != "Connecting to the cluster" || v.Error != "original error" {
+			} else if v.Status != "Connecting to the mesh" || v.Error != "original error" {
 				t.Fatalf("unexpected grant status: %+v", v)
 			}
 		})

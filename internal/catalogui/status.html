@@ -27,13 +27,13 @@
     {{with .LocalCache}}<section class="section-gap"><h2>This device’s model cache</h2><label>{{storageSize .Used}} of {{storageSize .Budget}}<meter min="0" max="{{.Budget}}" value="{{.Used}}"></meter></label><p class="hint">Measured {{.CheckedAt}}</p><a href="/model-cache">Manage model cache</a></section>{{end}}
     <nav class="actions section-gap" aria-label="Device settings">
     {{if .Members}}<a class="button secondary" href="/members">Members and approvals</a>{{end}}
-    {{with .Navigation.ClusterURL}}<a class="button secondary" href="{{.}}">Cluster settings</a>{{end}}
+    {{with .Navigation.ClusterURL}}<a class="button secondary" href="{{.}}">Mesh settings</a>{{end}}
     </nav>
     {{else if eq .View "overview"}}
     {{range $runtime, $problem := .CacheProblems}}
     <p role="status">Local {{$runtime}} cache · {{$problem}}</p>
     {{end}}
-    <nav class="actions" aria-label="Cluster management">
+    <nav class="actions" aria-label="Mesh management">
       <a href="?view=chat&amp;page={{.Page}}">Chat and API setup</a>
       {{if .CanEdit}}
       <a href="/catalog">Model catalog</a>
@@ -112,7 +112,7 @@
       {{end}}
     </section>
     {{else}}
-    <section class="section-gap"><p>{{if .Revision}}This cluster has no approved models.{{else}}Waiting for an approved model catalog.{{end}}</p>{{if .CanEdit}}<a class="button" href="/catalog?add=1#add-model">Add a model</a>{{end}}</section>
+    <section class="section-gap"><p>{{if .Revision}}This mesh has no approved models.{{else}}Waiting for an approved model catalog.{{end}}</p>{{if .CanEdit}}<a class="button" href="/catalog?add=1#add-model">Add a model</a>{{end}}</section>
     {{end}}
     </div>
     {{else}}

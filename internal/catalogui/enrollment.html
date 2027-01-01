@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {{if .Waiting}}<script src="/enroll?asset=status" defer></script>{{end}}
-  <title>Join a cluster · AI Inference Mesh</title>
+  <title>Join a mesh · AI Inference Mesh</title>
   {{template "device-styles"}}
 </head>
 <body>
 {{template "shell" .Navigation}}
 <main id="main" class="enrollment-page stack">
-<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Meshes</a><span aria-hidden="true">/</span><span aria-current="page">Enrollment</span></nav>
 
   <header class="heading"><div>
-    <h1>{{if .CanRefresh}}Enrollment{{else}}Join a cluster{{end}}</h1>
+    <h1>{{if .CanRefresh}}Enrollment{{else}}Join a mesh{{end}}</h1>
     {{if .Cluster}}<p>{{.Cluster}} · {{.Name}} · {{if .WireGuard}}WireGuard{{else}}LAN{{end}}</p>{{end}}
   </div></header>
   {{if or .Status .Error}}
@@ -41,7 +41,7 @@
     {{if and .Tunnel.Busy .CanRefresh}}<p role="status">Applying WireGuard changes… <a data-enrollment-refresh href="/enroll">Check status</a></p>{{end}}
     {{if and .Tunnel.Bootstrap (not .Tunnel.Installed)}}
         {{if .Tunnel.PublicKey}}
-        <p class="hint">Device signing key for the cluster owner</p>
+        <p class="hint">Device signing key for the mesh owner</p>
         <p><code>{{.Tunnel.PublicKey}}</code></p>
         {{end}}
         {{if and .Tunnel.Retry (not .Tunnel.Busy)}}
@@ -58,7 +58,7 @@
       </form>
       {{else}}
       {{if not .Tunnel.Installed}}
-      <p>Share this device’s public signing key with the cluster owner to receive its WireGuard grant.</p>
+      <p>Share this device’s public signing key with the mesh owner to receive its WireGuard grant.</p>
       <p><code>{{.Tunnel.PublicKey}}</code></p>
       {{else}}
       <form method="post" action="/enroll" enctype="multipart/form-data">
@@ -122,27 +122,27 @@
     <summary>Use a replacement invite</summary>
     <form method="post" action="/enroll" enctype="multipart/form-data">
       <input type="hidden" name="token" value="{{.Token}}">
-      <label for="replacement">New WireGuard invite for this cluster</label>
+      <label for="replacement">New WireGuard invite for this mesh</label>
       <input id="replacement" name="invite" type="file" accept=".mesh-invite" required>
       <button name="action" value="replace-wireguard">Replace invite</button>
     </form>
   </details>
   {{end}}
   {{if .CanJoin}}
-  {{if .Additional}}<p class="notice">This saves the invite on this device. Switch to the saved mesh from Clusters to start enrollment before the invite expires. Only one mesh runs at a time.</p>{{end}}
-  <p class="intro">{{if .ClusterID}}Select the invite file for this cluster. Mesh will verify it against the trusted ID.{{else}}Open the join link shared by the owner to fill in the trusted ID automatically, or enter it below.{{end}}</p>
+  {{if .Additional}}<p class="notice">This saves the invite on this device. Switch to the saved mesh from Meshes to start enrollment before the invite expires. Only one mesh runs at a time.</p>{{end}}
+  <p class="intro">{{if .ClusterID}}Select the invite file for this mesh. Mesh will verify it against the trusted ID.{{else}}Open the join link shared by the owner to fill in the trusted ID automatically, or enter it below.{{end}}</p>
   <form class="wide" method="post" action="{{if .Additional}}/join-worker{{else}}/enroll{{end}}" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
-    <label for="invite">Cluster invite</label>
+    <label for="invite">Mesh invite</label>
     <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
     {{if .ClusterID}}
     <input type="hidden" name="cluster_id" value="{{.ClusterID}}">
     <details>
-      <summary>Trusted cluster ID</summary>
+      <summary>Trusted mesh ID</summary>
       <code>{{.ClusterID}}</code>
     </details>
     {{else}}
-    <label for="cluster-id">Trusted cluster ID</label>
+    <label for="cluster-id">Trusted mesh ID</label>
     <input id="cluster-id" name="cluster_id" maxlength="64" autocomplete="off" required>
     {{end}}
     <label for="name">Node name</label>
@@ -163,11 +163,11 @@
   </form>
   </details>
   <details class="details"><summary>Use an updated invite</summary>
-  <p class="hint">Use this if the owner changed the cluster’s network settings. Downloaded stages stay on this device.</p>
+  <p class="hint">Use this if the owner changed the mesh’s network settings. Downloaded stages stay on this device.</p>
   <form class="wide" method="post" action="/enroll" enctype="multipart/form-data">
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="refresh">
-    <label for="invite">Updated invite for this cluster</label>
+    <label for="invite">Updated invite for this mesh</label>
     <input id="invite" name="invite" type="file" accept=".mesh-invite,.json" required>
     <button type="submit">Refresh connection settings</button>
   </form>

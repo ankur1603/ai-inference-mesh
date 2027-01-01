@@ -4,10 +4,10 @@
   <div class="shell-inner">
     <a class="brand" href="{{.HomeURL}}"><span class="brand-mark" aria-hidden="true">M</span>AI Inference Mesh</a>
     <nav class="app-nav" aria-label="Main navigation">
-      {{if ne .Page "Clusters"}}
-      <a href="{{.HomeURL}}">Clusters</a>
+      {{if ne .Page "Meshes"}}
+      <a href="{{.HomeURL}}">Meshes</a>
       {{if .Connected}}
-      <a href="/catalog/status"{{if eq .Page "Cluster status"}} aria-current="page"{{end}}>Cluster status</a>
+      <a href="/catalog/status"{{if eq .Page "Mesh status"}} aria-current="page"{{end}}>Mesh status</a>
       <a href="/catalog/status?view=devices"{{if eq .Page "Devices"}} aria-current="page"{{end}}>Devices</a>
       {{end}}
       {{end}}
@@ -26,7 +26,7 @@
 
 {{define "breadcrumb"}}
 <nav class="breadcrumbs" aria-label="Breadcrumb">
-  <a href="{{.Home}}">Clusters</a>
+  <a href="{{.Home}}">Meshes</a>
   <span aria-hidden="true">/</span>
   {{if .ClusterURL}}<a href="{{.ClusterURL}}">{{.Cluster}}</a>{{else}}<span>{{.Cluster}}</span>{{end}}
   <span aria-hidden="true">/</span>

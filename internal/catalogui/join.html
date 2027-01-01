@@ -3,29 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Join a cluster</title>
+  <title>Join a mesh</title>
   {{template "device-styles"}}
 </head>
 <body>
 {{template "shell" .Navigation}}
   <main id="main">
-<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Mesh home</a><span aria-hidden="true">/</span><span aria-current="page">Join a cluster</span></nav>
-    <h1>Join a cluster</h1>
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Meshes</a><span aria-hidden="true">/</span><span aria-current="page">Join a mesh</span></nav>
+    <h1>Join a mesh</h1>
     <p><a href="/enroll">Join with an invite</a></p>
     {{if .ClusterName}}<p class="notice" role="status">Joined <strong>{{.ClusterName}}</strong> as <strong>{{.NodeName}}</strong>. This state directory is ready for the mesh daemon.</p>{{end}}
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     <form class="wide" method="post" action="/join" enctype="multipart/form-data">
       <input type="hidden" name="token" value="{{.Token}}">
-      <label for="descriptor">Signed cluster descriptor</label>
+      <label for="descriptor">Signed mesh descriptor</label>
       <input id="descriptor" name="descriptor" type="file" accept=".json,application/json" required>
-      <label for="cluster-id">Cluster ID fingerprint</label>
+      <label for="cluster-id">Mesh ID fingerprint</label>
       <input id="cluster-id" name="cluster_id" value="{{.ClusterID}}" maxlength="64" required>
-      <p class="hint">Use the fingerprint you received from the cluster organizer.</p>
-      <label for="node-name">Node name in this cluster</label>
+      <p class="hint">Use the fingerprint you received from the mesh owner.</p>
+      <label for="node-name">Node name in this mesh</label>
       <input id="node-name" name="node_name" value="{{.NodeName}}" maxlength="80" autocomplete="off">
-      <p class="hint">The default is your login name. Choose another display name for this cluster if you prefer.</p>
+      <p class="hint">The default is your login name. Choose another display name for this mesh if you prefer.</p>
       {{template "terms-note"}}
-      <button type="submit">Join cluster</button>
+      <button type="submit">Join a mesh</button>
     </form>
   </main>
 </body>

@@ -11,7 +11,7 @@
 {{template "shell" .Navigation}}
 <main id="main" class="members-page stack">
   <nav class="breadcrumbs" aria-label="Breadcrumb">
-    {{if .ClusterPage}}<a href="/">Clusters</a><span aria-hidden="true">/</span><a href="{{.ClusterPage}}">{{.Cluster}}</a><span aria-hidden="true">/</span>{{end}}
+    {{if .ClusterPage}}<a href="/">Meshes</a><span aria-hidden="true">/</span><a href="{{.ClusterPage}}">{{.Cluster}}</a><span aria-hidden="true">/</span>{{end}}
     <span aria-current="page">Members and invites</span>
   </nav>
   <header class="heading">
@@ -150,7 +150,7 @@
       <h2 id="approved-heading">Approved devices</h2>
       <a id="refresh-devices" href="/members?device_page={{.DevicePage}}&amp;device_search={{urlquery .DeviceSearch}}#approved-devices">Refresh devices</a>
     </div>
-    <p class="hint">{{if .WireGuard}}Tunnel IPs stay the same when devices switch networks.{{else}}Worker IPs are recorded at enrollment.{{end}} Check Cluster status to see which stages are serving.</p>
+    <p class="hint">{{if .WireGuard}}Tunnel IPs stay the same when devices switch networks.{{else}}Worker IPs are recorded at enrollment.{{end}} Check Mesh status to see which stages are serving.</p>
     <form class="actions device-search" method="get" action="/members#approved-devices">
       <label for="device-search">Find a device</label>
       <input id="device-search" name="device_search" type="search" value="{{.DeviceSearch}}" placeholder="Name, address, or peer ID">

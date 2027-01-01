@@ -321,7 +321,7 @@ func (d *devicePortal) hasJoin() (bool, error) {
 }
 
 func renderCreatePage(w http.ResponseWriter, r *http.Request, status int, view catalogui.CreateView) {
-	view.Navigation = catalogui.PortalNavigation(r.Context(), "Cluster settings")
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Mesh settings")
 	catalogui.RenderCreate(w, status, view)
 }
 
@@ -343,7 +343,7 @@ func (d *devicePortal) createPage(w http.ResponseWriter, r *http.Request) {
 		view.Managed = d.managed != nil
 		joined, err := d.hasJoin()
 		if err != nil || joined {
-			view.Joined, view.Error = true, "This workspace already has a cluster profile. Open Mesh home to use it."
+			view.Joined, view.Error = true, "This workspace already has a mesh profile. Open Mesh home to use it."
 			renderCreatePage(w, r, http.StatusConflict, view)
 			return
 		}
@@ -394,7 +394,7 @@ func (d *devicePortal) ownerSettingsView(settings ownerSettings) catalogui.Creat
 func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
-		http.Error(w, "Invalid create cluster form", http.StatusForbidden)
+		http.Error(w, "Invalid mesh setup form", http.StatusForbidden)
 		return
 	}
 
@@ -499,7 +499,7 @@ func (d *devicePortal) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if joined, err := d.hasJoin(); err != nil || joined {
-		http.Error(w, "This workspace already has a cluster profile", http.StatusConflict)
+		http.Error(w, "This workspace already has a mesh profile", http.StatusConflict)
 		return
 	}
 	view := catalogui.CreateView{Token: d.token, Name: strings.TrimSpace(r.PostForm.Get("name")), Mode: r.PostForm.Get("mode"),

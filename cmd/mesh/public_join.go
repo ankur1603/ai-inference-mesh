@@ -349,7 +349,7 @@ func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Re
 }
 
 func renderPublicJoin(w http.ResponseWriter, r *http.Request, code int, view publicJoinView) {
-	view.Navigation = catalogui.PortalNavigation(r.Context(), "Join cluster")
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Join a mesh")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)

@@ -100,7 +100,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 
 func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) {
 	view := d.clusterView(r.Host)
-	view.Navigation = catalogui.PortalNavigation(r.Context(), "Clusters")
+	view.Navigation = catalogui.PortalNavigation(r.Context(), "Meshes")
 	view.Token = d.token
 	if d.shared {
 		view.Connection = "Shared WireGuard"
@@ -128,12 +128,12 @@ func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) 
 	}
 	view.Discover = true
 	if d.managedUnavailable {
-		view.ManagedError = "The saved-cluster service could not start. Check the Mesh portal log."
+		view.ManagedError = "Mesh could not load saved meshes. Check the Mesh portal log."
 	}
 	if d.managed != nil {
 		list, err := d.managed.list(r.Context())
 		if err != nil {
-			view.ManagedError = "Saved clusters are temporarily unavailable."
+			view.ManagedError = "Saved meshes are temporarily unavailable."
 		} else {
 			view.Managed = list
 			for _, row := range list.Rows {
@@ -145,11 +145,11 @@ func (d *devicePortal) serveClusterList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (d *devicePortal) serveClusterDetails(w http.ResponseWriter, r *http.Request) {
-	navigation := catalogui.PortalNavigation(r.Context(), "Cluster details")
+	navigation := catalogui.PortalNavigation(r.Context(), "Mesh details")
 	query := r.URL.Query()
 	if query.Has("state") {
 		if d.managed == nil {
-			renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Navigation: navigation, Details: true, Error: "Saved cluster details are temporarily unavailable."})
+			renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Navigation: navigation, Details: true, Error: "Saved mesh details are temporarily unavailable."})
 			return
 		}
 		d.admin.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -222,14 +222,14 @@ func (d *devicePortal) changeServing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *devicePortal) serveManagedDetails(w http.ResponseWriter, r *http.Request, state string) {
-	navigation := catalogui.PortalNavigation(r.Context(), "Cluster details")
+	navigation := catalogui.PortalNavigation(r.Context(), "Mesh details")
 	details, err := d.managed.details(r.Context(), state)
 	if errors.Is(err, errManagedClusterNotFound) {
 		renderMeshHomeStatus(w, http.StatusNotFound, meshHomeView{Navigation: navigation, Details: true, Error: err.Error()})
 		return
 	}
 	if err != nil {
-		renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Navigation: navigation, Details: true, Error: "Saved cluster details are temporarily unavailable."})
+		renderMeshHomeStatus(w, http.StatusServiceUnavailable, meshHomeView{Navigation: navigation, Details: true, Error: "Saved mesh details are temporarily unavailable."})
 		return
 	}
 	view := meshHomeView{
@@ -282,7 +282,7 @@ func (d *devicePortal) homeView() meshHomeView {
 		return view
 	}
 	if joined, err := d.hasJoin(); err != nil {
-		return meshHomeView{Error: "Could not read this device’s cluster profile."}
+		return meshHomeView{Error: "Could not read this device’s mesh profile."}
 	} else if joined {
 		view := meshHomeView{Join: true, Role: "Joined", State: "Connecting", CreateURL: createAnother,
 			EnrollmentDetail: "Open enrollment to see what this device is waiting for."}
@@ -321,7 +321,7 @@ func savedEnrollmentState(job *enrollment.Job, now time.Time) (string, string) {
 func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
-		http.Error(w, "Invalid cluster form", http.StatusForbidden)
+		http.Error(w, "Invalid mesh form", http.StatusForbidden)
 		return
 	}
 	d.mu.Lock()
@@ -332,7 +332,7 @@ func (d *devicePortal) changeOwnerState(w http.ResponseWriter, r *http.Request) 
 	}
 	start := r.URL.Path == "/cluster/start"
 	if d.starting || d.stopping || start == (d.members != nil || d.waitingForTunnel) {
-		http.Error(w, "The cluster state changed. Refresh the cluster page.", http.StatusConflict)
+		http.Error(w, "The mesh state changed. Refresh the page.", http.StatusConflict)
 		return
 	}
 	settings := *d.owner
@@ -386,7 +386,7 @@ func (d *devicePortal) serveMembers(w http.ResponseWriter, r *http.Request) {
 func (d *devicePortal) changeConnectivity(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if r.ParseForm() != nil || d.token == "" || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
-		http.Error(w, "Reload Clusters before updating connectivity", 403)
+		http.Error(w, "Reload Meshes before updating connectivity", 403)
 		return
 	}
 	mode := r.PostForm.Get("mode")

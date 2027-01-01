@@ -3,30 +3,30 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .Starting}}<meta http-equiv="refresh" content="2">{{end}}
-<title>{{if .Saved}}Cluster settings{{else}}Create cluster{{end}} · AI Inference Mesh</title>
+<title>{{if .Saved}}Mesh settings{{else}}Create mesh{{end}} · AI Inference Mesh</title>
 {{template "device-styles"}}
 <script src="/create/network.js" defer></script>
 </head>
 <body>
 {{template "shell" .Navigation}}<main id="main" class="mesh-home create-page">
-<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Clusters</a><span aria-hidden="true">/</span>{{if .Saved}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{if .Saved}}Settings{{else}}Create cluster{{end}}</span></nav>
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a href="/">Meshes</a><span aria-hidden="true">/</span>{{if .Saved}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}<span aria-current="page">{{if .Saved}}Settings{{else}}Create mesh{{end}}</span></nav>
 
 <header class="heading">
   <div>
-    <h1>{{if .Saved}}Cluster settings{{else}}Create a cluster{{end}}</h1>
+    <h1>{{if .Saved}}Mesh settings{{else}}Create a mesh{{end}}</h1>
     {{if .Saved}}<p>{{.Name}}</p>{{end}}
   </div>
 </header>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .PublicDirectorySaved}}<p class="notice" role="status">Discovery directory saved. New invites use these settings. To update existing members, share a fresh invite from <a href="/members">Members and invites</a>.</p>{{end}}
-{{if .EnrollmentPortSaved}}<p class="notice" role="status">Enrollment port saved. Share an updated invite from <a href="/members">Members and invites</a> after the cluster starts.</p>{{end}}
+{{if .EnrollmentPortSaved}}<p class="notice" role="status">Enrollment port saved. Share an updated invite from <a href="/members">Members and invites</a> after the mesh starts.</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .GrantPolicySaved}}<p class="notice" role="status">Grant policy saved. Existing devices use it at their next renewal.</p>{{end}}
 {{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
 {{if .Starting}}
 <section class="create-starting">
   <h2 role="status">Starting {{.Name}}…</h2>
-  <p>{{if .ManagedTunnel}}If macOS asks to install the WireGuard background service, approve the prompt to continue.{{else}}Keep Mesh open while it starts the cluster.{{end}}</p>
+  <p>{{if .ManagedTunnel}}If macOS asks to install the WireGuard background service, approve the prompt to continue.{{else}}Keep Mesh open while it starts the mesh.{{end}}</p>
 </section>
 {{else if .Saved}}
   <form class="wide section-gap" id="network-settings" action="/create" method="post">
@@ -45,7 +45,7 @@
       <input type="hidden" name="token" value="{{.Token}}">
       <input type="hidden" name="action" value="enrollment-port">
       {{template "enrollment-port-fields" .}}
-      <p class="hint">Changing the port restarts a running cluster. Members need an updated invite to refresh their saved connection.</p>
+      <p class="hint">Changing the port restarts a running mesh. Members need an updated invite to refresh their saved connection.</p>
       <button type="submit">Save enrollment port</button>
     </form>
   </details>
@@ -84,7 +84,7 @@
     <input type="hidden" name="action" value="grant-policy">
     <label for="grant-days">Grant lifetime (days)</label>
     <input id="grant-days" name="grant_days" type="number" min="1" max="{{.MaxGrantDays}}" value="{{.GrantDays}}" required>
-    <p class="hint">Applies to new grants and renewals across the cluster. A worker needs valid Mesh membership to request renewal.</p>
+    <p class="hint">Applies to new grants and renewals across the mesh. A worker needs valid Mesh membership to request renewal.</p>
     <button type="submit">Save grant policy</button>
   </form>
   {{end}}
@@ -100,9 +100,9 @@
     <input type="hidden" name="token" value="{{.Token}}">
     <div class="cluster-create-grid">
       <section class="create-fields" aria-labelledby="cluster-basics">
-        <h2 id="cluster-basics">Cluster details</h2>
+        <h2 id="cluster-basics">Mesh details</h2>
         <div class="field">
-          <label for="name">Cluster name</label>
+          <label for="name">Mesh name</label>
           <input id="name" name="name" maxlength="80" value="{{.Name}}" placeholder="e.g. Home lab" required>
         </div>
         <div class="field">
@@ -111,7 +111,7 @@
             <option value="private" {{if eq .Mode "private"}}selected{{end}}>Private · Approve each request</option>
             <option value="public" {{if eq .Mode "public"}}selected{{end}}>Public · Approve invite holders automatically</option>
           </select>
-          <p class="hint" id="membership-help">You can share invites after the cluster starts. Listing a public cluster in Discover meshes is a separate choice.</p>
+          <p class="hint" id="membership-help">You can share invites after the mesh starts. Listing a public mesh in Discover meshes is a separate choice.</p>
         </div>
       </section>
       <section class="create-fields" aria-labelledby="cluster-connection">
@@ -138,10 +138,10 @@
     </details>
     <div class="create-submit">
       {{template "terms-note"}}
-      <div class="actions"><button type="submit">Create cluster</button><a class="button secondary" href="/">Cancel</a></div>
+      <div class="actions"><button type="submit">Create mesh</button><a class="button secondary" href="/">Cancel</a></div>
     </div>
   </form>
-  {{if .Managed}}<p class="home-settings"><a href="/new">Create a local demo with Grafana</a></p>{{end}}
+  {{if .Managed}}<p class="home-settings"><a href="/new">Create a local demo mesh with Grafana</a></p>{{end}}
 {{end}}
 {{define "invite-discovery-fields"}}
   <label for="public-directory-url">Discovery directory URL</label>
@@ -161,7 +161,7 @@
 {{define "directory-origin"}}
   <label for="directory-primary">WireGuard gateway URL</label>
   <input id="directory-primary" name="directory_primary" type="url" value="{{.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-help">
-  <p class="hint" id="directory-help">Use this cluster’s HTTPS gateway URL without a path. Mesh manages the public key during automatic setup.</p>
+  <p class="hint" id="directory-help">Use this mesh’s HTTPS gateway URL without a path. Mesh manages the public key during automatic setup.</p>
 {{end}}
 {{define "peer-address"}}
   <label for="network">How devices connect</label>

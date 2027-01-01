@@ -24,8 +24,8 @@ func TestJoinedPortalCanOpenCreateFormAndSaveDiscoveryURL(t *testing.T) {
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1"+path, nil))
 		return w
 	}
-	if body := get("/").Body.String(); !strings.Contains(body, `href="/create-another">Create cluster`) {
-		t.Fatal("missing Create cluster action")
+	if body := get("/").Body.String(); !strings.Contains(body, `href="/create-another">Create mesh`) {
+		t.Fatal("missing Create mesh action")
 	}
 	redirect := get("/create-another")
 	if redirect.Code != 200 || !strings.Contains(redirect.Body.String(), `action="/cluster/switch"`) {

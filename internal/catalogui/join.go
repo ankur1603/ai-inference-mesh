@@ -26,7 +26,7 @@ type joinView struct {
 func JoinPortal(state string) http.Handler {
 	token := rand.Text()
 	render := func(w http.ResponseWriter, r *http.Request, status int, view joinView) {
-		view.Navigation = PortalNavigation(r.Context(), "Join cluster")
+		view.Navigation = PortalNavigation(r.Context(), "Join a mesh")
 		view.Token = token
 		var body bytes.Buffer
 		if err := joinPage.Execute(&body, view); err != nil {

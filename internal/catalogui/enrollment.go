@@ -169,8 +169,8 @@ func describeInstalledGrant(view *enrollmentView, waitingForOwner bool) {
 		return
 	}
 	view.Status = "WireGuard grant installed"
-	view.ActionBy = "Cluster owner"
-	view.NextStep = "Waiting for the cluster owner’s enrollment connection. Keep Mesh open. There’s no need to import the invite again."
+	view.ActionBy = "Mesh owner"
+	view.NextStep = "Waiting for the mesh owner’s enrollment connection. Keep Mesh open. There’s no need to import the invite again."
 	view.Error = ""
 	view.Waiting = true
 }
@@ -282,7 +282,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 		switch choice {
 		case "requester-invite":
 			if author == "" {
-				http.Error(w, "Requester invitations require the cluster owner", http.StatusForbidden)
+				http.Error(w, "Requester invitations require the mesh owner", http.StatusForbidden)
 				return
 			}
 			data, err := issuer.CreateRequesterInvite(author, desc)
@@ -297,7 +297,7 @@ func EnrollmentAdmin(issuer *enrollment.Issuer, desc cluster.Descriptor, mode, c
 			return
 		case "revoke-requester-invite":
 			if author == "" {
-				http.Error(w, "Requester invitations require the cluster owner", http.StatusForbidden)
+				http.Error(w, "Requester invitations require the mesh owner", http.StatusForbidden)
 				return
 			}
 			if err := issuer.RevokeRequesterInvite(r.PostForm.Get("id")); err != nil {
@@ -405,7 +405,7 @@ func EnrollmentJoinWithRuntimes(ctx context.Context, dir, clusterID string, laun
 		return nil, nil, err
 	}
 	if job != nil && clusterID != "" && job.ClusterID != clusterID {
-		return nil, nil, errors.New("the join state belongs to another cluster")
+		return nil, nil, errors.New("the join state belongs to another mesh")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	join := &joining{runtimes: options, dir: dir, clusterID: clusterID, token: rand.Text(), job: job, launch: launch,
@@ -472,7 +472,7 @@ func (h *enrollmentJoinHandler) ImportPublicInvite(raw []byte, request cluster.P
 		return errors.New("this device already has an enrollment request")
 	}
 	if j.clusterID != "" && request.ClusterID != j.clusterID {
-		return errors.New("this device is already configured for another cluster")
+		return errors.New("this device is already configured for another mesh")
 	}
 	job, err := enrollment.NewPublicJoinJob(j.dir, raw, request, runtime.GOOS+"/"+runtime.GOARCH)
 	if err != nil {
@@ -620,13 +620,13 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			view.Waiting = !j.started
 			view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it installs your credentials."
 			if j.membershipNotice != "" {
-				view.ActionBy, view.NextStep = "Cluster owner", j.membershipNotice
+				view.ActionBy, view.NextStep = "Mesh owner", j.membershipNotice
 			}
 			if j.waitingForTunnel {
 				view.Status, view.Waiting = "Waiting for WireGuard", true
 				view.ActionBy, view.NextStep = "You", "Check the tunnel controls below and start the tunnel if it is stopped."
 			} else if j.restart {
-				view.Status, view.Waiting = "Updating cluster connection", true
+				view.Status, view.Waiting = "Updating mesh connection", true
 				view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it reconnects."
 			} else if j.started && j.err == "" {
 				view.Status, view.Joined = "Joined", true
@@ -637,9 +637,9 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 			}
 		case enrollment.Pending:
 			view.Status, view.Waiting = "Waiting for owner approval", true
-			view.ActionBy, view.NextStep = "Cluster owner", "The owner can review this device in the Approvals inbox."
+			view.ActionBy, view.NextStep = "Mesh owner", "The owner can review this device in the Approvals inbox."
 		default:
-			view.Status, view.Waiting = "Connecting to the cluster", !view.CanJoin
+			view.Status, view.Waiting = "Connecting to the mesh", !view.CanJoin
 			view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it contacts the owner and submits your request."
 		}
 		if expired {
@@ -692,16 +692,16 @@ func (j *joining) page(w http.ResponseWriter, r *http.Request, code int, message
 				view.ActionBy, view.NextStep = "Mesh", "Keep Mesh open while it creates this device’s signing key."
 			case bootstrapMessage != "" && publicJoin:
 				view.Status = "Approved · Waiting for WireGuard grant"
-				view.ActionBy, view.NextStep = "Cluster owner", "Keep Mesh open. Setup continues when the owner delivers the grant."
+				view.ActionBy, view.NextStep = "Mesh owner", "Keep Mesh open. Setup continues when the owner delivers the grant."
 			case bootstrapMessage != "":
 				view.Status = "Waiting for owner approval"
-				view.ActionBy, view.NextStep = "Cluster owner", "The owner can review this device in the Approvals inbox. Compare the signing key below."
+				view.ActionBy, view.NextStep = "Mesh owner", "The owner can review this device in the Approvals inbox. Compare the signing key below."
 			default:
 				view.Status = "Setting up WireGuard"
 				view.ActionBy, view.NextStep = "Mesh", "If an administrator prompt appears, approve it to continue setup."
 			}
 		}
-		if view.WireGuard && !bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Running && view.Status == "Connecting to the cluster" {
+		if view.WireGuard && !bootstrap && !view.CanRefresh && !view.CanJoin && !view.Tunnel.Running && view.Status == "Connecting to the mesh" {
 			view.Status = "Waiting for WireGuard"
 			view.ActionBy, view.NextStep = "You", "Start the tunnel using the controls below so Mesh can submit the join request."
 		}
@@ -801,7 +801,7 @@ func (j *joining) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	if j.clusterID != "" && id != j.clusterID {
 		j.mu.Unlock()
-		j.page(w, r, http.StatusConflict, "This daemon is already configured for another cluster.")
+		j.page(w, r, http.StatusConflict, "This daemon is already configured for another mesh.")
 		return
 	}
 	job, err := enrollment.NewJobWithRuntime(j.dir, raw, id, request, resources.Runtime)

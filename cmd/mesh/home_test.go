@@ -27,8 +27,8 @@ func TestHomeAccessUsesEachRunningClustersURLs(t *testing.T) {
 	body := response.Body.String()
 	for _, expected := range []string{
 		`href="http://localhost:8086/v1/models"`, `href="/debug/logs"`,
-		`href="/catalog/status">Cluster status</a>`,
-		`href="http://127.0.0.1:8087/catalog/status">Cluster status</a>`,
+		`href="/catalog/status">Mesh status</a>`,
+		`href="http://127.0.0.1:8087/catalog/status">Mesh status</a>`,
 		`href="http://127.0.0.1:8087/v1/models"`, `href="http://127.0.0.1:3000/d/mlx-mesh/mlx-mesh"`,
 		"POST http://127.0.0.1:8087/v1/chat/completions", "Stopped cluster",
 	} {
@@ -52,7 +52,7 @@ func TestMenuDashboardOpensStatusOnlyForConnectedCluster(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("dashboard without a cluster returned %d", response.Code)
 	}
-	for _, label := range []string{"Set up Mesh", "Create a mesh", "Join with an invite"} {
+	for _, label := range []string{"Set up Mesh", "Create a mesh", ">Create mesh</a>", "Join with an invite", ">Join a mesh</a>"} {
 		if !strings.Contains(response.Body.String(), label) {
 			t.Errorf("first dashboard missing %q", label)
 		}

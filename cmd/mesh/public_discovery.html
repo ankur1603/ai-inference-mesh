@@ -9,7 +9,7 @@
   {{template "shell" .Navigation}}
   <main id="main" class="mesh-home{{if not .Owner}} discovery-page{{end}}">
     <nav class="breadcrumbs" aria-label="Breadcrumb">
-      <a href="/">Clusters</a><span aria-hidden="true">/</span>
+      <a href="/">Meshes</a><span aria-hidden="true">/</span>
       {{if .Owner}}<a href="/cluster">{{.Name}}</a><span aria-hidden="true">/</span>{{end}}
       <span aria-current="page">{{if .Owner}}Public directory{{else}}Discover meshes{{end}}</span>
     </nav>
@@ -19,18 +19,18 @@
     {{if not .Configured}}
     <section>
       <h2>Connect a public directory</h2>
-      <p>Set a discovery directory for this cluster before you publish it.</p>
+      <p>Set a discovery directory for this mesh before you publish it.</p>
       <a class="button secondary" href="/create#invite-settings">Open invite settings</a>
     </section>
     {{else}}
       <section class="action-card">
         <h2>{{.Name}}</h2>
-        <p>Mesh renews this listing every 12 hours while the cluster is running and the directory is reachable. People still need an invite to join.</p>
+        <p>Mesh renews this listing every 12 hours while the mesh is running and the directory is reachable. People still need an invite to join.</p>
         {{if .PublishedUntil}}<p role="status">Listed until {{.PublishedUntil}}</p>{{else if not .Error}}<p role="status">Unlisted</p>{{end}}
         {{if .WithdrawPending}}
           <p role="status">Automatic renewal is off. Mesh will withdraw the listing when the directory is reachable.</p>
         {{else if .Enabled}}
-          {{if not .Running}}<p role="status">Renewal is paused until the cluster starts.</p>
+          {{if not .Running}}<p role="status">Renewal is paused until the mesh starts.</p>
           {{else if not .PublishedUntil}}<p role="status">Automatic renewal is enabled. Mesh will publish when the directory is reachable.</p>
           {{else}}<p role="status">Automatic renewal is enabled.</p>{{end}}
         {{end}}
@@ -186,7 +186,7 @@
                     {{end}}
                   </div>
                 </div>
-                <p class="hint">Cluster ID <code>{{.Body.ClusterID}}</code></p>
+                <p class="hint">Mesh ID <code>{{.Body.ClusterID}}</code></p>
               </details>
             </li>
             {{end}}
@@ -208,7 +208,7 @@
         {{else}}
           <section class="discovery-state" aria-labelledby="discovery-setup">
             <h2 id="discovery-setup">No directory connected</h2>
-            <p>{{if .CanConfigure}}An invite can connect its directory automatically. If you already have a directory URL, you can add it below.{{else if .OwnsCluster}}Set a discovery directory in this cluster’s invite settings.{{else}}Ask the mesh owner for an invite that includes a discovery directory.{{end}}</p>
+            <p>{{if .CanConfigure}}An invite can connect its directory automatically. If you already have a directory URL, you can add it below.{{else if .OwnsCluster}}Set a discovery directory in this mesh’s invite settings.{{else}}Ask the mesh owner for an invite that includes a discovery directory.{{end}}</p>
             {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
             {{if .CanConfigure}}
             <details class="discovery-settings"{{if .Error}} open{{end}}>

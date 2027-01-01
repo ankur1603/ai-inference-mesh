@@ -47,7 +47,7 @@ func accessInfo(ctx context.Context, host string) accessView {
 	base := (&url.URL{Scheme: "http", Host: host}).String()
 	config := accessConfig(ctx)
 	view := accessView{API: base + "/v1", Links: []accessLink{
-		{"Cluster status", base + "/catalog/status"},
+		{"Mesh status", base + "/catalog/status"},
 		{"Models endpoint (JSON)", base + "/v1/models"},
 	}}
 	if dashboard := config.GrafanaDashboard(); dashboard != "" {

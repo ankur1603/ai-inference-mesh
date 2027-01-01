@@ -72,11 +72,11 @@ For a newer preview with `Open Mesh.cmd`, extract the entire ZIP and double-clic
 that file. Keep the launcher window open while participating in the mesh. On
 upgrade, close the previous portal and open the launcher from the new folder.
 Mesh automatically reads an existing enrollment from the default per-user data
-directory. If there is no enrollment, open **Join cluster** and import the invite.
+directory. If there is no enrollment, open **Join a mesh** and import the invite.
 An installation that used a custom `MESH_DATA_DIR` or `-dir` must keep using it.
 
 
-Extract the package for your platform and run `./mesh portal` from the extracted directory. On Windows, use `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) and click **Join cluster**. Packages include the Mesh executable, portable Python, and the platform’s stage runtime. They use the regular [Mesh data directory](#local-data-directory) for enrollment and model data.
+Extract the package for your platform and run `./mesh portal` from the extracted directory. On Windows, use `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) and click **Join a mesh**. Packages include the Mesh executable, portable Python, and the platform’s stage runtime. They use the regular [Mesh data directory](#local-data-directory) for enrollment and model data.
 
 To replace a preview manually, stop its portal, extract the newer version to a separate directory, and run its Mesh executable with the same data directory. Keep the earlier version available if you need to switch back. Preview ZIP files have a SHA-256 checksum for integrity checks.
 
@@ -97,7 +97,7 @@ docker compose up -d
 docker compose exec -T worker cat /var/lib/mesh/device/admin.token
 ```
 
-Open [Mesh home](http://127.0.0.1:8086/), choose **Join cluster**, and open your invite. For a portal sign-in, use `mesh` and the token from the last command. Private clusters still require the cluster owner's approval. Use the resource form to choose the capacity to share within the Docker Desktop VM's limits.
+Open [Mesh home](http://127.0.0.1:8086/), choose **Join a mesh**, and open your invite. For a portal sign-in, use `mesh` and the token from the last command. Private clusters still require the cluster owner's approval. Use the resource form to choose the capacity to share within the Docker Desktop VM's limits.
 
 The container joins as a worker and requester. It can serve llama.cpp middle stages in an eligible mixed Qwen3 route. Other devices on the LAN use the Windows laptop's UDP port `41003` for peer transport. The portal stays on host loopback. If the laptop's LAN IP changes, update `MESH_WINDOWS_IP` and run `docker compose up -d` again. The named volume keeps the device identity, enrollment, and model stages. Run `docker compose down` to stop the worker and keep that state.
 
@@ -139,13 +139,13 @@ See the [static QUIC route guide](docs/static-quic-route.md) for starting three 
 
 ### Create a cluster and edit its model catalog
 
-On macOS or Linux, run `bash scripts/start-portal.sh`. On Windows, build with `go build -o mesh.exe ./cmd/mesh` and start it with `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) after the portal starts. Press **Ctrl+C** in the terminal running the portal to stop it. Choose **Create cluster** to start a cluster or **Join cluster** on a worker device to import an invite. Saved local clusters and their Grafana links are also accessible from the main portal on macOS. The [signed catalog guide](docs/model-catalog.md) covers model approval, membership, and staged model setup. Joined requesters fetch the catalog through Kademlia, list approved aliases at `/v1/models`, and can check serving coverage at `/catalog/status`.
+On macOS or Linux, run `bash scripts/start-portal.sh`. On Windows, build with `go build -o mesh.exe ./cmd/mesh` and start it with `.\mesh.exe portal`. Open [Mesh home](http://127.0.0.1:8086/) after the portal starts. Press **Ctrl+C** in the terminal running the portal to stop it. Choose **Create mesh** to start a cluster or **Join a mesh** on a worker device to import an invite. Saved local clusters and their Grafana links are also accessible from the main portal on macOS. The [signed catalog guide](docs/model-catalog.md) covers model approval, membership, and staged model setup. Joined requesters fetch the catalog through Kademlia, list approved aliases at `/v1/models`, and can check serving coverage at `/catalog/status`.
 
 The portal uses the installed runtime. A compute-enabled peer can [claim, download, and verify its own stage](docs/model-artifacts.md) from the signed catalog. Devices that only need the requester can join without installing an inference runtime.
 
 ### Use a WireGuard tunnel with the Mesh portal
 
-Set up and start the WireGuard tunnel on both devices with your WireGuard client or the separate `mesh-vpn` tool. In the Mesh portal's **Create cluster** form or **Cluster network settings**, select **WireGuard** and enter the owner's private tunnel IPv4 address, such as `10.77.0.10`. Then download the signed invite from **Members and invites** and import it on each joined device while its tunnel is active.
+Set up and start the WireGuard tunnel on both devices with your WireGuard client or the separate `mesh-vpn` tool. In the Mesh portal's **Create mesh** form or **Mesh network settings**, select **WireGuard** and enter the owner's private tunnel IPv4 address, such as `10.77.0.10`. Then download the signed invite from **Members and invites** and import it on each joined device while its tunnel is active.
 
 The Go portal listens for enrollment and peer traffic on the tunnel address. Joining devices use the tunnel address seen during enrollment for their peer connection. Existing members can use **Refresh connection settings** with the updated invite when switching the cluster between network modes. A private cluster owner approves the new certificate request. Tunnel creation, WireGuard grants, and seed setup are handled by the separate WireGuard tool.
 

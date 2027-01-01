@@ -34,7 +34,7 @@ brew upgrade --cask ankur1603/tap/ai-inference-mesh
    quitting Mesh. Quit any standalone preview portal as well.
 2. Install and open the cask using the commands above. If you installed the
    earlier `ai-inference-mesh` preview cask, upgrade it instead.
-3. Confirm your saved clusters show up, your tunnel connects, and your existing
+3. Confirm your saved meshes show up, your tunnel connects, and your existing
    stages are recognized. Re-enable Launch at Login if you use it.
 4. Remove the preview formula with
    `brew uninstall --formula ankur1603/tap/mesh-local`.

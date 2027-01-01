@@ -155,7 +155,7 @@ func (c *joinedCatalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/enroll", http.StatusSeeOther)
 			return
 		}
-		http.Error(w, "Join a cluster before using inference.", http.StatusServiceUnavailable)
+		http.Error(w, "Join a mesh before using inference.", http.StatusServiceUnavailable)
 		return
 	}
 	c.handler.ServeHTTP(w, r)
@@ -229,9 +229,9 @@ func meshPages(requester, join, manualJoin, members http.Handler, clusterName st
 	mux.Handle("/", requester)
 	home := func(w http.ResponseWriter, r *http.Request) {
 		details := r.URL.Path == "/cluster"
-		page := "Clusters"
+		page := "Meshes"
 		if details {
-			page = "Cluster details"
+			page = "Mesh details"
 		}
 		view := meshHomeView{Cluster: clusterName, Join: join != nil, Members: members != nil, Status: true,
 			Details: details, Navigation: catalogui.PortalNavigation(r.Context(), page)}
