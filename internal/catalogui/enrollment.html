@@ -32,8 +32,11 @@
   <section id="wireguard">
     {{if .CanRefresh}}<h2>Tunnel status</h2>{{else}}<h2>WireGuard setup</h2>{{end}}
     {{if and .Tunnel.State (not (and .Tunnel.Bootstrap (not .Tunnel.Installed)))}}<p role="status">{{.Tunnel.State}}</p>{{end}}
+    {{if .Tunnel.PeerUnreachable}}
+    <p>The tunnel has its assigned address, but Mesh could not verify the owner’s enrollment endpoint. Keep Mesh open while it retries. If this persists, ask the owner to verify that the mesh and enrollment listener are running. If only this device is affected, ask its network administrator to check access to the owner’s enrollment endpoint.</p>
+    {{end}}
     {{if not .TunnelHealth.Checked.IsZero}}
-    <p class="hint">Background check · {{.TunnelHealth.Checked.Format "02 Jan 2006 15:04:05 MST"}}{{if .TunnelHealth.Problem}} · {{.TunnelHealth.Problem}}{{else}} · Owner reachable{{end}}</p>
+    <p class="hint">Last background check · {{.TunnelHealth.Checked.Format "02 Jan 2006 15:04:05 MST"}}{{if .TunnelHealth.Problem}} · {{.TunnelHealth.Problem}}{{else if not .Tunnel.PeerUnreachable}} · Owner enrollment endpoint verified{{end}}</p>
     {{end}}
     {{if .TunnelExpiry}}<p>Grant expires {{.TunnelExpiry}}. Mesh starts trying to renew four hours before expiry and can use the HTTPS gateway if WireGuard is down. On macOS, scheduled renewals use the authorized background service.</p>{{end}}
     {{if .Tunnel.Error}}<p class="error" role="alert">{{.Tunnel.Error}}</p>{{end}}

@@ -23,6 +23,8 @@ macos/build.sh
 python3 macos/smoke.py "/path/to/Mesh.app"
 ```
 
+Before publishing a release that changes the desktop app, enrollment, or the bundled WireGuard companion, complete the [physical tunnel recovery gate](../docs/tunnel-release-gate.md) on the exact candidate.
+
 The build reuses the versioned worker archive in .mesh-runtime/mac-build.
 After changing dependencies, move the cached archive and checksum aside to
 rebuild Python. Local builds use ad hoc signing. Distribution requires separate
