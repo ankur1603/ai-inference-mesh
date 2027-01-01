@@ -30,7 +30,7 @@
         {{if .CreateURL}}<a class="button" href="{{.CreateURL}}">Create mesh</a>{{end}}
         {{if .ShowLauncher}}<a class="button secondary" href="/new">Local demo mesh</a>{{end}}
         {{if .Discover}}<a class="button secondary" href="/discover">Discover meshes</a>{{end}}
-        {{if .JoinURL}}<a class="button secondary" href="{{.JoinURL}}">Join a mesh</a>{{end}}
+        {{if and .JoinURL (or (ne .JoinURL "/enroll") (not .Join) (not (or .Cluster .State)))}}<a class="button secondary" href="{{.JoinURL}}">Join a mesh</a>{{end}}
       </div>
       {{end}}
     </header>
@@ -56,6 +56,7 @@
           {{template "cluster-state" .}}
           <div class="actions">
             {{if .Status}}{{template "cluster-status-link" .Tools.Coverage}}{{end}}
+            {{template "enrollment-action" .}}
             {{template "cluster-control" .Control}}
           </div>
           {{if .Status}}{{template "cluster-access" .Tools}}{{end}}
@@ -131,20 +132,22 @@
       {{end}}
     {{else}}
       <div class="stack">
-      {{if or .Tools.Coverage .Control.Path .PublicListing}}
-      <div class="actions">
-        {{template "cluster-status-link" .Tools.Coverage}}
-        {{if not .Saved}}<a class="button secondary" href="/model-cache">Model cache</a>{{end}}
-        {{template "cluster-control" .Control}}
-        {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
-      </div>
-      {{end}}
       {{if and .Join (not .Status) .EnrollmentDetail}}
       <section aria-labelledby="connection-title">
         <h2 id="connection-title">Connection to the mesh</h2>
         <p>{{.EnrollmentDetail}}</p>
-        <div class="actions"><a class="button" href="/enroll">View enrollment</a></div>
+        <div class="actions">{{template "enrollment-action" .}}</div>
       </section>
+      {{end}}
+      {{$enrollmentInActions := and .Join (or .Status (not .EnrollmentDetail))}}
+      {{if or .Tools.Coverage .Control.Path .PublicListing $enrollmentInActions}}
+      <div class="actions">
+        {{template "cluster-status-link" .Tools.Coverage}}
+        {{if $enrollmentInActions}}{{template "enrollment-action" .}}{{end}}
+        {{if and (not .Saved) (or .Tools.Coverage .Control.Path .PublicListing)}}<a class="button secondary" href="/model-cache">Model cache</a>{{end}}
+        {{template "cluster-control" .Control}}
+        {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
+      </div>
       {{end}}
       {{if .WireGuardIP}}<p>WireGuard address <code>{{.WireGuardIP}}</code></p>{{end}}
       {{if .Tools.Coverage}}
@@ -241,10 +244,9 @@
         {{if .StartupLog}}<details><summary>Startup log</summary><pre>{{.StartupLog}}</pre></details>{{end}}
         {{if .DeleteURL}}<section><h2>Manage mesh</h2><a class="text-danger" href="{{.DeleteURL}}">Delete mesh</a></section>{{end}}
       {{end}}
-      {{if or .Join .Network}}
+      {{if and .Network (not .Transitioning)}}
       <div class="actions">
-        {{if and .Join (or .Status (not .EnrollmentDetail))}}<a href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
-        {{if and .Network (not .Transitioning)}}<a href="/create#resources">Resource sharing</a><a href="/create#network-settings">Mesh network settings</a>{{end}}
+        <a href="/create#resources">Resource sharing</a><a href="/create#network-settings">Mesh network settings</a>
       </div>
       {{end}}
       </div>
@@ -254,6 +256,9 @@
 </html>
 {{define "cluster-status-link"}}
   {{if .}}<a class="button" href="{{.}}">Mesh status</a>{{end}}
+{{end}}
+{{define "enrollment-action"}}
+  {{if .Join}}<a class="button{{if .Status}} secondary{{end}}" href="/enroll">{{if .Status}}View enrollment{{else}}Check join status{{end}}</a>{{end}}
 {{end}}
 {{define "cluster-access"}}
   {{if .API}}

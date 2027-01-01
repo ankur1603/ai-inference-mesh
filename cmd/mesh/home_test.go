@@ -169,12 +169,45 @@ func TestDisconnectedClusterDetailsExplainEnrollment(t *testing.T) {
 	})
 	body := response.Body.String()
 	for _, want := range []string{"Renewal Stage", "Credentials expired", "Connection to the mesh",
-		"This device can recover through its gateway", `href="/enroll">View enrollment</a>`} {
+		"This device can recover through its gateway", `class="button" href="/enroll">Check join status</a>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("cluster details missing %q", want)
 		}
 	}
 	if strings.Count(body, `href="/enroll"`) != 1 {
 		t.Fatal("disconnected cluster details should have one enrollment action")
+	}
+}
+
+func TestJoinedMeshEnrollmentActionIsVisible(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		view meshHomeView
+		want string
+	}{
+		{"connected list", meshHomeView{Cluster: "Work", Join: true, Status: true},
+			`class="button secondary" href="/enroll">View enrollment</a>`},
+		{"connected details", meshHomeView{Cluster: "Work", Details: true, Join: true, Status: true},
+			`class="button secondary" href="/enroll">View enrollment</a>`},
+		{"pending list", meshHomeView{Cluster: "Work", Join: true, State: "Connecting"},
+			`class="button" href="/enroll">Check join status</a>`},
+		{"pending details without explanation", meshHomeView{Cluster: "Work", Details: true, Join: true},
+			`class="button" href="/enroll">Check join status</a>`},
+		{"owner details", meshHomeView{Cluster: "Work", Details: true, Status: true}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			renderMeshHome(response, tc.view)
+			body := response.Body.String()
+			if tc.want == "" {
+				if strings.Contains(body, `href="/enroll"`) {
+					t.Fatal("owner details should not show a join action")
+				}
+				return
+			}
+			if !strings.Contains(body, tc.want) || strings.Count(body, `href="/enroll"`) != 1 {
+				t.Fatalf("expected one visible enrollment action %q", tc.want)
+			}
+		})
 	}
 }
