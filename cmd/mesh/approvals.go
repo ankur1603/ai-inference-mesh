@@ -21,7 +21,6 @@ import (
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/enrollment"
-	"ai-inference-mesh/internal/meshregistry"
 )
 
 type approvalInbox struct {
@@ -136,28 +135,6 @@ func (d *devicePortal) ownerApprovalProfiles() []membershipRow {
 	})
 }
 
-func (d *devicePortal) publicApprovalRequests(ctx context.Context, row membershipRow) ([]meshregistry.JoinRecord, *meshregistry.Client, error) {
-	author := filepath.Join(row.dir, "owner")
-	s, err := cluster.ReadPublicListingSettings(author)
-	if err != nil || !s.Enabled || !s.DirectoryJoin {
-		return nil, nil, nil
-	}
-	owner, err := readOwnerSettings(author)
-	if err != nil {
-		return nil, nil, err
-	}
-	directory := d.ownerPublicDirectory(owner)
-	if directory == nil {
-		return nil, nil, nil
-	}
-	cmd, err := cluster.SignPublicJoinCommand(author, "list", "", cluster.PublicJoinReply{}, false, time.Now())
-	if err != nil {
-		return nil, nil, err
-	}
-	requests, err := directory.OwnerJoins(ctx, cmd)
-	return requests, directory, err
-}
-
 func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []approvalGroup {
 	var groups []approvalGroup
 	for _, row := range d.ownerApprovalProfiles() {
@@ -204,17 +181,6 @@ func (d *devicePortal) collectApprovals(ctx context.Context, renew bool) []appro
 		if err != nil {
 			group.Notice = "Could not check enrollment for this mesh. Refresh to retry."
 		}
-		public, _, publicErr := d.publicApprovalRequests(check, row)
-		if publicErr != nil {
-			group.Notice = "Could not check public join requests. Refresh to retry."
-		}
-		for _, item := range public {
-			if item.Reply.Decision != "" || item.Request.Verify(time.Now()) != nil {
-				continue
-			}
-			group.Rows = append(group.Rows, approvalRow{Name: item.Request.Name, Detail: "Public directory request", Expires: item.Request.ExpiresAt,
-				Value: approvalValue(approvalRef{Profile: row.Key, Kind: "public", ID: item.Request.ID}), Label: "Approve"})
-		}
 		cancel()
 		if len(group.Rows) != 0 || group.Notice != "" {
 			groups = append(groups, group)
@@ -258,9 +224,6 @@ func (d *devicePortal) decideApproval(ctx context.Context, ref approvalRef, appr
 		return errors.New("saved owner profile is unavailable")
 	}
 	row := rows[idx]
-	if ref.Kind == "public" {
-		return d.decidePublicApproval(ctx, row, ref.ID, approve)
-	}
 	return d.withApprovalIssuer(ctx, row, func(issuer *enrollment.Issuer, active bool) error {
 		switch ref.Kind {
 		case "member":
@@ -274,38 +237,6 @@ func (d *devicePortal) decideApproval(ctx context.Context, ref approvalRef, appr
 			return errors.New("unknown approval type")
 		}
 	})
-}
-
-func (d *devicePortal) decidePublicApproval(ctx context.Context, row membershipRow, id string, approve bool) error {
-	requests, directory, err := d.publicApprovalRequests(ctx, row)
-	if err != nil {
-		return err
-	}
-	idx := slices.IndexFunc(requests, func(r meshregistry.JoinRecord) bool { return r.Request.ID == id && r.Reply.Decision == "" })
-	if idx < 0 {
-		return errors.New("public join request is no longer pending")
-	}
-	author := filepath.Join(row.dir, "owner")
-	reply := cluster.PublicJoinReply{Decision: "declined"}
-	if approve {
-		settings, err := cluster.ReadPublicListingSettings(author)
-		if err != nil || !settings.Enabled || !settings.DirectoryJoin {
-			return errors.New("public joining is disabled")
-		}
-		err = d.withApprovalIssuer(ctx, row, func(issuer *enrollment.Issuer, _ bool) error {
-			var issueErr error
-			reply, issueErr = issuer.ApprovePublicJoin(requests[idx].Request, settings.PublicJoinPool, settings.PublicJoinLimit, settings.MinimumWorker)
-			return issueErr
-		})
-		if err != nil {
-			return err
-		}
-	}
-	cmd, err := cluster.SignPublicJoinCommand(author, "decide", id, reply, false, time.Now())
-	if err != nil {
-		return err
-	}
-	return directory.OwnerJoinDecision(ctx, cmd)
 }
 
 func (d *devicePortal) serveApprovalCount(w http.ResponseWriter, _ *http.Request) {

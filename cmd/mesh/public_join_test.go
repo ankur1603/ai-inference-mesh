@@ -93,7 +93,7 @@ func TestPublicJoinPortalConfirmsResourcesAndKeepsPendingRequest(t *testing.T) {
 	}
 	path := joinPageURL(id)
 	page = call(http.MethodGet, path, nil)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Send join request") ||
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Join mesh</button>") ||
 		!strings.Contains(page.Body.String(), `value="`+html.EscapeString(publicJoinDeviceName())+`"`) {
 		t.Fatal("join page omitted the resource confirmation form")
 	}
@@ -115,10 +115,10 @@ func TestPublicJoinPortalConfirmsResourcesAndKeepsPendingRequest(t *testing.T) {
 		t.Fatal("no request reached the directory")
 	}
 	page = call(http.MethodGet, "/discover/join", nil)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Waiting for the mesh owner") {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "Waiting for Mesh to set up your access") {
 		t.Fatal("pending request did not resume from saved state")
 	}
 	if _, err := os.Stat(filepath.Join(d.joinState(), "enrollment.json")); !os.IsNotExist(err) {
-		t.Fatalf("created enrollment before owner approval: %v", err)
+		t.Fatalf("created enrollment before receiving the signed invite: %v", err)
 	}
 }

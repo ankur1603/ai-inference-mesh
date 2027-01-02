@@ -209,7 +209,17 @@ func (c *Companion) apply(ctx context.Context, setup Setup, action, option strin
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(setup.directory(), ".service-*.json")
+	inputDir := setup.directory()
+	if runtime.GOOS == "darwin" {
+		// The privileged installer cannot read input under TCC-protected
+		// locations such as Downloads, even if the portal can.
+		inputDir, err = os.MkdirTemp("/private/tmp", "mesh-wireguard-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(inputDir)
+	}
+	file, err := os.CreateTemp(inputDir, ".service-*.json")
 	if err != nil {
 		return err
 	}

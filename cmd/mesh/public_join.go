@@ -39,11 +39,10 @@ type publicJoinAttempt struct {
 
 type publicJoinView struct {
 	Navigation                                catalogui.Navigation
-	Owner, Waiting, Retry, CanSubmit          bool
+	Waiting, Retry, CanSubmit                 bool
 	ID, Name, DeviceName, Token, Error, State string
 	Required                                  cluster.PublicWorkerRequirements
 	Runtimes                                  catalogui.RuntimeOptions
-	Requests                                  []meshregistry.JoinRecord
 }
 
 func (d *devicePortal) publicJoinRoutes(mux *http.ServeMux, join http.Handler) {
@@ -54,9 +53,9 @@ func (d *devicePortal) publicJoinRoutes(mux *http.ServeMux, join http.Handler) {
 		mux.Handle("GET /discover/join", serve)
 		mux.Handle("POST /discover/join", serve)
 	}
-	owner := d.admin.protect(http.HandlerFunc(d.servePublicJoinRequests))
-	mux.Handle("GET /cluster/public-joins", owner)
-	mux.Handle("POST /cluster/public-joins", owner)
+	mux.Handle("GET /cluster/public-joins", d.admin.protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/cluster/discovery", http.StatusSeeOther)
+	})))
 }
 
 func publicJoinDeviceName() string {
@@ -143,7 +142,7 @@ func (d *devicePortal) servePublicJoin(w http.ResponseWriter, r *http.Request, i
 		}
 		if err == nil && reply.Decision == "declined" {
 			active = false
-			view.State = "The owner declined your previous request."
+			view.State = "This mesh declined your previous join request."
 		} else if err != nil && !errors.Is(err, meshregistry.ErrNotFound) {
 			view.Error = "The public directory is temporarily unavailable."
 			view.Waiting = true
@@ -269,83 +268,6 @@ func (d *devicePortal) validatePublicJoinForm(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	return true
-}
-
-func (d *devicePortal) servePublicJoinRequests(w http.ResponseWriter, r *http.Request) {
-	if d.approvals != nil && !d.joinOnly {
-		http.Redirect(w, r, "/approvals", http.StatusSeeOther)
-		return
-	}
-	d.publicListingMu.Lock()
-	defer d.publicListingMu.Unlock()
-	_, directory, ok := d.publicListingView()
-	if !ok || directory == nil {
-		http.NotFound(w, r)
-		return
-	}
-	view := publicJoinView{Owner: true, Token: d.token}
-	settings, err := cluster.ReadPublicListingSettings(d.author())
-	if err != nil {
-		http.Error(w, "Could not read the discovery settings", http.StatusInternalServerError)
-		return
-	}
-	d.mu.Lock()
-	issuer := d.publicJoinIssuer
-	running := d.owner != nil && d.owner.Mode == "public" && !d.owner.Stopped && !d.stopping
-	d.mu.Unlock()
-	view.CanSubmit = settings.Enabled && settings.DirectoryJoin && issuer != nil && running
-	now := time.Now()
-	list, err := cluster.SignPublicJoinCommand(d.author(), "list", "", cluster.PublicJoinReply{}, false, now)
-	if err == nil {
-		view.Requests, err = directory.OwnerJoins(r.Context(), list)
-	}
-	if err != nil {
-		view.Error = "Could not load the public join requests."
-		renderPublicJoin(w, r, http.StatusBadGateway, view)
-		return
-	}
-	if r.Method != http.MethodPost {
-		renderPublicJoin(w, r, http.StatusOK, view)
-		return
-	}
-	if !d.validatePublicJoinForm(w, r) {
-		return
-	}
-
-	id := r.PostForm.Get("request")
-	index := slices.IndexFunc(view.Requests, func(row meshregistry.JoinRecord) bool { return row.Request.ID == id })
-	if index < 0 {
-		http.Error(w, "This public join request is no longer pending", http.StatusConflict)
-		return
-	}
-	reply := cluster.PublicJoinReply{Decision: "declined"}
-	switch r.PostForm.Get("action") {
-	case "approve":
-		if !view.CanSubmit {
-			http.Error(w, "Enable directory joining before approving requests", http.StatusConflict)
-			return
-		}
-		reply, err = issuer.ApprovePublicJoin(view.Requests[index].Request, settings.PublicJoinPool, settings.PublicJoinLimit, settings.MinimumWorker)
-		if err != nil {
-			view.Error = err.Error()
-			renderPublicJoin(w, r, http.StatusConflict, view)
-			return
-		}
-	case "decline":
-	default:
-		http.Error(w, "Choose approve or decline", http.StatusBadRequest)
-		return
-	}
-	decision, err := cluster.SignPublicJoinCommand(d.author(), "decide", id, reply, false, time.Now())
-	if err == nil {
-		err = directory.OwnerJoinDecision(r.Context(), decision)
-	}
-	if err != nil {
-		view.Error = "The directory did not confirm the decision. Reload the request list to retry."
-		renderPublicJoin(w, r, http.StatusBadGateway, view)
-		return
-	}
-	http.Redirect(w, r, "/cluster/public-joins", http.StatusSeeOther)
 }
 
 func renderPublicJoin(w http.ResponseWriter, r *http.Request, code int, view publicJoinView) {

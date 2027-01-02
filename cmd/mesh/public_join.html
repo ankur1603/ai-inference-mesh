@@ -3,39 +3,22 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   {{if .Waiting}}<meta http-equiv="refresh" content="8">{{end}}
-  <title>{{if .Owner}}Public join requests{{else}}Join a public mesh{{end}}</title>
+  <title>Join a public mesh</title>
   {{template "device-styles"}}
 </head>
 <body>
   {{template "shell" .Navigation}}
   <main id="main" class="mesh-home stack">
     <nav class="breadcrumbs" aria-label="Breadcrumb">
-      {{if .Owner}}<a href="/cluster/discovery">Public directory</a>{{else}}<a href="/discover">Discover meshes</a>{{end}}
+      <a href="/discover">Discover meshes</a>
       <span aria-hidden="true">/</span>
-      <span aria-current="page">{{if .Owner}}Public join requests{{else}}Join mesh{{end}}</span>
+      <span aria-current="page">Join mesh</span>
     </nav>
-    <h1>{{if .Owner}}Public join requests{{else if .Name}}Join {{.Name}}{{else}}Join a public mesh{{end}}</h1>
+    <h1>{{if .Name}}Join {{.Name}}{{else}}Join a public mesh{{end}}</h1>
     {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
     {{if .State}}<p role="status">{{.State}}</p>{{end}}
-    {{if .Owner}}
-      {{if .Requests}}
-      <div class="action-grid">
-        {{range .Requests}}
-          <section class="action-card">
-            <h2>{{.Request.Name}}</h2>
-            <p>{{.Request.Resources.Runtime}} · {{.Request.Resources.WeightsMiB}} MiB model weight memory · {{.Request.Resources.DiskMiB}} MiB disk · {{.Request.Resources.CPUThreads}} CPU threads</p>
-            <form method="post" class="actions">
-              <input type="hidden" name="token" value="{{$.Token}}">
-              <input type="hidden" name="request" value="{{.Request.ID}}">
-              {{if $.CanSubmit}}<button name="action" value="approve">Approve Mesh and WireGuard</button>{{end}}
-              <button class="secondary" name="action" value="decline">Decline</button>
-            </form>
-          </section>
-        {{end}}
-      </div>
-      {{else if not .Error}}<p>No pending public join requests.</p>{{end}}
-    {{else if .Waiting}}
-      <p role="status">Waiting for the mesh owner’s approval. Keep this page open to continue with WireGuard setup when approved.</p>
+    {{if .Waiting}}
+      <p role="status">Waiting for Mesh to set up your access. Keep this page open to continue when the mesh is online and has room.</p>
     {{else if .Retry}}
       <form method="post" action="/discover/join?cluster={{.ID}}">
         <input type="hidden" name="token" value="{{.Token}}">
@@ -63,7 +46,7 @@
         <label>CPU threads
           <input name="threads" type="number" min="{{or .Required.CPUThreads 1}}" max="65536" value="{{or .Required.CPUThreads 2}}" required>
         </label>
-        <button name="action" value="send">Send join request</button>
+        <button name="action" value="send">Join mesh</button>
       </form>
     {{else if and (not .Error) (not .State)}}
       <p>Directory joining is unavailable for this mesh or device. Ask the owner about an invite.</p>

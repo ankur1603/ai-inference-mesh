@@ -42,7 +42,7 @@
           <label>New member status
             <select name="invite_requests">
               <option value="">Not specified</option>
-              <option value="accepting"{{if eq .Details.InviteRequests "accepting"}} selected{{end}}>Accepting new members by invite</option>
+              <option value="accepting"{{if eq .Details.InviteRequests "accepting"}} selected{{end}}>Accepting new members</option>
               <option value="paused"{{if eq .Details.InviteRequests "paused"}} selected{{end}}>New member requests paused</option>
             </select>
           </label>
@@ -50,15 +50,14 @@
           <label>Tunnel subnet for directory joins
             <input type="text" name="public_join_pool" value="{{.PublicJoinPool}}" placeholder="10.77.0.0/24">
           </label>
-          <p>Choose a WireGuard subnet that contains this owner. Leave it blank to use invites only.</p>
-          <label>Maximum approved public devices
+          <p>Devices can join automatically when the mesh is online and accepting members. Enter a WireGuard subnet containing this owner to give new devices an address.</p>
+          <label>Maximum public devices
             <input type="number" name="public_join_limit" min="1" max="64" value="{{.PublicJoinLimit}}">
           </label>
-          <p><a href="/cluster/public-joins">Review public join requests</a></p>
           {{end}}
           <details>
             <summary>Minimum worker resources</summary>
-            <p>These requirements are shown on the listing. The owner still manages invites.</p>
+            <p>Mesh checks these resources before enrolling a public device.</p>
             <label>Runtime
               <select name="minimum_runtime">
                 <option value="">Any supported runtime</option>

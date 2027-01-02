@@ -26,6 +26,9 @@ func ParsePublicJoinPool(text, ownerIP string) (netip.Prefix, error) {
 const DefaultPublicJoinLimit = 8
 const MaxPublicJoinLimit = 64
 
+// ErrPublicJoinCapacity leaves an eligible public request queued for another pass.
+var ErrPublicJoinCapacity = errors.New("no public membership slot is available")
+
 func (i *Issuer) ApprovePublicJoin(request cluster.PublicJoinRequest, pool string, limit int, minimum cluster.PublicWorkerRequirements) (cluster.PublicJoinReply, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -72,7 +75,7 @@ func (i *Issuer) ApprovePublicJoin(request cluster.PublicJoinRequest, pool strin
 		}
 	}
 	if count >= limit {
-		return cluster.PublicJoinReply{}, errors.New("the owner’s public join limit has been reached")
+		return cluster.PublicJoinReply{}, ErrPublicJoinCapacity
 	}
 
 	// Skip the network and broadcast addresses and keep allocation serialized
@@ -90,7 +93,7 @@ func (i *Issuer) ApprovePublicJoin(request cluster.PublicJoinRequest, pool strin
 		}
 		return cluster.PublicJoinReply{Decision: "approved", Sealed: sealed}, nil
 	}
-	return cluster.PublicJoinReply{}, errors.New("no free tunnel addresses remain in the public join pool")
+	return cluster.PublicJoinReply{}, ErrPublicJoinCapacity
 }
 
 // RunPublicJoinGrants completes grants for approved directory join requests

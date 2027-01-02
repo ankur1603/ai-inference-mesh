@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/meshregistry"
 )
 
@@ -68,6 +69,7 @@ func (d *devicePortal) reconcilePublicListing(ctx context.Context, now time.Time
 	}
 	d.mu.Lock()
 	directory := d.ownerPublicDirectory(d.owner)
+	issuer := d.publicJoinIssuer
 	d.mu.Unlock()
 	if directory == nil {
 		return nil
@@ -93,15 +95,56 @@ func (d *devicePortal) reconcilePublicListing(ctx context.Context, now time.Time
 			settings.RenewedAt = time.Time{}
 		}
 	}
-	if !withdraw && (!settings.Enabled || !running ||
-		now.Before(settings.RenewedAt.Add(publicListingRenewInterval))) {
+	if withdraw || (settings.Enabled && running && !now.Before(settings.RenewedAt.Add(publicListingRenewInterval))) {
+		item, err := cluster.SignPublicListing(d.author(), now, withdraw, settings.PublicListingDetails)
+		if err != nil {
+			return err
+		}
+		if err := d.sendPublicListing(ctx, directory, settings, item); err != nil {
+			return err
+		}
+	}
+	if !running || issuer == nil || !settings.Enabled || withdraw || !settings.DirectoryJoin {
 		return nil
 	}
-	item, err := cluster.SignPublicListing(d.author(), now, withdraw, settings.PublicListingDetails)
+	check, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	return admitPublicJoins(check, d.author(), directory, settings, issuer.ApprovePublicJoin)
+}
+
+// The owner keeps custody of its signing keys. The directory queues requests
+// while the owner is offline and carries the sealed replies back to each device.
+func admitPublicJoins(ctx context.Context, author string, directory *meshregistry.Client, settings cluster.PublicListingSettings,
+	issue func(cluster.PublicJoinRequest, string, int, cluster.PublicWorkerRequirements) (cluster.PublicJoinReply, error)) error {
+	now := time.Now()
+	list, err := cluster.SignPublicJoinCommand(author, "list", "", cluster.PublicJoinReply{}, false, now)
 	if err != nil {
 		return err
 	}
-	return d.sendPublicListing(ctx, directory, settings, item)
+	rows, err := directory.OwnerJoins(ctx, list)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.Reply.Decision != "" || row.Request.ClusterID != list.Body.ClusterID || row.Request.Verify(time.Now()) != nil || !row.Request.Matches(settings.MinimumWorker) {
+			continue
+		}
+		reply, err := issue(row.Request, settings.PublicJoinPool, settings.PublicJoinLimit, settings.MinimumWorker)
+		if errors.Is(err, enrollment.ErrPublicJoinCapacity) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		decision, err := cluster.SignPublicJoinCommand(author, "decide", row.Request.ID, reply, false, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := directory.OwnerJoinDecision(ctx, decision); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sendPublicListing requires publicListingMu so a renewal cannot race a withdrawal.

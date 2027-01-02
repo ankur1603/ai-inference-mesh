@@ -1,16 +1,20 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"ai-inference-mesh/internal/cluster"
+	"ai-inference-mesh/internal/enrollment"
 	"ai-inference-mesh/internal/meshregistry"
 )
 
@@ -133,5 +137,130 @@ func TestPublicListingRenewalAndOfflineWithdrawal(t *testing.T) {
 	expect(true)
 	if settings := read(); settings.Enabled || settings.WithdrawPending {
 		t.Fatalf("private mode did not clear discovery consent: %+v", settings)
+	}
+}
+
+func TestPublicAdmissionIssuesDeviceSpecificInviteWithoutApproval(t *testing.T) {
+	author := filepath.Join(t.TempDir(), "owner")
+	const seed = "/ip4/10.77.93.10/tcp/41008/p2p/12D3KooWJ14LUPptyCsgQ8U55qAee5CLWqZFnBU3o96Cp3MvgoTA"
+	desc, err := cluster.Create(author, "Public test mesh", []string{seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, keyPair, err := enrollment.CreateAuthority("Test public mesh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caSigner, err := enrollment.NewAuthority(ca, keyPair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, secret, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite, err := cluster.NewNetworkInvite(author, "https://10.77.93.10:38094", "public", ca, []string{seed}, time.Now().Add(time.Hour), cluster.InviteNetwork{
+		WireGuard: true,
+		Directory: cluster.WireGuardDirectory{
+			PrimaryURL: "https://directory.example.test", AuthorityKey: base64.StdEncoding.EncodeToString(key),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollmentDir := filepath.Join(author, "enrollment")
+	keyFile := filepath.Join(author, "test-tunnel-authority.key")
+	if err := cluster.WritePrivate(keyFile, secret); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MESH_WIREGUARD_OWNER_SERVICE", "fixture")
+	t.Setenv("MESH_WIREGUARD_AUTHORITY_KEY", keyFile)
+	issuer, err := enrollment.OpenIssuer(invite, caSigner, enrollmentDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	minimum := cluster.PublicWorkerRequirements{Runtime: "mlx", WeightsMiB: 1024}
+	makeRequest := func(name string, memory int64) (cluster.PublicJoinRequest, [32]byte) {
+		t.Helper()
+		request, key, err := cluster.NewPublicJoinRequest(desc.Body.ID, name, cluster.PublicWorkerRequirements{
+			Runtime: "mlx", WeightsMiB: memory, DiskMiB: 4096, CPUThreads: 2,
+		}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request, key
+	}
+	eligible, deviceKey := makeRequest("Eligible", 1280)
+	full, _ := makeRequest("At capacity", 1280)
+	small, _ := makeRequest("Below minimum", 512)
+	done, _ := makeRequest("Already decided", 1280)
+
+	replies := make(chan cluster.PublicJoinReply, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var command cluster.PublicJoinCommand
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/joins/"+desc.Body.ID+"/owner" ||
+			json.NewDecoder(r.Body).Decode(&command) != nil || command.Verify(time.Now()) != nil {
+			t.Error("expected a signed owner command")
+			http.Error(w, "invalid command", http.StatusBadRequest)
+			return
+		}
+		switch command.Body.Action {
+		case "list":
+			_ = json.NewEncoder(w).Encode([]meshregistry.JoinRecord{
+				{Request: full}, {Request: eligible}, {Request: small},
+				{Request: done, Reply: cluster.PublicJoinReply{Decision: "approved"}},
+			})
+		case "decide":
+			if command.Body.RequestID != eligible.ID {
+				t.Error("sent a decision for an ineligible request")
+				http.Error(w, "unexpected request", http.StatusBadRequest)
+				return
+			}
+			select {
+			case replies <- command.Body.Reply:
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				t.Error("posted more than one decision")
+				w.WriteHeader(http.StatusConflict)
+			}
+		default:
+			t.Errorf("unexpected action %q", command.Body.Action)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	directory, err := meshregistry.NewClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	settings := cluster.PublicListingSettings{PublicJoinPool: "10.77.93.8/29", PublicJoinLimit: 1,
+		PublicListingDetails: cluster.PublicListingDetails{MinimumWorker: minimum}}
+	err = admitPublicJoins(t.Context(), author, directory, settings, func(request cluster.PublicJoinRequest,
+		pool string, limit int, resources cluster.PublicWorkerRequirements) (cluster.PublicJoinReply, error) {
+		if pool != settings.PublicJoinPool || limit != settings.PublicJoinLimit || resources != minimum {
+			t.Fatal("admission did not apply the owner's current policy")
+		}
+		switch request.ID {
+		case full.ID:
+			return cluster.PublicJoinReply{}, enrollment.ErrPublicJoinCapacity
+		case eligible.ID:
+			return issuer.ApprovePublicJoin(request, pool, limit, resources)
+		default:
+			t.Fatal("attempted to issue an invite for an ineligible request")
+			return cluster.PublicJoinReply{}, nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reply := <-replies:
+		raw, err := eligible.OpenInvite(reply, deviceKey, time.Now())
+		if err != nil || len(raw) == 0 {
+			t.Fatalf("requester could not open its automatic invite: %v", err)
+		}
+	default:
+		t.Fatal("expected an automatic join decision")
 	}
 }
