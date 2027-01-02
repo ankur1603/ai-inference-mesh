@@ -351,6 +351,12 @@ func (j *joining) renewTunnelIfDue() {
 	}
 	job := *j.job
 	j.renewalNext = now.Add(15 * time.Minute)
+	// A renewal attempt while the grant is valid must not delay the first
+	// expired-grant recovery attempt.
+	grantDeadline := time.Unix(expiry, 0)
+	if now.Before(grantDeadline) && grantDeadline.Before(j.renewalNext) {
+		j.renewalNext = grantDeadline
+	}
 	j.tunnelBusy = true
 	done := make(chan struct{})
 	j.tunnelDone = done

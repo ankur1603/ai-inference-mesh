@@ -310,3 +310,35 @@ func TestTunnelHealthDistinguishesFailureCauses(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelRenewalRetriesWhenGrantExpires(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell fixture")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "mesh-vpn")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"state\":\"not installed\"}'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	companion, err := wgservice.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Minute).Truncate(time.Second)
+	job := &enrollment.Job{ClusterID: strings.Repeat("a", 64)}
+	job.Status.State = enrollment.Approved
+	job.Status.GrantExpires = deadline.Unix()
+	job.Invite.Body.WireGuard = true
+	job.Invite.Body.Endpoint = "https://10.77.0.10:8093"
+	job.Invite.Body.Directory = cluster.WireGuardDirectory{PrimaryURL: "https://seed.example.com"}
+	j := &joining{job: job, tunnel: companion, tunnelContext: t.Context(), dir: dir}
+	j.renewTunnelIfDue()
+	select {
+	case <-j.tunnelDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("renewal attempt did not finish")
+	}
+	if !j.renewalNext.Equal(deadline) {
+		t.Fatalf("next renewal attempt at %v, want grant expiry %v", j.renewalNext, deadline)
+	}
+}
