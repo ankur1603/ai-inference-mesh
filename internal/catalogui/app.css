@@ -64,12 +64,14 @@
     color: #112f31; display: grid; place-items: center;
     font-size: .9rem; letter-spacing: .01em;
   }
-  .app-nav a {
+  .app-nav a, .approval-bell {
     color: #d0dce4; text-decoration: none; font-size: .91rem; font-weight: 600; padding: .42rem .7rem;
     border-radius: 8px;
   }
-  .app-nav a:is(:hover, [aria-current="page"]) { background: #294551; color: #f4fffb; }
-  .device-settings-menu { position: relative; margin-inline-start: auto; }
+  :is(.app-nav a, .approval-bell):is(:hover, [aria-current="page"]) { background: #294551; color: #f4fffb; }
+  .shell-tools { display: flex; align-items: center; gap: .45rem; margin-inline-start: auto; }
+  .shell-tools .theme-picker { margin: 0; }
+  .device-settings-menu { position: relative; }
   .device-settings-menu > summary {
     display: flex; align-items: center; gap: .55rem; list-style: none;
     padding: .42rem .7rem; border-radius: 8px; color: #d0dce4; font-size: .91rem; font-weight: 600;
@@ -86,10 +88,9 @@
     background: var(--surface); color: var(--text); border: 1px solid var(--line);
     border-radius: 9px; box-shadow: var(--shadow);
   }
-  .device-settings-panel > a, .device-settings-panel .theme-picker { border-radius: 6px; padding: .45rem .55rem; }
+  .device-settings-panel > a { border-radius: 6px; padding: .45rem .55rem; }
   .device-settings-panel > a { font-size: .91rem; font-weight: 600; text-decoration: none; }
   .device-settings-panel > a:is(:hover, [aria-current="page"]) { background: var(--canvas); }
-  .device-settings-panel .theme-picker { justify-content: space-between; margin: 0; }
   .breadcrumbs { font-size: .89rem; color: var(--muted); margin-block-end: 1.45rem; gap: .5rem; }
   .breadcrumbs [aria-current] { color: var(--text); font-weight: 620; }
   .heading { justify-content: space-between; align-items: end; margin-block-end: 1.4rem; gap: 1rem; }
@@ -443,8 +444,11 @@ meter { display:block; width:min(100%,28rem); height:1rem; }
 .chat-metrics { display:flex; gap:1.75rem; flex-wrap:wrap; }
 .chat-metrics dt { color:var(--muted); font-size:.85rem; }
 .chat-metrics dd { margin:0; font-variant-numeric:tabular-nums; font-weight:650; }
-@media(max-width:42rem) {
+@media(max-width:54rem) {
  .app-nav { order:3; width:100%; gap:.15rem; }
+}
+@media(max-width:42rem) {
+ .shell-inner { column-gap: .6rem; }
  .origin { padding:.4rem; }
  .links { padding-left:.6rem; }
  .links::before { width:.6rem; }
@@ -462,5 +466,5 @@ meter { display:block; width:min(100%,28rem); height:1rem; }
 .fit-workload legend { font-weight: 650; }
 .fit-workload input::placeholder { color: var(--muted); }
 
-.app-nav .approval-bell { display: inline-flex; align-items: center; gap: .35rem; }
+.approval-bell { display: inline-flex; align-items: center; gap: .35rem; }
 .approval-count { padding: .1rem .4rem; border: 1px solid var(--accent); border-radius: 1rem; color: var(--text); font-variant-numeric: tabular-nums; }

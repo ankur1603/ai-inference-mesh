@@ -20,8 +20,11 @@ func TestLocalCachePortal(t *testing.T) {
 	_, settings, found := strings.Cut(page, "data-device-settings>")
 	menu, _, closed := strings.Cut(settings, "</details>")
 	if !found || !closed || !strings.Contains(menu, `href="/model-cache"`) ||
-		!strings.Contains(menu, "data-theme-picker") || strings.Count(page, `href="/model-cache"`) != 1 {
+		strings.Count(page, `href="/model-cache"`) != 1 {
 		t.Fatal("expected one model cache link in the Settings menu on the disconnected home page")
+	}
+	if strings.Contains(menu, "data-theme-picker") || strings.Count(page, "data-theme-picker>") != 1 {
+		t.Fatal("expected one theme picker outside the Settings menu")
 	}
 	path := filepath.Join(d.joinState(), "stage-cache", strings.Repeat("a", 64)+"-stage-001")
 	if err := os.MkdirAll(path, 0700); err != nil {
