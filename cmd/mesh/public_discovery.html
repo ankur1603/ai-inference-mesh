@@ -118,6 +118,7 @@
         {{if .Configured}}
           {{if or .Listings .Purpose .Query}}
           <form action="/discover" method="get" class="panel discovery-filters" role="search" aria-label="Search public meshes">
+            {{if .BrowseInvite}}<input type="hidden" name="source" value="invite">{{end}}
             <label for="mesh-search">Mesh name
               <input id="mesh-search" type="search" name="q" value="{{.Query}}" maxlength="120" placeholder="Search by name">
             </label>
@@ -140,7 +141,7 @@
           {{else if .Listings}}
           <div class="discovery-results-heading">
             <h2>{{len .Listings}} {{if eq (len .Listings) 1}}mesh{{else}}meshes{{end}}{{if .Purpose}} for {{.Purpose}}{{end}}</h2>
-            {{if or .Purpose .Query}}<a href="/discover">Clear filters</a>{{end}}
+            {{if or .Purpose .Query}}<a href="{{if .BrowseInvite}}/discover?source=invite{{else}}/discover{{end}}">Clear filters</a>{{end}}
           </div>
           <ul class="discovery-results">
             {{range $mesh := .Listings}}
@@ -196,11 +197,11 @@
             {{if or .Purpose .Query}}
             <h2 id="discovery-empty">No meshes match your search</h2>
             <p>Try another name or purpose, or clear your filters.</p>
-            <a class="button secondary" href="/discover">Clear filters</a>
+            <a class="button secondary" href="{{if .BrowseInvite}}/discover?source=invite{{else}}/discover{{end}}">Clear filters</a>
             {{else}}
             <h2 id="discovery-empty">No public meshes listed yet</h2>
             <p>Meshes appear here when owners list them in this directory.</p>
-            <a class="button secondary" href="/discover">Refresh listings</a>
+            <a class="button secondary" href="{{.SearchURL .Purpose}}">Refresh listings</a>
             {{end}}
           </section>
           {{end}}
@@ -221,8 +222,11 @@
         {{end}}
       </div>
 
-      {{if or .HasPublicJoin .InviteURL (and .Configured .CanConfigure) .DirectoryFromInvite}}
+      {{if or .HasPublicJoin .InviteURL (and .Configured .CanConfigure) .DirectoryFromInvite .CanBrowseInvite}}
       <aside class="discovery-sidebar" aria-label="Joining and directory settings">
+        {{if .CanBrowseInvite}}
+        <p><a href="{{if .BrowseInvite}}/discover{{else}}/discover?source=invite{{end}}">{{if .BrowseInvite}}Back to the main directory{{else}}Browse this mesh’s directory{{end}}</a></p>
+        {{end}}
         {{if .HasPublicJoin}}
         <section class="discovery-side-card">
           <h2>Saved join request</h2>
@@ -260,5 +264,6 @@
   <input id="directory-url" type="url" name="url" value="{{.DirectoryURL}}" placeholder="https://directory.example.com" aria-describedby="discovery-settings-help">
   <p class="hint" id="discovery-settings-help">Reopen Mesh after saving. Leave the URL blank to turn off discovery.</p>
   <button type="submit">Save directory URL</button>
+  {{if .DefaultDirectoryURL}}<button class="secondary" name="action" value="default" formnovalidate>Use default directory</button>{{end}}
 </form>
 {{end}}

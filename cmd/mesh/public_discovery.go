@@ -28,7 +28,8 @@ var publicDiscoveryHTML string
 var publicDiscoveryPage = template.Must(catalogui.ParseDevicePage(template.New("public-discovery").Funcs(template.FuncMap{"hasPurpose": slices.Contains[[]string, string]}), publicDiscoveryHTML))
 
 type publicDiscoveryView struct {
-	DirectoryURL                                                      string
+	DirectoryURL, DefaultDirectoryURL                                 string
+	CanBrowseInvite, BrowseInvite                                     bool
 	CanConfigure, DirectorySaved, DirectoryFromInvite, OwnsCluster    bool
 	Navigation                                                        catalogui.Navigation
 	Owner, Configured, AtLimit, Enabled, WithdrawPending, Running     bool
@@ -43,6 +44,9 @@ type publicDiscoveryView struct {
 
 func (v publicDiscoveryView) SearchURL(purpose string) string {
 	query := url.Values{}
+	if v.BrowseInvite {
+		query.Set("source", "invite")
+	}
 	if v.Query != "" {
 		query.Set("q", v.Query)
 	}
@@ -54,17 +58,18 @@ func (v publicDiscoveryView) SearchURL(purpose string) string {
 
 const publicDirectorySettings = "public-directory-url"
 
+// Supplied by the release build for first-run discovery.
+var defaultPublicDirectoryURL string
+
 func loadPublicDirectory(dir, configured string, override bool) (*meshregistry.Client, error) {
 	if !override {
 		path := filepath.Join(dir, publicDirectorySettings)
 		data, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		if err != nil {
+		if err == nil {
+			configured = string(data)
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		configured = string(data)
 	}
 	if strings.TrimSpace(configured) == "" {
 		return nil, nil
@@ -172,22 +177,35 @@ func (d *devicePortal) discoveryDirectory() (*meshregistry.Client, bool) {
 	if _, err := os.Stat(filepath.Join(d.root(), publicDirectorySettings)); !errors.Is(err, os.ErrNotExist) {
 		return nil, false
 	}
+	client := d.inviteDiscoveryDirectory()
+	return client, client != nil
+}
+
+func (d *devicePortal) inviteDiscoveryDirectory() *meshregistry.Client {
 	job, err := enrollment.ReadJob(d.joinState())
 	if err != nil || job.Status.State == enrollment.Rejected {
-		return nil, false
+		return nil
 	}
 	raw, err := job.Invite.DiscoveryURL(job.ClusterID)
 	if err != nil || raw == "" {
-		return nil, false
+		return nil
 	}
-	client, err := meshregistry.NewClient(raw)
-	return client, err == nil
+	client, _ := meshregistry.NewClient(raw)
+	return client
 }
 
 func (d *devicePortal) discoverMeshes(w http.ResponseWriter, r *http.Request) {
 	directory, fromInvite := d.discoveryDirectory()
+	invite := d.inviteDiscoveryDirectory()
+	canBrowseInvite := !d.discoveryURLOverride && directory != nil && invite != nil &&
+		invite.ShareURL() != directory.ShareURL()
+	browseInvite := canBrowseInvite && r.URL.Query().Get("source") == "invite"
+	if browseInvite {
+		directory, fromInvite = invite, true
+	}
 	view := publicDiscoveryView{
 		Configured: directory != nil, DirectoryFromInvite: fromInvite, Tags: cluster.PublicPurposeTags(),
+		CanBrowseInvite: canBrowseInvite, BrowseInvite: browseInvite, DefaultDirectoryURL: defaultPublicDirectoryURL,
 		Purpose: r.URL.Query().Get("purpose"), Query: strings.TrimSpace(r.URL.Query().Get("q")),
 	}
 	view.CanConfigure = !d.joinOnly && !d.discoveryURLOverride
@@ -248,6 +266,15 @@ func (d *devicePortal) saveDiscoveryURL(w http.ResponseWriter, r *http.Request) 
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	if r.ParseForm() != nil || d.token == "" || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(d.token)) != 1 {
 		http.Error(w, "Invalid directory settings form", http.StatusForbidden)
+		return
+	}
+	if r.PostForm.Get("action") == "default" && defaultPublicDirectoryURL != "" {
+		err := os.Remove(filepath.Join(d.root(), publicDirectorySettings))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			http.Error(w, "Could not reset the directory URL", http.StatusInternalServerError)
+			return
+		}
+		http.Redirect(w, r, "/discover?directory=saved", http.StatusSeeOther)
 		return
 	}
 	url := strings.TrimSpace(r.PostForm.Get("url"))

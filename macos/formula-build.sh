@@ -70,8 +70,16 @@ for file in worker/*.py; do
 done
 # Use the Go 1.26 language baseline with the installed Homebrew patch release.
 sed 's/^go 1\.26\.[0-9]*$/go 1.26.0/' go.mod > local.mod
+ldflags="-X main.version=$version"
+if [[ -n "${MESH_BUILD_PUBLIC_DIRECTORY_URL:-}" ]]; then
+    if [[ ! "$MESH_BUILD_PUBLIC_DIRECTORY_URL" =~ ^https://[^[:space:]\"\']+$ ]]; then
+        echo "MESH_BUILD_PUBLIC_DIRECTORY_URL must be an HTTPS URL without whitespace or quotes." >&2
+        exit 1
+    fi
+    ldflags+=" -X main.defaultPublicDirectoryURL=$MESH_BUILD_PUBLIC_DIRECTORY_URL"
+fi
 GOTOOLCHAIN=local CGO_ENABLED=1 go build -mod=vendor -modfile=local.mod -trimpath -buildvcs=false \
-    -ldflags "-X main.version=$version" -o "$runtime/mesh" ./cmd/mesh
+    -ldflags "$ldflags" -o "$runtime/mesh" ./cmd/mesh
 /usr/bin/xcrun swiftc "${swift_flags[@]}" -O -target arm64-apple-macos14 \
     -module-cache-path "$PWD/.swift-cache" macos/main.swift macos/Recovery.swift -o "$app/Contents/MacOS/Mesh"
 codesign --force --sign - "$app"

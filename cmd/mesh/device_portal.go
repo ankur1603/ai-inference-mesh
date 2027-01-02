@@ -165,7 +165,11 @@ func runDevicePortal(args []string) error {
 			directoryOverride = true
 		}
 	})
-	publicDirectory, err := loadPublicDirectory(*dir, *publicDirectoryURL, directoryOverride)
+	configuredDirectory := defaultPublicDirectoryURL
+	if directoryOverride {
+		configuredDirectory = *publicDirectoryURL
+	}
+	publicDirectory, err := loadPublicDirectory(*dir, configuredDirectory, directoryOverride)
 	if err != nil {
 		if directoryOverride {
 			return fmt.Errorf("public mesh directory: %w", err)

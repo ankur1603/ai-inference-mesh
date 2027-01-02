@@ -12,7 +12,9 @@ Save the tenant’s directory URL as a single line in `public-directory-url` ins
 
 The owner configures the mesh’s discovery directory in **Create mesh** or **Mesh settings → Invite settings**. The same settings page shows the WireGuard gateway for that mesh. A new invite carries the discovery URL and, for a WireGuard cluster with a configured gateway, the gateway settings and authority. Members import the invite to receive both. Existing invites without a discovery directory still work for enrollment. To move a published mesh to a different directory, withdraw the listing before saving the new URL.
 
-Devices can configure a directory separately to browse before enrolling. Restart Mesh after changing a device-wide URL. The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, followed by the saved device URL and then the active invite’s directory. Pass `-public-directory=""` to disable device-wide discovery for one run or save a blank URL to disable it on the device. Removing the settings file restores invite-based discovery. Older owned meshes inherit the device-wide URL until the owner saves a mesh-specific choice.
+The public macOS cask can ship with a discovery directory so people can browse before enrolling. Set `MESH_BUILD_PUBLIC_DIRECTORY_URL` to the public HTTPS directory origin when running `macos/formula-build.sh`. Verify Discover meshes from an empty state directory before releasing the cask.
+
+The `-public-directory` flag takes precedence over `MESH_PUBLIC_DIRECTORY_URL`, followed by the saved device URL and then the shipped directory. A signed invite can provide a separate directory users can browse without changing their device setting. Builds without a shipped or configured directory can still use the active invite’s directory. Pass `-public-directory=""` or save a blank URL to disable discovery. Choose **Use default directory** to remove a saved override. Reopen Mesh after changing device-wide settings. Older owned meshes inherit the device-wide URL until the owner saves a mesh-specific choice.
 
 ## Publish and discover
 

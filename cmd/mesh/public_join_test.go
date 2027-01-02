@@ -14,7 +14,6 @@ import (
 
 	"ai-inference-mesh/internal/catalogui"
 	"ai-inference-mesh/internal/cluster"
-	"ai-inference-mesh/internal/meshregistry"
 )
 
 type publicJoinFixtureImporter struct{ http.Handler }
@@ -70,11 +69,12 @@ func TestPublicJoinPortalConfirmsResourcesAndKeepsPendingRequest(t *testing.T) {
 		}
 	}))
 	defer directory.Close()
-	client, err := meshregistry.NewClient(directory.URL)
+	dir := t.TempDir()
+	client, err := loadPublicDirectory(dir, directory.URL, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &devicePortal{dir: t.TempDir(), token: "test-token", publicDirectory: client, canJoinPublic: true,
+	d := &devicePortal{dir: dir, token: "test-token", publicDirectory: client, canJoinPublic: true,
 		admin: localAdmin{disabled: true}, runtimeOptions: catalogui.RuntimeOptions{{Name: "mlx", Label: "MLX"}}}
 	router := d.routes(publicJoinFixtureImporter{http.NotFoundHandler()}, nil)
 	call := func(method, path string, values url.Values) *httptest.ResponseRecorder {

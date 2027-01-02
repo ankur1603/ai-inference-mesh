@@ -131,16 +131,23 @@ func TestPublicDiscoveryPages(t *testing.T) {
 func TestLoadPublicDirectoryDeploymentSetting(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, publicDirectorySettings)
-	client, err := loadPublicDirectory(dir, "", false)
-	if err != nil || client != nil {
-		t.Fatalf("missing setting should disable discovery, got %v, %v", client, err)
+	const defaultURL = "https://default.example.test"
+	client, err := loadPublicDirectory(dir, defaultURL, false)
+	if err != nil || client.ShareURL() != defaultURL {
+		t.Fatalf("empty profile should use the shipped directory, got %v, %v", client, err)
 	}
 	if err := os.WriteFile(path, []byte("https://directory.example.test\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	client, err = loadPublicDirectory(dir, "", false)
-	if err != nil || client == nil {
-		t.Fatalf("saved directory should configure discovery, got %v, %v", client, err)
+	client, err = loadPublicDirectory(dir, defaultURL, false)
+	if err != nil || client.ShareURL() != "https://directory.example.test" {
+		t.Fatalf("saved directory should override the shipped URL, got %v, %v", client, err)
+	}
+	if err := os.WriteFile(path, []byte("\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if client, err := loadPublicDirectory(dir, defaultURL, false); err != nil || client != nil {
+		t.Fatalf("saved blank URL should disable discovery, got %v, %v", client, err)
 	}
 	client, err = loadPublicDirectory(dir, "", true)
 	if err != nil || client != nil {
@@ -219,6 +226,9 @@ func TestDiscoveryInviteSetsDirectoryForJoinedProfile(t *testing.T) {
 	}
 	if client, inherited := worker.discoveryDirectory(); client != worker.publicDirectory || inherited {
 		t.Fatal("invite replaced an explicitly configured directory")
+	}
+	if alternate := worker.inviteDiscoveryDirectory(); alternate.ShareURL() != directory {
+		t.Fatal("signed invite directory must remain available as an alternate")
 	}
 	worker.publicDirectory = nil
 	if err := os.WriteFile(filepath.Join(worker.root(), publicDirectorySettings), []byte("\n"), 0600); err != nil {
