@@ -11,8 +11,7 @@ Each diagram follows one operation. Read from top to bottom. Solid arrows show a
 - [Publish a public mesh](enrollment.md#publish-a-public-mesh)
 - [Join a private LAN by invitation](enrollment.md#join-a-private-lan-by-invitation)
 - [Join remotely with a WireGuard invite](enrollment.md#join-remotely-with-a-wireguard-invite)
-- [Apply through public discovery](enrollment.md#apply-through-public-discovery)
-- [Approve or decline a public application](enrollment.md#approve-or-decline-a-public-application)
+- [Join through public discovery](enrollment.md#join-through-public-discovery)
 - [Join an iPhone as a LAN requester](enrollment.md#join-an-iphone-as-a-lan-requester)
 
 ## [Select a model and provision stages](provisioning.md)

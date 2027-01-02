@@ -93,9 +93,9 @@ sequenceDiagram
     O-->>P: Return membership certificate
 ```
 
-## Apply through public discovery
+## Join through public discovery
 
-The public join flow requires a listing accepting new members and managed WireGuard. The encrypted invitation continues the managed join flow above.
+A public mesh with managed WireGuard can accept devices automatically. If the owner is offline or all addresses are reserved, the request stays queued for up to 30 minutes. Installing the tunnel can still require local administrator permission.
 
 ```mermaid
 sequenceDiagram
@@ -103,37 +103,20 @@ sequenceDiagram
     participant J as Public directory
     participant F as Firestore
     participant O as Owner portal
-    P->>J: Search by name or purpose
-    J-->>P: Return visible listings
-    P->>J: Apply with device offer and public key
-    J->>F: Queue eligible application
-    O->>J: Fetch pending applications
-    O->>O: Review resources and available tunnel addresses
-    O->>J: Approve with encrypted invitation
+    participant G as Grant gateway
+    P->>J: Browse meshes and choose Join
+    P->>J: Submit device offer and public key
+    J->>F: Queue eligible join
+    O->>J: Fetch queued joins automatically
+    O->>O: Check current policy and reserve an address
+    O->>J: Send encrypted device invitation
     J->>F: Store response
-    P->>J: Poll for decision
+    P->>J: Poll for invitation
     J-->>P: Return encrypted invitation
-    P->>P: Decrypt locally
-```
-
-## Approve or decline a public application
-
-An owner can pause new admissions. Pending applications expire after 30 minutes.
-
-```mermaid
-sequenceDiagram
-    participant O as Owner portal
-    participant J as Public directory
-    participant P as Device portal
-    O->>J: Read application
-    alt Approved and capacity available
-     O->>O: Reserve an unused tunnel address
-     O->>J: Supply encrypted invitation
-     J-->>P: Deliver on next poll
-    else Declined
-     O->>J: Record decline
-     J-->>P: Report decision on next poll
-    end
+    P->>G: Redeem ticket and register device keys
+    O->>G: Deliver signed grant automatically
+    G-->>P: Return tunnel credentials
+    P->>O: Complete membership over WireGuard
 ```
 
 ## Join an iPhone as a LAN requester
