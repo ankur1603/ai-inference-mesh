@@ -15,7 +15,7 @@ provider "google" {
 }
 
 locals {
-  name       = "mesh-discovery-${var.tenant}"
+  name       = coalesce(var.resource_name, "mesh-discovery-${var.tenant}")
   collection = "public_mesh_listings_v1"
 }
 

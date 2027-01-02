@@ -13,6 +13,17 @@ variable "tenant" {
   }
 }
 
+variable "resource_name" {
+  description = "Optional explicit name for a new deployment's database, service, repository, and runtime account."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.resource_name == null || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.resource_name))
+    error_message = "Use 6–30 lowercase letters, digits, or hyphens, starting with a letter and ending with a letter or digit."
+  }
+}
+
 variable "region" {
   description = "Google Cloud region for Cloud Run and Artifact Registry."
   type        = string

@@ -21,6 +21,12 @@ tenant     = "example"
 region     = "asia-south1"
 ```
 
+For the public release directory, use a separate state with `tenant = "public"` and
+`resource_name = "mesh-discovery"`. This gives the service and Firestore database
+the same public deployment name. The versioned collection names stay the same
+inside each database. Create a new stack for this name so the test deployment
+continues serving its own database.
+
 Create the database, service account, and repository first. Use an absolute path for the variables file.
 
 ```sh
@@ -46,6 +52,6 @@ terraform -chdir=deploy/public-discovery apply -var-file=/path/to/tenant.tfvars
 terraform -chdir=deploy/public-discovery output -raw public_directory_url
 ```
 
-Save the `public_directory_url` output in each portal’s [public discovery deployment setting](../../docs/public-discovery.md#run-the-directory). Open **Discover meshes** on a second device and check an owner-published listing and a purpose search. The WireGuard directory has its own configuration.
+Use the `public_directory_url` output as `MESH_BUILD_PUBLIC_DIRECTORY_URL` when building the public cask, or save it in a portal’s [public discovery deployment setting](../../docs/public-discovery.md#run-the-directory). Open **Discover meshes** on a second device and check an owner-published listing and a purpose search. The WireGuard directory has its own configuration.
 
 The Firestore database has deletion protection and stays in Google Cloud if this Terraform stack is destroyed. To reuse it after removing it from Terraform state, import the existing database into the tenant's state before applying again.
