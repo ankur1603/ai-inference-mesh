@@ -27,6 +27,8 @@ func AutoHub(ctx context.Context, repo, revision string, offers []placement.Offe
 // RuntimeBlocker explains why a worker cannot execute this checkpoint's stages.
 func (p HubPlan) RuntimeBlocker(offer placement.Offer) string {
 	switch {
+	case p.FullContext > 0 && (offer.Runtime != "mlx" || offer.FullContextSessions < p.previewSessions):
+		return "Requires an updated MLX worker offering the planned number of full-context sessions"
 	case p.QwenMoE && (!offer.QwenMoE || offer.Native()):
 		return "Requires an MLX worker with Qwen3 MoE support"
 	case p.Hybrid != nil && !offer.HybridText:
@@ -139,6 +141,9 @@ func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []pl
 	})
 	// Search by stage count. Middle-only workers still stay between endpoints.
 	for count := 2; count <= min(len(hosts)+1, source.Layers); count++ {
+		if source.requestedStages != 0 && count != source.requestedStages {
+			continue
+		}
 		for n := max(0, count-len(endpoints)); n <= min(len(middle), count-2); n++ {
 			parts := endpoints[:count-n]
 			for i := range parts {
@@ -155,17 +160,25 @@ func chooseHubCuts(source HubPlan, layers []int64, first, last int64, hosts []pl
 				return plan, cuts, true
 			}
 		}
-		// Managed workers can hold two endpoint processes on one device. Split
-		// that host's offer so the two stages cannot spend the same capacity.
-		if count >= 3 && count-2 <= len(middle) {
+		// Managed workers can host both endpoints when at least one other
+		// device serves a middle stage. Split the shared offer in half.
+		if count >= 3 {
 			for _, o := range endpoints {
 				if !o.DualEndpoint {
+					continue
+				}
+				between := middle
+				if source.FullContext > 0 {
+					// Full-context MLX workers can execute middle stages too.
+					between = slices.DeleteFunc(slices.Clone(hosts), func(h placement.Offer) bool { return h.Host == o.Host })
+				}
+				if len(between) < count-2 {
 					continue
 				}
 				o.Memory /= 2
 				o.Disk /= 2
 				o.Weights /= 2
-				order := append([]placement.Offer{o}, middle[:count-2]...)
+				order := append([]placement.Offer{o}, between[:count-2]...)
 				order = append(order, o)
 				if plan, cuts, ok := tryRoute(source, layers, first, last, order); ok {
 					return plan, cuts, true
@@ -229,8 +242,10 @@ func validateRoute(source HubPlan, cuts []int, order []placement.Offer) (HubPlan
 	plan := repartition(source, cuts)
 	for rank, host := range order {
 		disk, weights, download := plan.Sizes(rank)
-		_, scratch := host.StageCost(weights, 0)
-		if (host.Native() && !plan.NativeStage(rank, host.NativeEndpoints)) || disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
+		stage := plan.Stages[rank]
+		memory, scratch := host.StageCost(weights, plan.StateBytes(stage.Start, stage.End))
+		if (plan.FullContext > 0 && (weights > host.Weights || memory > stageMemoryBudget(plan, host))) ||
+			(host.Native() && !plan.NativeStage(rank, host.NativeEndpoints)) || disk+scratch > host.Disk || (host.Download > 0 && download > host.Download) || plan.ValidateSelection(rank) != nil {
 			return HubPlan{}, false
 		}
 	}
@@ -288,9 +303,20 @@ func distinctHosts(offers []placement.Offer) []placement.Offer {
 			}
 			return 1
 		}
-		return cmp.Or(strings.Compare(a.Runtime, b.Runtime), cmp.Compare(b.Memory, a.Memory),
+		order := cmp.Or(strings.Compare(a.Runtime, b.Runtime), cmp.Compare(b.Memory, a.Memory),
 			cmp.Compare(b.Disk, a.Disk), cmp.Compare(b.Weights, a.Weights),
 			cmp.Compare(b.Download, a.Download), strings.Compare(a.OS, b.OS), strings.Compare(a.Name, b.Name))
+		if order != 0 || a.Prefill == b.Prefill {
+			return order
+		}
+		if a.Prefill == nil {
+			return 1
+		}
+		if b.Prefill == nil {
+			return -1
+		}
+		return cmp.Or(strings.Compare(a.Prefill.Revision, b.Prefill.Revision),
+			cmp.Compare(a.Prefill.LayerNS, b.Prefill.LayerNS), cmp.Compare(a.Prefill.HandoffNS, b.Prefill.HandoffNS))
 	})
 	seen := make(map[string]bool)
 	return slices.DeleteFunc(hosts, func(host placement.Offer) bool {
@@ -362,6 +388,13 @@ func timedCuts(prefix []int64, first, last int64, plan HubPlan, hosts []placemen
 	return best, best != nil
 }
 
+func stageMemoryBudget(plan HubPlan, host placement.Offer) int64 {
+	if plan.FullContext > 0 {
+		return min(host.Memory, host.Weights)
+	}
+	return host.Memory
+}
+
 func limitedPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []placement.Offer, fraction, limit int64) ([]int, bool) {
 	// For a fixed host order, each stage can take the longest fitting prefix.
 	// The remaining stages retain at least one layer each.
@@ -388,7 +421,7 @@ func limitedPrefix(prefix []int64, first, last int64, plan HubPlan, hosts []plac
 			}
 			weights := prefix[end] - prefix[start] + overhead
 			memory, scratch := host.StageCost(weights, plan.StateBytes(start, end))
-			return weights <= host.Weights && weights+scratch <= host.Disk && memory <= host.Memory*fraction/1024
+			return weights <= host.Weights && weights+scratch <= host.Disk && memory <= stageMemoryBudget(plan, host)*fraction/1024
 		}
 		if i == len(hosts)-1 && !fits(end) {
 			return nil, false

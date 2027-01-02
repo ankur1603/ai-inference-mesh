@@ -218,6 +218,28 @@ func AddAutoHubModel(ctx context.Context, dir, alias, repo, revision string, off
 		HubRepo: plan.Repo, HubRevision: plan.Revision, HubVersion: plan.Version, HubCuts: strings.Join(boundaries, ",")})
 }
 
+// PublishFullContextModel commits a compatible, already placed checkpoint.
+func PublishFullContextModel(dir, alias string, fit artifact.FullContextFit) (Catalog, error) {
+	if len(fit.Route) < 2 || len(fit.Cuts) != len(fit.Route)-1 {
+		return Catalog{}, errors.New("cannot publish a model without a complete route")
+	}
+	plan := fit.Plan
+	if plan.FullContext != fit.Model.Context || plan.FullContextSessions != fit.Sessions {
+		return Catalog{}, errors.New("bundle does not match the full-context workload")
+	}
+	_, digest, err := plan.Bundle()
+	if err != nil {
+		return Catalog{}, err
+	}
+	boundaries := make([]string, len(fit.Cuts))
+	for i, cut := range fit.Cuts {
+		boundaries[i] = strconv.Itoa(cut)
+	}
+	return addModel(dir, Model{Alias: alias, Bundle: digest, Stages: len(plan.Stages),
+		HubRepo: plan.Repo, HubRevision: plan.Revision, HubVersion: plan.Version, HubCuts: strings.Join(boundaries, ","),
+		ContextTokens: fit.Model.Context, ContextSessions: fit.Sessions})
+}
+
 func AddSpeechModel(dir, alias, checkpoint string, capability inference.Capability) (Catalog, error) {
 	digest, err := inference.SpeechModelDigest(checkpoint, capability)
 	if err != nil {
@@ -240,7 +262,6 @@ func addModel(dir string, model Model) (Catalog, error) {
 		} else {
 			*models = append(*models, model)
 		}
-		slices.SortFunc(*models, func(a, b Model) int { return strings.Compare(a.Alias, b.Alias) })
 		return true
 	})
 }
@@ -303,6 +324,9 @@ func updateModels(dir string, update func(*[]Model) bool) (Catalog, error) {
 	}
 	if !update(&cat.Body.Models) {
 		return cat, nil
+	}
+	if round := cat.Body.RoutePlacement; round != nil && round.validate(cat.Body.Models) != nil {
+		cat.Body.RoutePlacement = &RoutePlacement{}
 	}
 	cat.Body.Revision++
 	err = writeCatalog(dir, desc, cat, private)

@@ -23,14 +23,19 @@ type fleetTarget struct {
 }
 
 type liveFleetReport struct {
-	Revision  uint64                        `json:"catalog_revision"`
-	CheckedAt time.Time                     `json:"checked_at"`
-	Plan      placement.FleetPlan           `json:"plan"`
-	Names     map[string]string             `json:"workers"`
-	Coverage  map[string]liveModelPlacement `json:"coverage"`
-	targets   map[fleetTarget]string
-	resident  map[fleetTarget]string
-	ready     map[discovery.Stage]map[string]bool
+	Revision   uint64                        `json:"catalog_revision"`
+	CheckedAt  time.Time                     `json:"checked_at"`
+	Plan       placement.FleetPlan           `json:"plan"`
+	Names      map[string]string             `json:"workers"`
+	Coverage   map[string]liveModelPlacement `json:"coverage"`
+	targets    map[fleetTarget]string
+	resident   map[fleetTarget]string
+	ready      map[discovery.Stage]map[string]bool
+	serving    map[discovery.Stage]map[string]bool
+	models     []placement.FleetModel
+	workers    []placement.FleetWorker
+	RouteState map[string]string       `json:"route_first_state,omitempty"`
+	RouteRound *cluster.RoutePlacement `json:"route_round,omitempty"`
 }
 
 type fleetInspector struct {
@@ -50,7 +55,7 @@ func fleetTargets(providers []discovery.CapacityProvider) ([]placement.FleetWork
 		if o.Name != "" {
 			names[o.Host] = o.Name
 		}
-		if o.Fleet == nil || o.Native() {
+		if o.Fleet == nil {
 			continue
 		}
 		next := *o.Fleet
@@ -129,7 +134,7 @@ func fleetSoleReadyHosts(coverage peerstage.Availability, hosts map[string]strin
 	return result
 }
 
-func fleetAlternatives(current []placement.FleetStage, choices [][]placement.FleetStage, spare map[string]placement.FleetCapacity) []placement.FleetRoute {
+func fleetAlternatives(current []placement.FleetStage, choices [][]placement.FleetStage, spare map[string]placement.FleetCapacity, distinct bool) []placement.FleetRoute {
 	const maxChoices = 64
 	// A healthy route can swap one rank per round. An incomplete model
 	// needs a complete proposal covering every missing rank.
@@ -152,7 +157,9 @@ func fleetAlternatives(current []placement.FleetStage, choices [][]placement.Fle
 		}
 		return alternatives
 	}
+	occupied := make(map[string]bool)
 	for _, stage := range current {
+		occupied[stage.Host] = true
 		choices[stage.Rank] = []placement.FleetStage{stage}
 	}
 	for _, options := range choices {
@@ -178,8 +185,9 @@ func fleetAlternatives(current []placement.FleetStage, choices [][]placement.Fle
 				break
 			}
 			visits++
+			newStage := distinct && stage.Additional.Sessions > 0
 			left := remaining[stage.Host]
-			if !left.Fits(stage.Additional) {
+			if newStage && occupied[stage.Host] || !left.Fits(stage.Additional) {
 				continue
 			}
 			remaining[stage.Host] = placement.FleetCapacity{
@@ -188,7 +196,13 @@ func fleetAlternatives(current []placement.FleetStage, choices [][]placement.Fle
 				Sessions:    left.Sessions - stage.Additional.Sessions,
 			}
 			path[rank] = stage
+			if newStage {
+				occupied[stage.Host] = true
+			}
 			visit(rank + 1)
+			if newStage {
+				delete(occupied, stage.Host)
+			}
 			remaining[stage.Host] = left
 		}
 	}
@@ -196,42 +210,55 @@ func fleetAlternatives(current []placement.FleetStage, choices [][]placement.Fle
 	return alternatives
 }
 
-func fleetStageChoices(asset assignment, offers []discovery.CapacityProvider, cached []string, occupant string, resident map[fleetTarget]bool) ([]placement.FleetStage, map[string]string) {
+func fleetStageChoices(asset assignment, offers []discovery.CapacityProvider, cached []string, occupant string, resident map[fleetTarget]bool, separateHosts ...bool) ([]placement.FleetStage, map[string]string) {
 	stage := asset.stage()
 	cache := make(map[string]bool, len(cached))
 	for _, id := range cached {
 		cache[id] = true
 	}
 	weight, state := asset.memoryInputs()
-	memory, _ := placement.StageCost(false, weight, 2*state)
+	if asset.model.ContextTokens == 0 {
+		state *= 2
+	}
 	disk, download := asset.diskBytes(), asset.diskBytes()
 	if asset.hub != nil {
 		disk, _, download = asset.hub.Sizes(asset.rank)
+	}
+	used := make(map[string]bool)
+	ordered := len(separateHosts) > 0 && separateHosts[0]
+	if ordered {
+		for target := range resident {
+			if target.stage.Model == stage.Model {
+				used[target.host] = true
+			}
+		}
 	}
 	best := make(map[string]placement.FleetStage)
 	targets := make(map[string]string)
 	for _, provider := range offers {
 		offer := provider.Offer
-		if offer.Fleet == nil || offer.Native() || offer.Host == occupant ||
+		if offer.Fleet == nil || ordered && !offer.RouteFirstPlacement || offer.Host == occupant || used[offer.Host] ||
 			resident[fleetTarget{stage, offer.Host}] || weight > offer.Weights ||
 			(asset.hub != nil && asset.hub.RuntimeBlocker(offer) != "") {
 			continue
 		}
+		if offer.Native() && (asset.hub == nil || !asset.hub.NativeStage(asset.rank, offer.NativeEndpoints)) {
+			continue
+		}
+		memory, scratch := offer.StageCost(weight, state)
 		next := placement.FleetStage{Rank: stage.Rank, Host: offer.Host, DownloadBytes: download,
-			Additional: placement.FleetCapacity{MemoryBytes: memory, CacheBytes: disk, Sessions: 1}}
+			Additional: placement.FleetCapacity{MemoryBytes: memory, CacheBytes: disk + scratch, Sessions: 1}}
 		if cache[provider.Peer] {
-			next.Additional.CacheBytes, next.DownloadBytes = 0, 0
+			next.Additional.CacheBytes, next.DownloadBytes = scratch, 0
 		}
 		if !offer.Fleet.Fits(next.Additional) || (offer.Download > 0 && next.DownloadBytes > offer.Download) {
 			continue
 		}
-		if prior, found := best[offer.Host]; found && prior.DownloadBytes <= next.DownloadBytes {
+		if prior, found := best[offer.Host]; found && (prior.DownloadBytes < next.DownloadBytes || prior.DownloadBytes == next.DownloadBytes && targets[offer.Host] < provider.Peer) {
 			continue
 		}
 		best[offer.Host] = next
-		if cache[provider.Peer] {
-			targets[offer.Host] = provider.Peer
-		}
+		targets[offer.Host] = provider.Peer
 	}
 	options := make([]placement.FleetStage, 0, len(best))
 	for _, next := range best {
@@ -253,6 +280,7 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 	out := liveFleetReport{
 		Revision: catalog.Body.Revision, Names: names, targets: make(map[fleetTarget]string),
 		resident: make(map[fleetTarget]string), ready: make(map[discovery.Stage]map[string]bool),
+		serving:  make(map[discovery.Stage]map[string]bool),
 		Coverage: make(map[string]liveModelPlacement, len(catalog.Body.Models)),
 	}
 	models := make([]placement.FleetModel, len(catalog.Body.Models))
@@ -282,6 +310,10 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 					if old := out.resident[key]; old == "" || p.Identity.ID < old {
 						out.resident[key] = p.Identity.ID
 					}
+					if out.serving[id] == nil {
+						out.serving[id] = make(map[string]bool)
+					}
+					out.serving[id][p.Identity.ID] = true
 					if p.State == "Ready" {
 						if out.ready[id] == nil {
 							out.ready[id] = make(map[string]bool)
@@ -327,7 +359,7 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 			_ = lookups.Wait()
 			for i, asset := range assets {
 				stage := asset.stage()
-				options, cachedPeers := fleetStageChoices(asset, offers, cached[i], occupants[stage.Rank], residentRanks)
+				options, cachedPeers := fleetStageChoices(asset, offers, cached[i], occupants[stage.Rank], residentRanks, catalog.Body.RoutePlacement != nil && model.UsesRoutePlacement())
 				choices[stage.Rank] = options
 				targets.Lock()
 				for host, peer := range cachedPeers {
@@ -336,7 +368,7 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 				targets.Unlock()
 			}
 			input.SoleReadyHosts = fleetSoleReadyHosts(coverage, hosts)
-			input.Candidates = fleetAlternatives(current, choices, spare)
+			input.Candidates = fleetAlternatives(current, choices, spare, catalog.Body.RoutePlacement != nil && model.UsesRoutePlacement())
 			models[i] = input
 			return nil
 		})
@@ -346,17 +378,32 @@ func (f fleetInspector) collect(ctx context.Context, catalog cluster.Catalog) (l
 		return liveFleetReport{}, ctx.Err()
 	}
 	plan, err := placement.PlanFleet(workers, models)
-	out.Plan, out.CheckedAt = plan, time.Now()
+	out.Plan, out.CheckedAt, out.models, out.workers = plan, time.Now(), models, workers
+	out.RouteState = routeFirstStates(catalog, out, out.CheckedAt)
+	out.RouteRound = catalog.Body.RoutePlacement
+	if out.RouteRound != nil {
+		order := make(map[string]int, len(catalog.Body.Models))
+		for i, model := range catalog.Body.Models {
+			order[model.Alias] = i
+		}
+		slices.SortFunc(out.Plan.Models, func(a, b placement.FleetRecommendation) int {
+			return cmp.Compare(order[a.Alias], order[b.Alias])
+		})
+	}
 	return out, err
 }
 
 type fleetMonitor struct {
-	current   func() (cluster.Catalog, bool)
-	inspector fleetInspector
-	wake      func(context.Context, discovery.Stage, string) bool
-	retire    func(context.Context, string, cluster.StageHandoff) error
-	autoWarm  bool
-	latest    atomic.Pointer[liveFleetReport]
+	current         func() (cluster.Catalog, bool)
+	inspector       fleetInspector
+	wake            func(context.Context, discovery.Stage, string) bool
+	retire          func(context.Context, string, cluster.StageHandoff) error
+	publishRound    func(uint64, cluster.RoutePlacement) error
+	workerSnapshots func(context.Context, []string) map[string]discovery.WorkerSnapshot
+	missedRound     uint64
+	missedChecks    int
+	autoWarm        bool
+	latest          atomic.Pointer[liveFleetReport]
 }
 
 func (m *fleetMonitor) run(ctx context.Context) {
@@ -375,7 +422,9 @@ func (m *fleetMonitor) run(ctx context.Context) {
 				m.latest.Store(&report)
 				// Give the workers a full admission/reconciliation window
 				// before taking another copy of the shared capacity ledger.
-				if m.autoWarm {
+				if catalog.Body.RoutePlacement != nil && m.publishRound != nil {
+					m.placeOrdered(ctx, current, report)
+				} else if m.autoWarm {
 					pending = m.finishHandoffs(ctx, report, pending)
 					if len(pending) == 0 && !report.Plan.SearchLimited && time.Since(lastWarm) >= 2*time.Minute {
 						var sent bool

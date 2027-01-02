@@ -124,8 +124,13 @@ func TestOwnerSetupUI(t *testing.T) {
 		if !saved && strings.Index(page, `name="directory_primary"`) > strings.Index(page, "Advanced settings") {
 			t.Fatal("cluster URL hidden in advanced settings")
 		}
-		if strings.Contains(page, "WireGuard · Set up automatically") != ownerkey.Available || !strings.Contains(page, "Advanced settings") || !strings.Contains(page, "directory_authority") {
+		if strings.Contains(page, "WireGuard · Set up automatically") != ownerkey.Available ||
+			!strings.Contains(page, `name="wireguard_ip"`) ||
+			!strings.Contains(page, `name="directory_authority"`) {
 			t.Fatal("missing setup option or manual fallback")
+		}
+		if saved && (!strings.Contains(page, `id="network-settings"`) || !strings.Contains(page, `id="enrollment-port"`)) {
+			t.Fatal("missing direct links to saved network and enrollment settings")
 		}
 	}
 }

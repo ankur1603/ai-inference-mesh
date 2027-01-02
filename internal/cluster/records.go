@@ -37,18 +37,20 @@ type Descriptor struct {
 }
 
 type Model struct {
-	Alias         string               `json:"alias"`
-	Bundle        string               `json:"bundle_sha256"`
-	Stages        int                  `json:"stages"`
-	ArtifactURL   string               `json:"artifact_url,omitempty"`
-	ArtifactHash  string               `json:"artifact_sha256,omitempty"`
-	Capability    inference.Capability `json:"capability,omitempty"`
-	HubRepo       string               `json:"hub_repo,omitempty"`
-	HubRevision   string               `json:"hub_revision,omitempty"`
-	HubCuts       string               `json:"hub_cuts,omitempty"`
-	HubVersion    int                  `json:"hub_version,omitempty"`
-	ArtifactBytes int64                `json:"artifact_bytes,omitempty"`
-	ScaleToZero   bool                 `json:"scale_to_zero,omitempty"`
+	Alias           string               `json:"alias"`
+	Bundle          string               `json:"bundle_sha256"`
+	Stages          int                  `json:"stages"`
+	ArtifactURL     string               `json:"artifact_url,omitempty"`
+	ArtifactHash    string               `json:"artifact_sha256,omitempty"`
+	Capability      inference.Capability `json:"capability,omitempty"`
+	HubRepo         string               `json:"hub_repo,omitempty"`
+	HubRevision     string               `json:"hub_revision,omitempty"`
+	HubCuts         string               `json:"hub_cuts,omitempty"`
+	HubVersion      int                  `json:"hub_version,omitempty"`
+	ArtifactBytes   int64                `json:"artifact_bytes,omitempty"`
+	ContextTokens   int                  `json:"full_context_tokens,omitempty"`
+	ContextSessions int                  `json:"full_context_sessions,omitempty"`
+	ScaleToZero     bool                 `json:"scale_to_zero,omitempty"`
 }
 
 // SameAssignment compares the serving inputs. A residency policy update does
@@ -60,10 +62,11 @@ func (m Model) SameAssignment(other Model) bool {
 
 type Catalog struct {
 	Body struct {
-		Version  int     `json:"version"`
-		Cluster  string  `json:"cluster"`
-		Revision uint64  `json:"revision"`
-		Models   []Model `json:"models"`
+		Version        int             `json:"version"`
+		Cluster        string          `json:"cluster"`
+		Revision       uint64          `json:"revision"`
+		Models         []Model         `json:"models"`
+		RoutePlacement *RoutePlacement `json:"route_placement,omitempty"`
 	} `json:"catalog"`
 	Signature []byte `json:"signature"`
 }
@@ -113,6 +116,12 @@ func (desc Descriptor) VerifyCatalog(raw []byte) (Catalog, error) {
 			err != nil || len(digest) != sha256.Size || model.Bundle != strings.ToLower(model.Bundle) {
 			return cat, fmt.Errorf("invalid model catalog entry %q", model.Alias)
 		}
+		if model.ContextTokens != 0 || model.ContextSessions != 0 {
+			if model.ContextTokens < 1 || model.ContextTokens > artifact.MaxFitPreviewContext || model.ContextSessions < 1 ||
+				model.ContextSessions > artifact.MaxFitPreviewSessions || model.HubRepo == "" || model.HubCuts == "" {
+				return cat, fmt.Errorf("invalid full-context workload for %q", model.Alias)
+			}
+		}
 		if model.Capability == inference.WholeText {
 			if model.Stages != 1 || model.ArtifactBytes < 4 || model.ArtifactBytes > 1<<40 || model.ArtifactURL != "" || model.ArtifactHash != "" {
 				return cat, fmt.Errorf("invalid whole-model artifact entry %q", model.Alias)
@@ -144,6 +153,11 @@ func (desc Descriptor) VerifyCatalog(raw []byte) (Catalog, error) {
 			}
 		}
 		seen[model.Alias] = true
+	}
+	if cat.Body.RoutePlacement != nil {
+		if err := cat.Body.RoutePlacement.validate(cat.Body.Models); err != nil {
+			return cat, err
+		}
 	}
 	return cat, nil
 }

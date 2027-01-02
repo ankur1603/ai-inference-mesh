@@ -22,11 +22,8 @@
         {{if and .Details .Detail}}<p>{{.Detail}}</p>{{end}}
       </div>
       {{if and .Details .State}}{{template "cluster-state" .}}{{end}}
-      {{if $empty}}
-      <a class="button setup-utility" href="/model-cache">Model cache</a>
-      {{else if not .Details}}
+      {{if and (not $empty) (not .Details)}}
       <div class="actions">
-        <a class="button secondary" href="/model-cache">Model cache</a>
         {{if .CreateURL}}<a class="button" href="{{.CreateURL}}">Create mesh</a>{{end}}
         {{if .ShowLauncher}}<a class="button secondary" href="/new">Local demo mesh</a>{{end}}
         {{if .Discover}}<a class="button secondary" href="/discover">Discover meshes</a>{{end}}
@@ -144,7 +141,6 @@
       <div class="actions">
         {{template "cluster-status-link" .Tools.Coverage}}
         {{if $enrollmentInActions}}{{template "enrollment-action" .}}{{end}}
-        {{if and (not .Saved) (or .Tools.Coverage .Control.Path .PublicListing)}}<a class="button secondary" href="/model-cache">Model cache</a>{{end}}
         {{template "cluster-control" .Control}}
         {{if .PublicListing}}<a class="button secondary" href="/cluster/discovery">Public directory</a>{{end}}
       </div>

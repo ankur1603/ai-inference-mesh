@@ -259,7 +259,7 @@ func run() error {
 				return live
 			}
 		}
-		catalogPage, err = catalogui.New(*clusterState, store, offers)
+		catalogPage, err = catalogui.NewManaged(ctx, *clusterState, store, offers)
 		if err != nil {
 			return fmt.Errorf("open catalog editor: %w", err)
 		}

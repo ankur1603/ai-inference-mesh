@@ -82,3 +82,17 @@ func TestReadyModelHasFirstInferenceActions(t *testing.T) {
 		}
 	}
 }
+
+func TestReplicaCountUsesDistinctServingDevices(t *testing.T) {
+	peer := func(host, state string) peerstage.PeerAvailability {
+		return peerstage.PeerAvailability{State: state, Identity: &peerstage.PeerIdentity{Host: host}}
+	}
+	peers := []peerstage.PeerAvailability{
+		peer("owner", "Ready"), peer("owner", "Ready"),
+		peer("worker", "Busy"), peer("another", "Unreachable"),
+		peer("", "Ready"), {State: "Ready"},
+	}
+	if got := extraStageCopies(peers); got != 1 {
+		t.Fatalf("counted %d extra copies, want one", got)
+	}
+}

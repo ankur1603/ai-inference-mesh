@@ -16,6 +16,7 @@
   {{if .AutoWarm}}<p>Automatic warm-up is enabled for complete recommendations using cached weights.</p>{{end}}
   {{with .Report}}
   <p>Catalog revision {{.Revision}} · Checked {{.CheckedAt.Format "15:04:05 MST"}} · Estimated download: {{.Plan.DownloadBytes}} bytes</p>
+  {{if .RouteRound}}<p>Models are placed in approval order. Replicas start after every managed model has a serving route.</p>{{end}}
   {{if .Plan.SearchLimited}}<p role="status">The search reached its limit. The displayed assignments fit the observed capacity.</p>{{end}}
   <div class="table-scroll" tabindex="0" role="region" aria-label="Model placement recommendations">
   <table>
@@ -24,7 +25,7 @@
     {{range .Plan.Models}}
       <tr>
         <th scope="row">{{.Alias}}</th>
-        <td>{{if eq .Status "prewarm"}}Warm replacement{{else if .Backup}}Warm cached backup{{else if eq .Status "keep"}}Keep serving{{else}}Waiting for capacity or stage data{{end}}</td>
+        <td>{{with index $.Report.RouteState .Alias}}{{.}}{{else}}{{if eq .Status "prewarm"}}Warm replacement{{else if .Backup}}Warm cached backup{{else if eq .Status "keep"}}Keep serving{{else}}Waiting for capacity or stage data{{end}}{{end}}</td>
         <td>{{with index $.Report.Coverage .Alias}}
           <strong>{{.State}}{{if .Stages}} · {{len .Stages}} stages{{end}}</strong>
           {{if .Redundancy}}<div class="muted">{{.Redundancy}}</div>{{end}}
@@ -39,8 +40,8 @@
           {{range .CurrentStages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}
           {{end}}
         </td>
-        <td>{{.DownloadBytes}}</td>
-        <td>{{if .Backup}}{{with .Backup}}<div>Backup for stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}
+        <td>{{if index $.Report.RouteState .Alias}}—{{else}}{{.DownloadBytes}}{{end}}</td>
+        <td>{{if index $.Report.RouteState .Alias}}{{if eq $.Report.RouteRound.Model .Alias}}{{range $.Report.RouteRound.Targets}}<div>Stage {{.Rank}} reserved</div>{{else}}—{{end}}{{else}}—{{end}}{{else if .Backup}}{{with .Backup}}<div>Backup for stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}
           {{else if .Stages}}<strong>{{len .Stages}} stages</strong>
           {{if ne .Status "keep"}}{{range .Stages}}<div>Stage {{.Rank}} · {{with index $.Report.Names .Host}}{{.}}{{else}}{{.Host}}{{end}}</div>{{end}}{{end}}
           {{else}}—{{end}}

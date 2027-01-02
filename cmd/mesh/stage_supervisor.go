@@ -134,7 +134,8 @@ func (w stageWorker) supervise(ctx context.Context, p provisioner, control *stag
 				slots = limit
 			}
 			offer.DualEndpoint = w.backend == "mlx" && slots >= 2 && s.used.Load() == 0
-			if spare := s.freeCache.Load(); w.backend == "mlx" && spare >= 0 {
+			if spare := s.freeCache.Load(); spare >= 0 {
+				offer.RouteFirstPlacement = true
 				offer.Fleet = &placement.FleetCapacity{
 					MemoryBytes: offer.Memory, CacheBytes: min(offer.Disk, spare), Sessions: s.freeStages.Load(),
 				}
@@ -354,6 +355,7 @@ func (s *stageSupervisor) enforceStageLimit(ctx context.Context) {
 }
 
 func (s *stageSupervisor) selectStage(ctx context.Context) {
+	catalog, _ := s.plan.store.Current()
 	p := s.plan
 	p.once = true
 	p.weights = max(0, s.budget-s.used.Load())
@@ -361,7 +363,10 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 	active, cold, wanted, evicted := maps.Clone(s.active), maps.Clone(s.cold), maps.Clone(s.wanted), maps.Clone(s.evicted)
 	p.exclude = func(id discovery.Stage) bool {
 		_, removed := evicted[id]
-		return active[id] != nil || (removed && wanted[id].IsZero())
+		ordered := catalog.Body.RoutePlacement != nil && slices.ContainsFunc(catalog.Body.Models, func(model cluster.Model) bool {
+			return model.Alias == id.Model && model.Bundle == id.Bundle && model.UsesRoutePlacement()
+		})
+		return active[id] != nil || (removed && wanted[id].IsZero() && !ordered)
 	}
 	p.demand = func(id discovery.Stage) bool { return !wanted[id].IsZero() }
 	cacheOnly := maps.Clone(s.cacheOnly)
@@ -372,10 +377,11 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 		if a.peers > 0 && p.cachePolicy != nil && wouldCompleteActiveModel(active, a) {
 			return false
 		}
-		if handedOff[id] && a.peers > 0 && !p.demand(id) {
+		ordered := catalog.Body.RoutePlacement != nil && a.model.UsesRoutePlacement()
+		if handedOff[id] && a.peers > 0 && !p.demand(id) && !ordered {
 			return false
 		}
-		if a.hub != nil && (a.hub.Hybrid != nil || p.middleOnly) {
+		if a.hub != nil && (a.hub.Hybrid != nil || a.model.ContextTokens > 0 || p.middleOnly) {
 			weights, state := a.memoryInputs()
 			memory, _ := placement.StageCost(p.middleOnly, weights, state)
 			if p.nativeQ8 {
@@ -388,7 +394,7 @@ func (s *stageSupervisor) selectStage(ctx context.Context) {
 			}
 		}
 		_, cached := cold[a.stage()]
-		return !cached || p.demand(a.stage()) || (!a.model.ScaleToZero && a.peers == 0)
+		return ordered || !cached || p.demand(a.stage()) || (!a.model.ScaleToZero && a.peers == 0)
 	}
 	p.cachePolicy = protectActiveCache(p.cachePolicy, active)
 	selectionCtx, stop := context.WithCancel(ctx)
@@ -466,7 +472,8 @@ func (s *stageSupervisor) launch(ctx context.Context, prepared provisionedStage,
 		limit = live
 	}
 	if s.control.snapshot().Paused || ctx.Err() != nil || len(s.active) >= limit ||
-		!slices.ContainsFunc(catalog.Body.Models, prepared.model.SameAssignment) {
+		!slices.ContainsFunc(catalog.Body.Models, prepared.model.SameAssignment) ||
+		!catalog.AllowsStagePlacement(prepared.model, id.Rank, s.plan.node.ID(), time.Now()) {
 		releaseClaim()
 		return
 	}
@@ -709,6 +716,9 @@ func (s *stageSupervisor) checkIdle(ctx context.Context, catalog cluster.Catalog
 			continue
 		}
 		model := catalog.Body.Models[index]
+		if catalog.Body.RoutePlacement != nil && model.UsesRoutePlacement() {
+			continue
+		}
 		s.checking = true
 		s.workers.Go(func() {
 			result := idleResult{stage: stage, allow: model.ScaleToZero}

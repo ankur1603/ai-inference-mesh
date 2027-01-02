@@ -916,6 +916,15 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 	if err != nil {
 		return err
 	}
+	catalog, err := cluster.ReadCatalog(author, desc)
+	if err != nil {
+		return err
+	}
+	if catalog.Body.RoutePlacement == nil {
+		if err := cluster.WriteRoutePlacement(author, catalog.Body.Revision, cluster.RoutePlacement{}); err != nil {
+			return fmt.Errorf("enable route-first placement: %w", err)
+		}
+	}
 	existing, err := os.ReadFile(filepath.Join(author, enrollment.PeerKey))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -960,7 +969,7 @@ func (d *devicePortal) serveOwner(ctx context.Context, settings ownerSettings) e
 		store, node := worker.store, worker.node
 		var enrolled func() []enrollment.Entry
 		var publicJoinIssuer, approvalIssuer *enrollment.Issuer
-		editor, err := catalogui.New(author, store, node.CapacityOffers)
+		editor, err := catalogui.NewManaged(service, author, store, node.CapacityOffers)
 		if err != nil {
 			return nil, err
 		}

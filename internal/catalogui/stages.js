@@ -1,5 +1,18 @@
 "use strict";
 (() => {
+  document.addEventListener("submit", event => {
+    if (event.submitter?.value !== "full-context-preview") return;
+    const progress = event.target.querySelector("[data-fit-progress]");
+    if (progress) progress.hidden = false;
+  });
+  const fitForm = document.querySelector("[data-model-fit-form]");
+  const approval = document.querySelector("[data-fit-approval]");
+  if (fitForm && approval) {
+    fitForm.addEventListener("input", () => {
+      approval.disabled = true;
+      document.querySelector("[data-fit-stale]").hidden = false;
+    });
+  }
   const boxes = [...document.querySelectorAll("[data-summary], [data-live-model]")];
   if (!boxes.length) return;
   const element = (tag, text, cls) => {

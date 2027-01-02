@@ -22,16 +22,25 @@
 {{if .EnrollmentPortSaved}}<p class="notice" role="status">Enrollment port saved. Share an updated invite from <a href="/members">Members and invites</a> after the mesh starts.</p>{{end}}
 {{if .ResourceSaved}}<p class="notice" role="status">Resource limits saved.</p>{{end}}
 {{if .GrantPolicySaved}}<p class="notice" role="status">Grant policy saved. Existing devices use it at their next renewal.</p>{{end}}
-{{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}LAN stays active until you apply WireGuard under Network address.{{end}}</p>{{end}}
+{{if .DirectorySaved}}<p class="notice" role="status">Directory settings saved. {{if .WireGuard}}Download the updated invite from <a href="/members">Members and invites</a> to share them with existing members.{{else}}To use the gateway, select WireGuard under Network settings.{{end}}</p>{{end}}
 {{if .Starting}}
 <section class="create-starting">
   <h2 role="status">Starting {{.Name}}…</h2>
   <p>{{if .ManagedTunnel}}If macOS asks to install the WireGuard background service, approve the prompt to continue.{{else}}Keep Mesh open while it starts the mesh.{{end}}</p>
 </section>
 {{else if .Saved}}
-  <form class="wide section-gap" id="network-settings" action="/create" method="post">
-    <h2>Network</h2>
-    <p><strong>{{if .WireGuard}}WireGuard{{else}}Local network (LAN){{end}}</strong>{{if and (not .WireGuard) .Directory.PrimaryURL}} · Directory URL saved for WireGuard setup{{end}}</p>
+<div class="stack mesh-settings">
+  <nav class="settings-links" aria-label="Mesh settings">
+    <a href="#network-settings">Network</a>
+    <a href="#enrollment-port">Enrollment port</a>
+    <a href="#invite-settings">Invites</a>
+    <a href="#resources">Resources</a>
+  </nav>
+  <form class="panel create-card" id="network-settings" action="/create" method="post">
+    <div class="section-heading">
+      <h2>Network settings</h2>
+      {{if not .Error}}<span class="pill">Saved connection · {{if .WireGuard}}WireGuard{{else}}LAN{{end}}</span>{{end}}
+    </div>
     <input type="hidden" name="token" value="{{.Token}}">
     {{if .WireGuardIP}}<p role="status">Tunnel address <strong>{{.WireGuardIP}}</strong> · {{if .TunnelBound}}Available locally{{else}}Unavailable locally. Start the tunnel before applying WireGuard.{{end}}</p>{{end}}
     {{if and .GrantExpiry .ManagedTunnel}}<p class="hint">Owner grant expires {{.GrantExpiry}}. Keep Mesh running for automatic renewal. macOS may ask for administrator approval.</p>{{else if .GrantExpiry}}<p class="{{if .GrantExpired}}error{{else}}hint{{end}}">Home publisher grant {{if .GrantExpired}}expired {{.GrantExpiry}}. Renew the grant for this device and restart the publisher. Check the tunnel service grant separately.{{else}}expires {{.GrantExpiry}}.{{end}}</p>{{end}}
@@ -39,64 +48,69 @@
     <p class="hint">If you change the peer network, share a fresh invite with members so they can reconnect.</p>
     <button type="submit">Apply network settings</button>
   </form>
-  <details class="details" id="enrollment-port"{{if or .EnrollmentPortSaved .Error}} open{{end}}>
-    <summary>Advanced settings · Enrollment port</summary>
-    <form class="wide section-gap" action="/create" method="post">
-      <input type="hidden" name="token" value="{{.Token}}">
-      <input type="hidden" name="action" value="enrollment-port">
-      {{template "enrollment-port-fields" .}}
-      <p class="hint">Changing the port restarts a running mesh. Members need an updated invite to refresh their saved connection.</p>
-      <button type="submit">Save enrollment port</button>
-    </form>
-  </details>
-  <section class="wide section-gap owner-invite-settings" id="invite-settings">
+  <form class="panel create-card" id="enrollment-port" action="/create" method="post">
+    <h2>Enrollment port</h2>
+    <input type="hidden" name="token" value="{{.Token}}">
+    <input type="hidden" name="action" value="enrollment-port">
+    <div class="field compact-field">{{template "enrollment-port-fields" .}}</div>
+    <p class="hint">Changing the port restarts a running mesh. Share an updated invite with existing members.</p>
+    <button class="secondary" type="submit">Save enrollment port</button>
+  </form>
+  <section class="create-card owner-invite-settings" id="invite-settings">
     <h2>Invite settings</h2>
-    <form action="/create" method="post" class="field">
-      <input type="hidden" name="token" value="{{.Token}}">
-      <input type="hidden" name="action" value="public-directory">
-      {{template "invite-discovery-fields" .}}
-      <button type="submit">Save discovery directory</button>
-    </form>
-    <div class="section-gap">
-      <h3>WireGuard gateway</h3>
-      {{if .Directory.PrimaryURL}}<p><code>{{.Directory.PrimaryURL}}</code></p>{{else}}<p class="hint">No gateway configured.</p>{{end}}
-      {{if .ManagedTunnel}}
-      <p class="hint">New WireGuard invites include this gateway. The managed tunnel uses it for enrollment and renewal.</p>
-      {{else}}
-      <details class="details"{{if or .Error .DirectorySaved}} open{{end}}>
-        <summary>Configure WireGuard gateway</summary>
-        <form class="stack section-gap" id="directory" action="/create" method="post">
-            <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
-            <input type="hidden" name="token" value="{{.Token}}">
-            <input type="hidden" name="action" value="directory">
-            {{template "directory-fields" .}}
-            <button type="submit">Save directory settings</button>
-            {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
-        </form>
-      </details>
-      {{end}}
+    <div class="invite-settings-grid">
+      <form action="/create" method="post" class="field">
+        <h3>Discover meshes</h3>
+        <input type="hidden" name="token" value="{{.Token}}">
+        <input type="hidden" name="action" value="public-directory">
+        {{template "invite-discovery-fields" .}}
+        <button class="secondary" type="submit">Save discovery directory</button>
+      </form>
+      <div class="field">
+        <h3>WireGuard gateway</h3>
+        {{if .Directory.PrimaryURL}}<p><code>{{.Directory.PrimaryURL}}</code></p>{{else}}<p class="hint">No gateway configured.</p>{{end}}
+        {{if .ManagedTunnel}}
+        <p class="hint">New WireGuard invites include this gateway. The managed tunnel uses it for enrollment and renewal.</p>
+        {{else}}
+        <details class="details"{{if or .Error .DirectorySaved}} open{{end}}>
+          <summary>Configure WireGuard gateway</summary>
+          <form class="field section-gap" id="directory" action="/create" method="post">
+              <p class="hint">{{if .WireGuard}}{{if .Directory.Configured}}New invites include this directory.{{else}}No directory configured.{{end}}{{else}}LAN invites omit the directory. Save these settings first, then <a href="#network-settings">apply WireGuard</a> once the tunnel is running.{{end}}</p>
+              <input type="hidden" name="token" value="{{.Token}}">
+              <input type="hidden" name="action" value="directory">
+              {{template "directory-fields" .}}
+              <button type="submit">Save directory settings</button>
+              {{if .Directory.AuthorityKey}}<p><a href="/create/wireguard-directory">Download directory settings</a></p>{{end}}
+          </form>
+        </details>
+        {{end}}
+      </div>
     </div>
   </section>
   {{if and .WireGuard .Directory.Configured}}
-  <form class="wide" id="grant-policy" action="/create" method="post">
+  <form class="panel create-card" id="grant-policy" action="/create" method="post">
     <h2>WireGuard grant policy</h2>
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="grant-policy">
-    <label for="grant-days">Grant lifetime (days)</label>
-    <input id="grant-days" name="grant_days" type="number" min="1" max="{{.MaxGrantDays}}" value="{{.GrantDays}}" required>
-    <p class="hint">Applies to new grants and renewals across the mesh. A worker needs valid Mesh membership to request renewal.</p>
-    <button type="submit">Save grant policy</button>
+    <div class="field compact-field">
+      <label for="grant-days">Grant lifetime (days)</label>
+      <input id="grant-days" name="grant_days" type="number" min="1" max="{{.MaxGrantDays}}" value="{{.GrantDays}}" aria-describedby="grant-days-help" required>
+      <p class="hint" id="grant-days-help">Applies to new grants and renewals. Workers need valid Mesh membership to request renewal.</p>
+    </div>
+    <button class="secondary" type="submit">Save grant policy</button>
   </form>
   {{end}}
-  <form class="wide" id="resources" action="/create" method="post">
+  <form class="panel create-card" id="resources" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="action" value="resources">
-    <details class="details"{{if .Error}} open{{end}}><summary>Resource limits</summary>{{template "worker-resources" .Resources}}</details>
-    <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the local worker.</p>
-    <button type="submit">Save resource limits</button>
+    <details class="details"{{if .Error}} open{{end}}><summary>Resource limits</summary>{{template "worker-resources" .Resources}}
+      <p class="hint">CPU-only changes apply to a running MLX worker. Other resource changes restart the local worker.</p>
+      <button class="secondary" type="submit">Save resource limits</button>
+    </details>
   </form>
+</div>
 {{else if not .Joined}}
-  <form class="cluster-create-form" action="/create" method="post" data-create-flow>
+  <form class="cluster-create-form" action="/create" method="post">
     <input type="hidden" name="token" value="{{.Token}}">
     <div class="cluster-create-grid">
       <section class="create-fields" aria-labelledby="cluster-basics">
@@ -114,7 +128,7 @@
           <p class="hint" id="membership-help">You can share invites after the mesh starts. Listing a public mesh in Discover meshes is a separate choice.</p>
         </div>
       </section>
-      <section class="create-fields" aria-labelledby="cluster-connection">
+      <section class="create-fields" id="network-settings" aria-labelledby="cluster-connection">
         <h2 id="cluster-connection">Device connection</h2>
         {{template "peer-address" .}}
       </section>
@@ -123,18 +137,18 @@
       <summary>Resource limits</summary>
       {{template "worker-resources" .Resources}}
     </details>
-    <details class="panel create-advanced"{{if or .Error .PublicDirectoryURL}} open{{end}}>
-      <summary>Discovery directory</summary>
+    <section class="create-card" id="invite-settings">
+      <h2>Discover meshes</h2>
       <div class="field">{{template "invite-discovery-fields" .}}</div>
-    </details>
-    <details class="panel create-advanced" data-advanced-directory{{if and .WireGuard (not .ManagedTunnel)}} open{{end}}>
+    </section>
+    <details class="panel create-advanced" data-network-mode="managed wireguard"{{if and .WireGuard (not .ManagedTunnel)}} open{{end}}>
       <summary>Advanced settings · WireGuard directory</summary>
-      <p class="hint">Set a backup URL if you have one. Enter a public key only when using an existing tunnel.</p>
-      {{template "directory-fields" .}}
+      <p class="hint">Set a backup URL if you have one.</p>
+      <div class="field">{{template "directory-fields" .}}</div>
     </details>
     <details class="panel create-advanced"{{if .Error}} open{{end}}>
       <summary>Advanced settings · Enrollment port</summary>
-      {{template "enrollment-port-fields" .}}
+      <div class="field compact-field">{{template "enrollment-port-fields" .}}</div>
     </details>
     <div class="create-submit">
       {{template "terms-note"}}
@@ -150,11 +164,17 @@
 {{end}}
 
 {{define "directory-fields"}}
-  {{if .Saved}}{{template "directory-origin" .Directory}}{{end}}
+  {{if .Saved}}
+  <label for="directory-edit-primary">WireGuard gateway URL</label>
+  <input id="directory-edit-primary" name="directory_primary" type="url" value="{{.Directory.PrimaryURL}}" placeholder="https://directory.example.com" aria-describedby="directory-edit-help">
+  <p class="hint" id="directory-edit-help">Enter the HTTPS gateway URL without a path.</p>
+  {{end}}
   <label for="directory-backup">Backup directory URL (optional)</label>
   <input id="directory-backup" name="directory_backup" type="url" value="{{.Directory.BackupURL}}">
-  <label for="directory-authority">WireGuard authority public key</label>
-  <input id="directory-authority" name="directory_authority" value="{{.Directory.AuthorityKey}}" spellcheck="false" autocomplete="off">
+  <div class="field"{{if not .Saved}} data-network-mode="wireguard"{{end}}>
+    <label for="directory-authority">WireGuard authority public key</label>
+    <input id="directory-authority" name="directory_authority" value="{{.Directory.AuthorityKey}}" spellcheck="false" autocomplete="off">
+  </div>
   <p class="hint">Leave all fields blank to use WireGuard without a directory. Use the gateway origin without a path. The seed address stays on the tunnel. Only enter the public key for an existing tunnel.</p>
 {{end}}
 </main></body></html>
@@ -164,6 +184,7 @@
   <p class="hint" id="directory-help">Use this mesh’s HTTPS gateway URL without a path. Mesh manages the public key during automatic setup.</p>
 {{end}}
 {{define "peer-address"}}
+  <div class="field">
   <label for="network">How devices connect</label>
   <select id="network" name="network" aria-describedby="network-help">
     <option value="lan" data-hint="Use this when your devices are on the same local network." {{if not (or .WireGuard .ManagedTunnel)}}selected{{end}}>Local network (LAN)</option>
@@ -171,23 +192,25 @@
     <option value="wireguard" data-hint="Start the existing tunnel on this device, then enter its WireGuard IPv4 address." {{if and .WireGuard (not .ManagedTunnel)}}selected{{end}}>WireGuard · Use an existing tunnel</option>
   </select>
   <p class="hint" id="network-help">{{if .ManagedTunnel}}Use this for devices on different networks. macOS may ask for administrator approval to install the background tunnel.{{else if .WireGuard}}Start the existing tunnel on this device, then enter its WireGuard IPv4 address.{{else}}Use this when your devices are on the same local network.{{end}}</p>
-  {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey)) .Directory.Configured}}
-  <details class="details" data-directory-fields{{if or .WireGuard .ManagedTunnel .Error}} open{{end}}>
-    <summary>WireGuard directory</summary>
-    {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey))}}{{template "directory-origin" .Directory}}
-    {{else}}<p><code>{{.Directory.PrimaryURL}}</code></p>{{end}}
-  </details>
+  </div>
+  {{if or (not .Saved) (and .CanManageTunnel (not .Directory.AuthorityKey))}}
+  <div class="field" data-network-mode="managed wireguard">
+    {{template "directory-origin" .Directory}}
+  </div>
   {{end}}
-  <details class="details" data-existing-tunnel{{if and .WireGuard (not .ManagedTunnel)}} open{{end}}><summary>Existing WireGuard tunnel</summary>
+  <div class="field" data-network-mode="wireguard">
   <label for="wireguard-ip">WireGuard IPv4 address</label>
   <input id="wireguard-ip" name="wireguard_ip" value="{{.WireGuardIP}}" placeholder="10.77.0.10" aria-describedby="wireguard-ip-hint"{{if and .PeerIPError .WireGuard}} aria-invalid="true"{{end}}>
-  <p class="hint" id="wireguard-ip-hint">For WireGuard, start the tunnel and enter the IPv4 address it assigns to this device.</p></details>
-  <details class="details"{{if or .IP (and .PeerIPError (not .WireGuard))}} open{{end}}>
-    <summary>Manual IP override</summary>
+  <p class="hint" id="wireguard-ip-hint">Use the IPv4 address assigned to this device by the running tunnel.</p>
+  </div>
+  <details class="details" data-network-mode="lan"{{if and .PeerIPError (not .WireGuard)}} open{{end}}>
+    <summary>Manual LAN address</summary>
+    <div class="field">
     <label for="ip">Peer IP</label>
     <input id="ip" name="ip" value="{{.IP}}" placeholder="{{.DetectedIP}}" aria-describedby="peer-ip-hint"{{if and .PeerIPError (not .WireGuard)}} aria-invalid="true"{{end}}>
     <p class="hint" id="peer-ip-hint">Leave this blank to use the detected address <code>{{.DetectedIP}}</code> in automatic mode.</p>
     {{if eq .DetectedIP "127.0.0.1"}}<p class="hint">The detected address is reachable from this laptop only.</p>{{end}}
+    </div>
   </details>
 {{end}}
 

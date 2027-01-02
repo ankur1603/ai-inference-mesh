@@ -229,6 +229,10 @@ func (w stageWorker) advertiseRuntime(ctx context.Context, p provisioner, capaci
 		o.RuntimeProfile = placement.RuntimeProfile{Name: w.identity.Name, DualEndpoint: o.DualEndpoint, NativeEndpoints: p.nativeEndpoints, NativeQ8: p.nativeQ8, Version: 1, Runtime: backend, OS: runtime.GOOS, Download: p.download}
 		o.HybridText = p.hybridText
 		o.QwenMoE = p.qwenMoE
+		o.FullContextCatalog = true
+		if backend == "mlx" {
+			o.FullContextSessions, _ = maxStageSessions(backend)
+		}
 		o.Prefill = w.timings.Snapshot()
 		return o, err
 	})

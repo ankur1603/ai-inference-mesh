@@ -87,6 +87,7 @@ type frame struct {
 	Seed           int64                    `json:"seed,omitempty"`
 	Pipelined      bool                     `json:"pipeline_prefill,omitempty"`
 	Prefill        bool                     `json:"prefill,omitempty"`
+	PrefillDeflate bool                     `json:"prefill_deflate,omitempty"`
 	Packed         bool                     `json:"packed,omitempty"`
 	Sample         bool                     `json:"sample,omitempty"`
 	Event          *inference.Event         `json:"event,omitempty"`

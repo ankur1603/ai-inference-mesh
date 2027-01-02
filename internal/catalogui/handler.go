@@ -25,23 +25,43 @@ var catalogPage string
 var page = template.Must(template.New("catalog").Funcs(template.FuncMap{"gib": gib, "statusPage": func(index int) int { return 1 + index/modelsPerPage }}).Parse(catalogPage + chatHTML + accessHTML + shellHTML))
 
 type editor struct {
-	dir    string
-	store  *cluster.Store
-	token  string
-	offers func(context.Context) []placement.Offer
+	dir     string
+	store   *cluster.Store
+	token   string
+	offers  func(context.Context) []placement.Offer
+	pending *pendingModelStore
+}
+
+func (e editor) capacityOffers(ctx context.Context) []placement.Offer {
+	if e.offers == nil {
+		return nil
+	}
+	return e.offers(ctx)
 }
 
 func New(dir string, store *cluster.Store, offers ...func(context.Context) []placement.Offer) (http.Handler, error) {
+	return newEditor(nil, dir, store, offers...)
+}
+
+func NewManaged(ctx context.Context, dir string, store *cluster.Store, offers func(context.Context) []placement.Offer) (http.Handler, error) {
+	return newEditor(ctx, dir, store, offers)
+}
+
+func newEditor(ctx context.Context, dir string, store *cluster.Store, offers ...func(context.Context) []placement.Offer) (http.Handler, error) {
 	if err := cluster.RequireAuthor(dir, store.Descriptor); err != nil {
 		return nil, err
 	}
-	edit := editor{dir: dir, store: store, token: rand.Text()}
+	edit := editor{dir: dir, store: store, token: rand.Text(),
+		pending: &pendingModelStore{path: filepath.Join(dir, "pending-models.json")}}
 	if len(offers) != 0 {
 		edit.offers = offers[0]
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /catalog", edit.show)
 	mux.HandleFunc("POST /catalog", edit.save)
+	if ctx != nil {
+		go edit.retryPending(ctx)
+	}
 	return mux, nil
 }
 
@@ -65,7 +85,9 @@ func WithLivePlacement(ctx context.Context, snapshot LivePlacementSnapshot) cont
 
 type catalogView struct {
 	LivePlacement                          bool
-	FitContext, FitSessions                string
+	FitContext, FitSessions, ReferenceGiB  string
+	FullFit                                *artifact.FullContextFit
+	Pending                                []modelIntent
 	Query                                  string
 	Searched                               bool
 	Variants                               []artifact.Variant
@@ -80,10 +102,22 @@ type catalogView struct {
 
 func (e editor) show(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	e.render(w, r, http.StatusOK, catalogView{
+	view := catalogView{
 		Saved: query.Get("saved") == "1", Removed: query.Get("removed") == "1",
 		AddOpen: query.Get("add") == "1", RevisionName: "main",
-	})
+	}
+	if alias := query.Get("recheck"); alias != "" {
+		catalog, err := cluster.ReadCatalog(e.dir, e.store.Descriptor)
+		if err == nil {
+			for _, model := range catalog.Body.Models {
+				if model.Alias == alias && model.HubRepo != "" {
+					view.AddOpen, view.Alias, view.Path, view.RevisionName = true, model.Alias, model.HubRepo, model.HubRevision
+					break
+				}
+			}
+		}
+	}
+	e.render(w, r, http.StatusOK, view)
 }
 
 func (e editor) save(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +130,19 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Catalog form expired or invalid. Reload the page and try again.", http.StatusForbidden)
 		return
 	}
+	if r.PostForm.Get("action") == "cancel-pending" {
+		if err := e.pending.cancel(r.PostForm.Get("alias")); err != nil {
+			e.render(w, r, http.StatusInternalServerError, catalogView{Error: err.Error()})
+			return
+		}
+		http.Redirect(w, r, "/catalog", http.StatusSeeOther)
+		return
+	}
 	if r.PostForm.Get("action") == "remove" {
+		if err := e.pending.cancel(r.PostForm.Get("alias")); err != nil {
+			e.render(w, r, http.StatusInternalServerError, catalogView{Error: err.Error()})
+			return
+		}
 		if _, err := cluster.RemoveModel(e.dir, r.PostForm.Get("alias")); err != nil {
 			e.render(w, r, http.StatusUnprocessableEntity, catalogView{Error: err.Error(), RevisionName: "main"})
 			return
@@ -115,15 +161,19 @@ func (e editor) save(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := catalogView{
-		AddOpen:     true,
-		FitContext:  strings.TrimSpace(r.PostForm.Get("fit_context")),
-		FitSessions: strings.TrimSpace(r.PostForm.Get("fit_sessions")),
-		Alias:       strings.TrimSpace(r.PostForm.Get("alias")),
-		Path:        strings.TrimSpace(r.PostForm.Get("manifest")),
-		Kind:        r.PostForm.Get("type"),
-		Source:      r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
+		AddOpen:      true,
+		FitContext:   strings.TrimSpace(r.PostForm.Get("fit_context")),
+		FitSessions:  strings.TrimSpace(r.PostForm.Get("fit_sessions")),
+		ReferenceGiB: strings.TrimSpace(r.PostForm.Get("reference_gib")),
+		Alias:        strings.TrimSpace(r.PostForm.Get("alias")),
+		Path:         strings.TrimSpace(r.PostForm.Get("manifest")),
+		Kind:         r.PostForm.Get("type"),
+		Source:       r.PostForm.Get("source"), RevisionName: strings.TrimSpace(r.PostForm.Get("revision")), StageCount: r.PostForm.Get("stages"),
 	}
 	switch r.PostForm.Get("action") {
+	case "full-context-preview", "approve-full-context":
+		e.fullContext(w, r, view, r.PostForm.Get("action") == "approve-full-context")
+		return
 	case "discover", "compare", "preview":
 		status := http.StatusOK
 		if err := e.variants(r, &view); err != nil {
@@ -224,6 +274,10 @@ func (e editor) render(w http.ResponseWriter, r *http.Request, status int, view 
 		}
 	}
 	view.Revision, view.Models = cat.Body.Revision, cluster.StagedModels(cat)
+	view.Pending, err = e.pending.list()
+	if err != nil && view.Error == "" {
+		view.Error = err.Error()
+	}
 	view.Navigation = ClusterNavigation(r.Context(), desc.Body.Name, "Model catalog", true)
 	var body bytes.Buffer
 	if err := page.Execute(&body, view); err != nil {

@@ -40,13 +40,16 @@ type Offer struct {
 	Prefill *PrefillCost   `json:"prefill_cost,omitempty"`
 	Fleet   *FleetCapacity `json:"fleet_spare,omitempty"`
 	RuntimeProfile
-	HybridText bool   `json:"hybrid_text_v1,omitempty"`
-	QwenMoE    bool   `json:"qwen3_moe_v1,omitempty"`
-	Host       string `json:"host"`
-	Memory     int64  `json:"memory"`
-	Weights    int64  `json:"weights"`
-	Disk       int64  `json:"disk"`
-	Local      bool   `json:"-"`
+	RouteFirstPlacement bool   `json:"route_first_placement,omitempty"`
+	FullContextCatalog  bool   `json:"full_context_catalog,omitempty"`
+	FullContextSessions int    `json:"full_context_sessions,omitempty"`
+	HybridText          bool   `json:"hybrid_text_v1,omitempty"`
+	QwenMoE             bool   `json:"qwen3_moe_v1,omitempty"`
+	Host                string `json:"host"`
+	Memory              int64  `json:"memory"`
+	Weights             int64  `json:"weights"`
+	Disk                int64  `json:"disk"`
+	Local               bool   `json:"-"`
 }
 
 // WorkerOffer describes the limits selected on a device.

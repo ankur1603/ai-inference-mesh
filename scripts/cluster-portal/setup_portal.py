@@ -22,7 +22,7 @@ from urllib.request import urlopen
 
 from model_library import Bundle, available_bundles, import_bundle, prepare_bundle
 from model_views import ADD_PATHS, add_view, library_view
-from portal_ui import STYLESHEET, action, hidden, link, page_shell
+from portal_ui import STYLESHEET, THEME_SCRIPT, action, hidden, link, page_shell
 
 
 def read_json(path):
@@ -639,7 +639,7 @@ def serve_portal(port, launcher, root, state, bundle, python, library, partition
             self.send_header("Content-Length", str(len(page)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy",
-                             "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+                             "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers()
             self.wfile.write(page)
 
@@ -668,14 +668,18 @@ def serve_portal(port, launcher, root, state, bundle, python, library, partition
                     self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 self.json_response(cluster_details(setup, entry))
-            elif request.path == "/assets/app.css":
-                css = STYLESHEET.read_bytes()
+            elif request.path in ("/assets/app.css", "/assets/theme.js"):
+                if request.path.endswith(".js"):
+                    path, content_type = THEME_SCRIPT, "text/javascript"
+                else:
+                    path, content_type = STYLESHEET, "text/css"
+                body = path.read_bytes()
                 self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", "text/css; charset=utf-8")
-                self.send_header("Content-Length", str(len(css)))
+                self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
-                self.wfile.write(css)
+                self.wfile.write(body)
             elif request.path in ADD_PATHS:
                 self.page("add")
             elif request.path in ("/cluster", "/delete-cluster"):

@@ -36,10 +36,10 @@ func TestPipelinePrefill(t *testing.T) {
 				if _, _, err := expectFrame(stream, attachActivation); err != nil {
 					return
 				}
-				if writeFrame(stream, frame{Kind: activationAttached}, nil) != nil {
+				if writeFrame(stream, frame{Kind: activationAttached, PrefillDeflate: mode != "legacy"}, nil) != nil {
 					return
 				}
-				tail := stageServer{info: stageInfo{Hidden: 1, Rank: 1, Stages: 2}}
+				tail := stageServer{info: stageInfo{Hidden: 32, Rank: 1, Stages: 2}}
 				tail.drive(&stageSession{ctx: ctx, local: l1, control: out, inputLog: log}, stream.(stageStream), false)
 			}})
 			observed := make(chan int, 3)
@@ -85,14 +85,14 @@ func TestPipelinePrefill(t *testing.T) {
 				if err != nil || f.Count != counts[i] || f.Tokens[0] != i+1 || f.Sample != (i == 2) || f.Pipelined {
 					t.Fatalf("head chunk %d: count %d, error %v", i, f.Count, err)
 				}
-				data := make([]byte, 4*f.Count)
-				data[0] = byte(i + 1)
+				data := make([]byte, 4*32*f.Count)
+				data[2] = byte(i + 1)
 				send(w0, frame{Kind: "activation", Count: f.Count, Sample: f.Sample}, data)
 			}
 			compute(0)
 			for i, count := range counts {
 				f, data, err := expectFrame(w1, "forward")
-				if err != nil || f.Count != count || len(data) != 4*count || data[0] != byte(i+1) || !f.Prefill || f.Sample != (i == 2) || f.Pipelined {
+				if err != nil || f.Count != count || len(data) != 4*32*count || data[2] != byte(i+1) || !f.Prefill || f.Sample != (i == 2) || f.Pipelined || f.PrefillDeflate || f.Packed {
 					t.Fatalf("tail chunk %d: %+v, error %v", i, f, err)
 				}
 				// Withhold the tail's result until the head finishes its next chunk.

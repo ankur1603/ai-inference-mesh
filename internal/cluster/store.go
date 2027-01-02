@@ -55,6 +55,11 @@ func (s *Store) Current() (Catalog, bool) {
 	defer s.mu.RUnlock()
 	cat := s.current
 	cat.Body.Models = slices.Clone(cat.Body.Models)
+	if round := cat.Body.RoutePlacement; round != nil {
+		copy := *round
+		copy.Targets = slices.Clone(round.Targets)
+		cat.Body.RoutePlacement = &copy
+	}
 	cat.Signature = slices.Clone(cat.Signature)
 	return cat, cat.Body.Revision != 0
 }

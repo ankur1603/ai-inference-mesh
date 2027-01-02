@@ -23,7 +23,7 @@ import (
 //go:embed status.html
 var statusHTML string
 
-var statusPage = template.Must(template.New("status").Funcs(template.FuncMap{"storageSize": storageSize, "summarizeProviders": summarizeProviders, "coverageDashboard": coverageDashboard}).Parse(statusHTML + chatHTML + accessHTML + shellHTML))
+var statusPage = template.Must(template.New("status").Funcs(template.FuncMap{"storageSize": storageSize, "summarizeProviders": summarizeProviders, "extraStageCopies": extraStageCopies, "coverageDashboard": coverageDashboard}).Parse(statusHTML + chatHTML + accessHTML + shellHTML))
 
 type InspectModel func(context.Context, cluster.Model) peerstage.Availability
 
@@ -112,6 +112,18 @@ func summarizeProviders(peers []peerstage.PeerAvailability) providerSummary {
 		}
 	}
 	return summary
+}
+
+// extraStageCopies counts known devices with a loaded copy, including busy
+// workers. Multiple processes or addresses on the same host count once.
+func extraStageCopies(peers []peerstage.PeerAvailability) int {
+	hosts := make(map[string]bool)
+	for _, peer := range peers {
+		if (peer.State == "Ready" || peer.State == "Busy") && peer.Identity != nil && peer.Identity.Host != "" {
+			hosts[peer.Identity.Host] = true
+		}
+	}
+	return max(0, len(hosts)-1)
 }
 
 func storageSize(n int64) string {

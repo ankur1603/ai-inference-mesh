@@ -43,6 +43,7 @@ type provisioner struct {
 	cachePolicy     artifact.CachePolicy
 	cacheHealth     func(error)
 	once            bool
+	metadataOnly    bool
 	exclude         func(discovery.Stage) bool
 	demand          func(discovery.Stage) bool
 	cacheOnly       func(discovery.Stage) bool
@@ -127,8 +128,20 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			if budgetErr == nil {
 				var lease *os.File
 				disk := choice.diskBytes()
-				if p.cacheOnly != nil && p.cacheOnly(choice.stage()) {
+				installer := p
+				current, _ := p.store.Current()
+				round := current.Body.RoutePlacement
+				ordered := p.rank < 0 && round != nil && choice.model.UsesRoutePlacement()
+				if ordered {
+					installer.cacheOnly = nil
+				}
+				plannedCache := ordered && slices.ContainsFunc(round.Targets, func(target cluster.RouteTarget) bool {
+					return round.Model == choice.model.Alias && round.Bundle == choice.model.Bundle &&
+						target.Rank == choice.rank && target.Peer == p.node.ID() && target.CacheOnly
+				})
+				if plannedCache || !ordered && p.cacheOnly != nil && p.cacheOnly(choice.stage()) {
 					disk = 0
+					installer.cacheOnly = func(discovery.Stage) bool { return true }
 				}
 				memory, scratch := placement.StageCost(p.middleOnly || choice.native != nil, weights, kv)
 				if p.nativeQ8 {
@@ -138,7 +151,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 				}
 				lease, budgetErr = host.ReserveInstall(ctx, memory, disk+scratch, p.cache)
 				if budgetErr == nil {
-					budgetErr = p.install(ctx, choice, &root)
+					budgetErr = installer.installAuthorized(ctx, choice, &root)
 					_ = lease.Close()
 				} else {
 					full = fmt.Errorf("%s: %w", choice.model.Alias, budgetErr)
@@ -153,7 +166,7 @@ func (p provisioner) wait(ctx context.Context) (provisionedStage, error) {
 			}
 			if err == nil {
 				cat, _ := p.store.Current()
-				if slices.ContainsFunc(cat.Body.Models, choice.model.SameAssignment) {
+				if slices.ContainsFunc(cat.Body.Models, choice.model.SameAssignment) && p.placementAllowed(cat, choice) {
 					if p.cacheHealth != nil {
 						p.cacheHealth(nil)
 					}
@@ -213,7 +226,11 @@ func (a assignment) diskBytes() int64 {
 func (a assignment) memoryInputs() (weights, kv int64) {
 	if a.hub != nil {
 		stage := a.hub.Stages[a.rank]
-		return stage.Weights, a.hub.StateBytes(stage.Start, stage.End)
+		weights = stage.Weights
+		if a.hub.FullContext > 0 {
+			_, weights, _ = a.hub.Sizes(a.rank)
+		}
+		return weights, a.hub.StateBytes(stage.Start, stage.End)
 	}
 	_, weights = a.index.Sizes(a.rank)
 	return weights, 0
@@ -297,6 +314,14 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 		if p.alias != "" && model.Alias != p.alias {
 			continue
 		}
+		if !p.metadataOnly && p.rank < 0 && cat.Body.RoutePlacement != nil && model.UsesRoutePlacement() {
+			round := cat.Body.RoutePlacement
+			if !slices.ContainsFunc(round.Targets, func(target cluster.RouteTarget) bool {
+				return cat.AllowsStagePlacement(model, target.Rank, p.node.ID(), time.Now())
+			}) {
+				continue
+			}
+		}
 		if model.HubRepo != "" {
 			plan, cached := p.hubPlans[model.Bundle]
 			if !cached || plan.Repo != model.HubRepo || plan.Revision != model.HubRevision || len(plan.Stages) != model.Stages {
@@ -314,7 +339,11 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 						continue
 					}
 				}
-				_, hash, err := plan.Bundle()
+				digestPlan := plan
+				if model.ContextTokens > 0 {
+					digestPlan = plan.WithFullContext(model.ContextTokens, model.ContextSessions)
+				}
+				_, hash, err := digestPlan.Bundle()
 				if err != nil || hash != model.Bundle {
 					indexErr = fmt.Errorf("Hub plan for %s disagrees with the signed catalog", model.Alias)
 					continue
@@ -322,6 +351,15 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				p.hubPlans[model.Bundle] = plan
 			}
 			offer := placement.Offer{HybridText: p.hybridText, QwenMoE: p.qwenMoE}
+			offer.Runtime = "mlx"
+			offer.FullContextSessions, _ = maxStageSessions("mlx")
+			if p.metadataOnly {
+				// The fleet inspector evaluates the actual target workers later.
+				offer.FullContextSessions = model.ContextSessions
+			}
+			if model.ContextTokens > 0 {
+				plan = plan.WithFullContext(model.ContextTokens, model.ContextSessions)
+			}
 			if p.middleOnly {
 				offer.Runtime = "llama.cpp"
 			}
@@ -332,7 +370,7 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				}
 				continue
 			}
-			plan.Adaptive = p.adaptive && plan.Hybrid == nil && !plan.QwenMoE && !p.middleOnly && p.native == nil
+			plan.Adaptive = (cat.Body.RoutePlacement == nil || !model.UsesRoutePlacement()) && model.ContextTokens == 0 && p.adaptive && plan.Hybrid == nil && !plan.QwenMoE && !p.middleOnly && p.native == nil
 			for rank := range plan.Stages {
 				if err := plan.ValidateSelection(rank); err != nil {
 					indexErr = err
@@ -346,7 +384,7 @@ func (p *provisioner) downloadable(ctx context.Context, cat cluster.Catalog) ([]
 				disk, weights, _ := plan.Sizes(rank)
 				if fits(model, rank, disk, weights) {
 					a := assignment{model: model, hub: &plan, rank: rank}
-					if p.native != nil && plan.NativeMiddle(rank) {
+					if model.ContextTokens == 0 && p.native != nil && plan.NativeMiddle(rank) {
 						_, state := a.memoryInputs()
 						a.native = p.preferredNative(weights, state, disk)
 					}
@@ -405,7 +443,7 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 	}
 	choices = slices.DeleteFunc(choices, func(choice assignment) bool {
 		stage := choice.stage()
-		return time.Now().Before(p.retry[stage]) || (p.exclude != nil && p.exclude(stage))
+		return !p.placementAllowed(cat, choice) || time.Now().Before(p.retry[stage]) || (p.exclude != nil && p.exclude(stage))
 	})
 	if p.rank == -1 {
 		group, child := errgroup.WithContext(ctx)
@@ -432,7 +470,10 @@ func (p *provisioner) candidates(ctx context.Context) ([]assignment, error) {
 			return nil, err
 		}
 		if p.accept != nil {
-			choices = slices.DeleteFunc(choices, func(choice assignment) bool { return choice.sleeping || !p.accept(choice) })
+			choices = slices.DeleteFunc(choices, func(choice assignment) bool {
+				ordered := cat.Body.RoutePlacement != nil && choice.model.UsesRoutePlacement()
+				return choice.sleeping && !ordered || !p.accept(choice)
+			})
 		}
 		for _, choice := range choices {
 			if choice.claimed {

@@ -19,7 +19,17 @@
       {{end}}
       <a href="{{.HomeURL}}terms"{{if eq .Page "Terms and usage"}} aria-current="page"{{end}}>Terms and usage</a>
     </nav>
+    {{if .ShowDeviceSettings}}
+    <details class="device-settings-menu" data-device-settings>
+      <summary>Settings</summary>
+      <div class="device-settings-panel">
+        <a href="/model-cache"{{if eq .Page "Model cache"}} aria-current="page"{{end}}>Model cache</a>
+        {{template "theme-picker"}}
+      </div>
+    </details>
+    {{else}}
     {{template "theme-picker"}}
+    {{end}}
   </div>
 </header>
 {{end}}

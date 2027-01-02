@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"ai-inference-mesh/internal/artifact"
+	"ai-inference-mesh/internal/cluster"
 	"ai-inference-mesh/internal/placement"
 )
 
@@ -58,6 +59,41 @@ func TestMLXReservesOnlyWeightsAtStartupAndAdmitsActualContext(t *testing.T) {
 	}
 	if _, err := stage.reserveContext(t.Context(), 32769); err == nil || err == placement.ErrCapacity {
 		t.Fatalf("model limit was not distinguished from capacity: %v", err)
+	}
+}
+
+func TestFullContextStageReservesTheSignedWorkload(t *testing.T) {
+	t.Setenv("MESH_MAX_STAGE_SESSIONS", "2")
+	root := t.TempDir()
+	dir := filepath.Join(root, "stage-000")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"head_dim":64,"num_key_value_heads":4,"max_position_embeddings":32769}`
+	for name, data := range map[string]string{"config.json": config, "partition.json": `{"start_layer":0,"end_layer":2}`, "model.safetensors": "weights"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage := provisionedStage{root: root, model: cluster.Model{ContextTokens: 32769, ContextSessions: 2}}
+	perToken, err := placement.KVAtContext([]byte(config), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := placement.Memory(7, 2*2*2*perToken*33024, 0)
+	lease, slots, err := reserveStage(t.Context(), &stage, "mlx", func(_ context.Context, bytes, _ int64) (io.Closer, error) {
+		if bytes != want {
+			t.Fatalf("reserved %d bytes, want %d", bytes, want)
+		}
+		return io.NopCloser(strings.NewReader("")), nil
+	})
+	if err != nil || slots != 2 || stage.contextLimit != 32769 {
+		t.Fatalf("unexpected admission: %d slots, %d tokens, %v", slots, stage.contextLimit, err)
+	}
+	lease.Close()
+	stage.model.ContextTokens--
+	if _, _, err := reserveStage(t.Context(), &stage, "mlx", nil); err == nil {
+		t.Fatal("worker accepted a signed context that differs from the checkpoint")
 	}
 }
 

@@ -11,6 +11,18 @@ import (
 func TestLocalCachePortal(t *testing.T) {
 	d := &devicePortal{dir: t.TempDir(), token: "local", admin: localAdmin{disabled: true}}
 	h := d.routes(nil, nil)
+	home := httptest.NewRecorder()
+	h.ServeHTTP(home, httptest.NewRequest("GET", "http://127.0.0.1/", nil))
+	if home.Code != 200 {
+		t.Fatalf("home status = %d", home.Code)
+	}
+	page := home.Body.String()
+	_, settings, found := strings.Cut(page, "data-device-settings>")
+	menu, _, closed := strings.Cut(settings, "</details>")
+	if !found || !closed || !strings.Contains(menu, `href="/model-cache"`) ||
+		!strings.Contains(menu, "data-theme-picker") || strings.Count(page, `href="/model-cache"`) != 1 {
+		t.Fatal("expected one model cache link in the Settings menu on the disconnected home page")
+	}
 	path := filepath.Join(d.joinState(), "stage-cache", strings.Repeat("a", 64)+"-stage-001")
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)

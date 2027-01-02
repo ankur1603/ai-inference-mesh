@@ -77,6 +77,37 @@ func TestInspectHubMetadataOnly(t *testing.T) {
 			if err != nil || calls != tc.calls || r.Revision != sha {
 				t.Fatalf("calls=%d report=%+v err=%v", calls, r, err)
 			}
+			if tc.name == "dense" {
+				fit, err := CheckFullContext(t.Context(), "scope/test", sha, nil, 2, 0, 16)
+				if err != nil || !fit.Model.Compatible || fit.Model.WorkerContext != 128 || len(fit.Route) != 0 || fit.ReferenceWorkers != 2 {
+					t.Fatalf("waiting model fit: %+v, %v", fit, err)
+				}
+				offers := make([]placement.Offer, 2)
+				for i := range offers {
+					offers[i] = placement.Offer{Host: fmt.Sprintf("%032x", i+1), Memory: 1 << 30, Weights: 1 << 30, Disk: 1 << 30,
+						RuntimeProfile: placement.RuntimeProfile{Runtime: "mlx", Version: 1}, FullContextSessions: 2}
+				}
+				fit, err = CheckFullContext(t.Context(), "scope/test", sha, offers, 2, 2, 16)
+				if err != nil || len(fit.Route) != 2 || fit.RouteWorkers != 2 || fit.ReferenceWorkers != 2 || len(fit.Cuts) != 1 {
+					t.Fatalf("full-context model did not fit: %+v, %v", fit, err)
+				}
+				legacy, err := PlanHubLayout(t.Context(), "scope/test", sha, 2, HubRangeVersion, fit.Cuts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, oldDigest, _ := legacy.Bundle()
+				_, fullDigest, _ := fit.Plan.Bundle()
+				_, reconstructed, _ := legacy.WithFullContext(128, 2).Bundle()
+				if fullDigest == oldDigest || fullDigest != reconstructed {
+					t.Fatal("the full-context route identity is not isolated from the legacy route")
+				}
+				offers[1].FullContextSessions = 1
+				fit, err = CheckFullContext(t.Context(), "scope/test", sha, offers, 2, 0, 16)
+				if err != nil || len(fit.Route) != 0 || fit.EligibleWorkers != 1 {
+					t.Fatalf("worker unable to serve the workload was counted: %+v, %v", fit, err)
+				}
+			}
+
 			if tc.name == "preview" {
 				if !r.Compatible || r.Adapter != "hybrid_text_v1" || r.WorkerContext != 4096 || len(r.Stages) != 2 || r.Stages[0].KV != 0 || r.Stages[0].Recurrent != 9728 || r.Stages[1].Recurrent != 0 || r.Stages[1].KV != 2097152 || r.Stages[1].Memory == 0 || r.Stages[0].Weights+r.Stages[1].Weights != 4 {
 					t.Fatalf("invalid text-only preview %+v", r)

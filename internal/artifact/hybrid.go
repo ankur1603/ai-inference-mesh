@@ -45,10 +45,21 @@ func (h HybridLayout) State(start, end, tokens int) (kv, recurrent int64) {
 
 func (p HubPlan) StateBytes(start, end int) int64 {
 	sessions := int64(max(1, p.previewSessions))
+	if p.FullContext > 0 {
+		sessions *= 2
+	}
 	if p.Hybrid == nil {
 		return int64(end-start) * p.KVBytesPerLayer * sessions
 	}
-	kv, recurrent := p.Hybrid.State(start, end, p.plannedContext())
+	tokens := p.plannedContext()
+	if p.FullContext > 0 {
+		tokens = (tokens + 255) / 256 * 256
+	}
+	kv, recurrent := p.Hybrid.State(start, end, tokens)
+	if p.FullContext > 0 && tokens > p.Hybrid.Context {
+		attentionLayers := end/p.Hybrid.Interval - start/p.Hybrid.Interval
+		kv += int64(attentionLayers) * p.Hybrid.KVPerToken * int64(tokens-p.Hybrid.Context)
+	}
 	return (kv + recurrent) * sessions
 }
 

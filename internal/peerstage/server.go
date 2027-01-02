@@ -550,7 +550,7 @@ func (s *stageServer) checkpointCommand(session *stageSession, stream stageStrea
 			payload = nil
 		} else {
 			var err error
-			payload, err = unpackActivation(payload, message.Packed, message.Count, s.info.Hidden)
+			payload, err = decodePeerActivation(message, payload, s.info.Hidden)
 			if err != nil {
 				return err
 			}
@@ -611,7 +611,7 @@ func (s *stageServer) attach(ctx context.Context, stream stageStream, id string)
 		_ = stream.SetWriteDeadline(time.Now())
 	})
 	defer stop()
-	if err := writeFrame(stream, frame{Kind: activationAttached}, nil); err != nil {
+	if err := writeFrame(stream, frame{Kind: activationAttached, PrefillDeflate: true}, nil); err != nil {
 		return err
 	}
 	return s.drive(session, stream, false)
@@ -619,6 +619,7 @@ func (s *stageServer) attach(ctx context.Context, stream stageStream, id string)
 
 func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress bool) error {
 	var downstream *link
+	var downstreamPrefillDeflate bool
 	defer func() {
 		if downstream != nil {
 			downstream.close()
@@ -669,11 +670,12 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 		}
 		message.Pipelined = false // Peer protocol only.
 		if !ingress {
-			payload, err = unpackActivation(payload, message.Packed, message.Count, s.info.Hidden)
+			payload, err = decodePeerActivation(message, payload, s.info.Hidden)
 			if err != nil {
 				return err
 			}
 			message.Packed = false
+			message.PrefillDeflate = false
 		}
 		if !ingress && message.Prefill {
 			if err := session.captureInput(message.Count, payload); err != nil {
@@ -726,11 +728,16 @@ func (s *stageServer) drive(session *stageSession, upstream stageStream, ingress
 				if err != nil {
 					return s.downstreamFailure(session.ctx, downstream, attached, err)
 				}
+				downstreamPrefillDeflate = attached.PrefillDeflate
 			}
 			reply.Pipelined = pipeline
 			reply.Prefill = message.Prefill
 			rawBytes := len(data)
 			data, reply.Packed = packActivation(data)
+			reply.PrefillDeflate = false
+			if downstreamPrefillDeflate && reply.Prefill && reply.Packed {
+				data, reply.PrefillDeflate = deflatePrefill(data)
+			}
 			started := time.Now()
 			downstream.deadline()
 			if err := writeFrame(downstream.stream, reply, data); err != nil {

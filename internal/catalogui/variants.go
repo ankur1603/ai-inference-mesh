@@ -94,6 +94,14 @@ func (e editor) variants(r *http.Request, v *catalogView) error {
 	for i, pick := range picks {
 		group.Go(func() {
 			repo, rev, _ := strings.Cut(pick, "@")
+			if r.PostForm.Get("action") == "compare" {
+				result, err := artifact.CheckFullContext(r.Context(), repo, rev, offers, max(1, workload.Sessions), 0, 16)
+				v.Previews[i].RoutePreview = result.RoutePreview
+				if err != nil {
+					v.Previews[i].Failure = err.Error()
+				}
+				return
+			}
 			result, err := artifact.PreviewHubWorkload(r.Context(), repo, rev, offers, workload)
 			v.Previews[i].RoutePreview = result
 			if err != nil {

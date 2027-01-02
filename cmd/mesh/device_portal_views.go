@@ -62,7 +62,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		controls := d.admin.protect(d.managed.proxy)
 		for _, route := range []string{
 			"GET /new", "GET /models", "GET /models/add", "GET /models/add/hugging-face",
-			"GET /delete-cluster", "GET /assets/app.css", "POST /save", "POST /resume",
+			"GET /delete-cluster", "GET /assets/app.css", "GET /assets/theme.js", "POST /save", "POST /resume",
 			"POST /prepare", "POST /import-bundle", "POST /local-model", "POST /stop", "POST /delete-cluster",
 		} {
 			mux.Handle(route, controls)
@@ -91,6 +91,7 @@ func (d *devicePortal) routes(join, manualJoin http.Handler) http.Handler {
 		d.mu.Unlock()
 		_, connected := d.pages.connection()
 		ctx := catalogui.WithPortalNavigation(r.Context(), ownerOnline || connected, ownerOnline)
+		ctx = catalogui.WithDeviceSettings(ctx)
 		if d.approvals != nil && !d.joinOnly {
 			ctx = catalogui.WithApprovals(ctx, d.approvals.count())
 		}

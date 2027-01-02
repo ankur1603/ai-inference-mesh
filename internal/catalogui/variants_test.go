@@ -23,7 +23,7 @@ func TestVariantPreviewIsReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := editor{dir: dir, store: store, token: "local"}
+	e := editor{dir: dir, store: store, token: "local", pending: &pendingModelStore{path: filepath.Join(dir, "pending-models.json")}}
 	for _, tc := range []struct {
 		action, query string
 		status        int
@@ -48,16 +48,16 @@ func TestVariantPreviewIsReadOnly(t *testing.T) {
 	}
 }
 
-func TestVariantTemplatePinsApproval(t *testing.T) {
+func TestVariantTemplatePinsFullContextCheck(t *testing.T) {
 	rev := strings.Repeat("a", 40)
 	view := catalogView{Token: "secret", AddOpen: true, Searched: true, Variants: []artifact.Variant{{Repo: "org/test", Revision: rev}}, Previews: []comparison{{RoutePreview: artifact.RoutePreview{
-		Model: artifact.HubInspection{Repo: "org/test", Revision: rev}, Route: []artifact.RouteStage{{Runtime: "llama.cpp", OS: "windows", Download: 1 << 30}}, Excluded: []string{"<untrusted>"},
+		Model: artifact.HubInspection{Repo: "org/test", Revision: rev, Compatible: true}, Route: []artifact.RouteStage{{Runtime: "llama.cpp", OS: "windows", Download: 1 << 30}}, Excluded: []string{"<untrusted>"},
 	}}}}
 	var buf bytes.Buffer
 	if err := page.Execute(&buf, view); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"windows llama.cpp", "1.00 GiB", `name="revision" value="` + rev + `"`, `name="pick" value="org/test@` + rev + `"`, "&lt;untrusted&gt;"} {
+	for _, want := range []string{"windows llama.cpp", "1.00 GiB", "Check this revision at full context", `name="revision" value="` + rev + `"`, `name="pick" value="org/test@` + rev + `"`, "&lt;untrusted&gt;"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %s", want)
 		}
@@ -81,7 +81,7 @@ func TestFitPreviewSeparatesCurrentRouteFromFreshPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := editor{dir: dir, store: store}
+	e := editor{dir: dir, store: store, pending: &pendingModelStore{path: filepath.Join(dir, "pending-models.json")}}
 	rev := strings.Repeat("a", 40)
 	preview := artifact.RoutePreview{Model: artifact.HubInspection{Repo: "org/test", Revision: rev},
 		Waiting: "no complete split fits"}

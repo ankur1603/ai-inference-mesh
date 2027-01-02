@@ -3,7 +3,9 @@
 from html import escape
 from pathlib import Path
 
-STYLESHEET = Path(__file__).resolve().parents[2] / "internal/catalogui/app.css"
+ASSETS = Path(__file__).resolve().parents[2] / "internal/catalogui"
+STYLESHEET = ASSETS / "app.css"
+THEME_SCRIPT = ASSETS / "theme.js"
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -12,6 +14,7 @@ PAGE = """<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {refresh}
   <title>{title} · AI Inference Mesh</title>
+  <script src="/assets/theme.js"></script>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>

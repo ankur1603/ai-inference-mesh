@@ -14,11 +14,24 @@
   }
   sync();
   document.addEventListener("DOMContentLoaded", sync);
+  window.addEventListener("pageshow", event => { if (event.persisted) sync(); });
   window.addEventListener("storage", e => { if (e.key === key) sync(); });
   document.addEventListener("change", e => {
     if (!e.target.matches("[data-theme-picker]")) return;
     apply(e.target.value);
     try { localStorage.setItem(key, e.target.value); } catch {}
+  });
+  document.addEventListener("click", e => {
+    const settings = document.querySelector("[data-device-settings][open]");
+    if (settings && !settings.contains(e.target)) settings.open = false;
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const settings = document.querySelector("[data-device-settings][open]");
+    if (!settings) return;
+    const focusInSettings = settings.contains(document.activeElement);
+    settings.open = false;
+    if (focusInSettings) settings.querySelector("summary").focus();
   });
   if (location.pathname === "/catalog/status" && location.hash === "#mesh-chat-title") {
     const url = new URL(location.href);

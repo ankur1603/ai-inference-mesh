@@ -29,9 +29,37 @@
     <section id="add-model" class="catalog-add section-gap" aria-labelledby="catalog-add-title">
       <h2 id="catalog-add-title">Add a model from Hugging Face</h2>
       {{if and .Error .AddOpen}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-      {{template "catalog-add-form" .}}
+      <div class="model-setup-grid">
+        {{template "catalog-add-form" .}}
+        {{template "full-context-fit" .}}
+      </div>
       {{template "placement-preview" .}}
       {{template "variants" .}}
+    </section>
+    {{end}}
+
+    {{if .Pending}}
+    <section class="section-gap" id="waiting-models" aria-labelledby="waiting-models-title">
+      <h2 id="waiting-models-title">Approved · Waiting for capacity</h2>
+      <p class="hint">Mesh checks for a complete route as compatible workers become available.</p>
+      <ul class="catalog-models">
+        {{range .Pending}}
+        <li class="catalog-model">
+          <div class="section-heading">
+            <h3>{{.Alias}}</h3>
+            <form method="post" action="/catalog">
+              <input type="hidden" name="token" value="{{$.Token}}">
+              <input type="hidden" name="alias" value="{{.Alias}}">
+              <button class="secondary" name="action" value="cancel-pending">Cancel approval</button>
+            </form>
+          </div>
+          <p>{{.Repo}} · {{.Context}} tokens per session · {{.Sessions}} concurrent {{if eq .Sessions 1}}session{{else}}sessions{{end}}</p>
+          {{if .Waiting}}<p class="hint">{{.Waiting}}</p>{{end}}
+          {{if .ReferenceWorkers}}<p class="hint">Planning estimate · {{.ReferenceWorkers}} compatible workers offering {{.ReferenceGiB}} GiB each</p>{{end}}
+          {{if .Stages}}<p class="hint">{{.Stages}} requested stages</p>{{end}}
+        </li>
+        {{end}}
+      </ul>
     </section>
     {{end}}
 
@@ -53,54 +81,114 @@
 </html>
 
 {{define "catalog-add-form"}}
-<form class="form-fields catalog-add-form" method="post" action="/catalog">
+<form class="form-fields catalog-add-form" method="post" action="/catalog" data-model-fit-form>
   <input type="hidden" name="token" value="{{.Token}}">
   <input type="hidden" name="type" value="staged">
   <input type="hidden" name="source" value="hub">
   <div class="field">
     <label for="manifest">Hugging Face repository or URL</label>
     <input id="manifest" name="manifest" value="{{.Path}}" placeholder="mlx-community/Qwen3-0.6B-4bit" aria-describedby="catalog-source-help" required>
-    <p id="catalog-source-help" class="hint">Use a published MLX checkpoint. Check whether it fits the workers currently online.</p>
+    <p id="catalog-source-help" class="hint">Use a published MLX checkpoint.</p>
   </div>
-  <details class="details"{{if or .Error .StageCount .Alias (and .RevisionName (ne .RevisionName "main"))}} open{{end}}>
-    <summary>Model ID, revision, and stage count</summary>
+  <div class="model-workload-fields">
+    <div class="field">
+      <label for="fit-sessions">Concurrent sessions</label>
+      <input id="fit-sessions" name="fit_sessions" type="number" min="1" max="8" value="{{or .FitSessions "1"}}" aria-describedby="fit-sessions-help" required>
+      <p class="hint" id="fit-sessions-help">Each session uses the model’s full context.</p>
+    </div>
+    <div class="field">
+      <label for="stages">Stage count</label>
+      <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto" aria-describedby="catalog-stages-help">
+      <p id="catalog-stages-help" class="hint">Number of pieces across the mesh. Leave blank for Auto. Qwen3.5 text stages require Auto.</p>
+    </div>
+  </div>
+  <div class="field model-reference-input">
+    <label for="reference-gib">Memory offered per worker (GiB)</label>
+    <input id="reference-gib" name="reference_gib" type="number" min="1" max="1024" value="{{or .ReferenceGiB "16"}}" aria-describedby="reference-gib-help" required>
+    <p class="hint" id="reference-gib-help">Change this to see how many stages and workers you would need. Use the memory each worker shares with Mesh.</p>
+  </div>
+  <details class="details"{{if or .Alias (and .RevisionName (ne .RevisionName "main"))}} open{{end}}>
+    <summary>Model ID and revision</summary>
     <div class="field">
       <label for="alias">Model ID <span class="hint">(optional)</span></label>
       <input id="alias" name="alias" value="{{.Alias}}" placeholder="Defaults to the repository name" aria-describedby="catalog-alias-help">
-      <p id="catalog-alias-help" class="hint">Use this ID in API requests. Reusing an ID updates that model.</p>
+      <p class="hint" id="catalog-alias-help">Use this ID in API requests. Reusing an ID updates that model.</p>
     </div>
-    <div class="catalog-advanced">
-      <div class="field">
-        <label for="revision">Revision</label>
-        <input id="revision" name="revision" value="{{.RevisionName}}" placeholder="main">
-      </div>
-      <div class="field">
-        <label for="stages">Stages</label>
-        <input id="stages" name="stages" type="number" min="2" max="256" value="{{.StageCount}}" placeholder="Auto" aria-describedby="catalog-stages-help">
-      </div>
+    <div class="field">
+      <label for="revision">Revision</label>
+      <input id="revision" name="revision" value="{{.RevisionName}}" placeholder="main">
     </div>
-    <p id="catalog-stages-help" class="hint">Auto uses the fewest stages that fit. Qwen3.5 text stages require Auto.</p>
   </details>
-  <fieldset class="fit-workload">
-    <legend>Model fit estimate</legend>
-    <div class="catalog-advanced">
-      <div class="field">
-        <label for="fit-context">Context per session (tokens)</label>
-        <input id="fit-context" name="fit_context" type="number" min="1" max="262144" placeholder="4096" value="{{.FitContext}}">
-      </div>
-      <div class="field">
-        <label for="fit-sessions">Concurrent sessions</label>
-        <input id="fit-sessions" name="fit_sessions" type="number" min="1" max="8" placeholder="1" value="{{.FitSessions}}">
-      </div>
-    </div>
-    <p class="hint">Include prompt and output tokens. These settings apply to this estimate.</p>
-  </fieldset>
   <div class="actions">
-    <button name="action" value="preview">Check model fit</button>
-    <button class="secondary" type="submit">Approve model</button>
+    <button name="action" value="full-context-preview">{{if .FullFit}}Recalculate fit{{else}}Check model fit{{end}}</button>
     {{if .Models}}<a class="button secondary" href="/catalog">Cancel</a>{{end}}
   </div>
+  <p class="hint" role="status" data-fit-progress hidden>Reading checkpoint metadata and checking worker capacity…</p>
 </form>
+{{end}}
+
+{{define "full-context-fit"}}
+<div class="model-fit-card">
+  <h3>Capacity estimate</h3>
+  {{with .FullFit}}
+    {{if .Model.Context}}<dl class="model-fit-facts">
+      <div><dt>Full context per session</dt><dd>{{.Model.Context}} tokens</dd></div>
+      <div><dt>Concurrent sessions</dt><dd>{{.Sessions}}</dd></div>
+    </dl>{{end}}
+    {{if .Model.Reason}}
+      <p class="stage-warning"><strong>Blocked</strong> · {{.Model.Reason}}</p>
+    {{else}}
+      <div class="model-fit-result">
+        <h4>Planning estimate · {{or $.ReferenceGiB "16"}} GiB per worker</h4>
+        {{if .ReferenceWorkers}}
+          <p><strong>{{.ReferenceStages}} stages</strong> on {{.ReferenceWorkers}} compatible {{if eq .ReferenceWorkers 1}}worker{{else}}workers{{end}}</p>
+          <p class="hint">Assumes one stage per worker with this memory and a compatible MLX runtime.</p>
+        {{else}}
+          <p class="hint">No route fit within the estimate. Try more memory per worker, fewer sessions, or Auto stages.</p>
+        {{end}}
+      </div>
+      <div class="model-fit-result">
+        <h4>Connected devices</h4>
+        {{if .Route}}
+          <p><strong>Fits</strong> · {{len .Route}} stages on {{.RouteWorkers}} devices</p>
+          <ul class="model-fit-devices" aria-label="Planned stages by device">
+          {{range .Devices}}
+            <li>
+              <div class="section-heading">
+                <strong>{{.Host}}</strong>
+                <span class="hint">{{len .Stages}} {{if eq (len .Stages) 1}}stage{{else}}stages{{end}}</span>
+              </div>
+              <ul class="model-fit-stages">
+                {{range .Stages}}<li><strong>Stage {{.Rank}}</strong> · Layers {{.Start}}–{{.Last}}
+                  <p class="hint">{{gib .Memory}} memory · {{gib .Download}} download</p></li>{{end}}
+              </ul>
+            </li>
+          {{end}}
+          </ul>
+        {{else}}
+          <p><strong>Waiting for capacity</strong> · {{.EligibleWorkers}} compatible devices online</p>
+          <p class="hint">{{.Waiting}}</p>
+        {{end}}
+      </div>
+    {{end}}
+    {{if .Model.Compatible}}
+      <form method="post" action="/catalog">
+        <input type="hidden" name="token" value="{{$.Token}}">
+        <input type="hidden" name="manifest" value="{{.Model.Repo}}">
+        <input type="hidden" name="revision" value="{{.Model.Revision}}">
+        <input type="hidden" name="alias" value="{{$.Alias}}">
+        <input type="hidden" name="fit_sessions" value="{{.Sessions}}">
+        <input type="hidden" name="stages" value="{{$.StageCount}}">
+        <input type="hidden" name="reference_gib" value="{{$.ReferenceGiB}}">
+        <button name="action" value="approve-full-context" data-fit-approval>{{if .Route}}Approve model{{else}}Approve and wait{{end}}</button>
+      </form>
+      <p class="hint" role="status" data-fit-stale hidden>Recalculate fit to review your changes.</p>
+      <p class="hint">Serving starts once mesh devices are updated and enough compatible MLX capacity is available.</p>
+    {{end}}
+  {{else}}
+    <p class="hint">Check model fit to see the checkpoint’s full context, recommended stages, and any capacity you still need.</p>
+  {{end}}
+</div>
 {{end}}
 
 {{define "catalog-models"}}
@@ -114,6 +202,7 @@
     </div>
     <ul class="catalog-model-facts">
       <li><span class="pill">{{if eq $model.Capability "whole_text"}}Whole text model{{else if $model.Capability}}{{$model.Capability}}{{else}}{{$model.Stages}} {{if eq $model.Stages 1}}stage{{else}}stages{{end}}{{end}}</span></li>
+      {{if $model.ContextTokens}}<li class="muted">{{$model.ContextTokens}} tokens per session · {{$model.ContextSessions}} concurrent</li>{{end}}
       <li class="muted">{{if $model.ScaleToZero}}Can fully unload when idle{{else}}Keep stages available when idle{{end}}</li>
     </ul>
   </div>
@@ -138,6 +227,7 @@
       </div>
       <div>
         <h4>Bundle details</h4>
+        {{if and $model.HubRepo (not $model.ContextTokens)}}<p><a href="/catalog?recheck={{urlquery $model.Alias}}#add-model">Recheck at full context</a></p>{{end}}
         <dl class="catalog-bundle">
           {{if $model.HubRevision}}<dt>Hugging Face revision</dt><dd><code>{{$model.HubRevision}}</code></dd>{{end}}
           <dt>Bundle SHA-256</dt><dd><code>{{$model.Bundle}}</code></dd>
@@ -195,7 +285,7 @@
   {{if .Previews}}
   <div class="section-gap" aria-labelledby="placement-heading">
   <h3 id="placement-heading">Model fit</h3>
-  <p class="hint">The fresh placement estimate uses spare memory offers and includes the weights and session cache. Approval uses the catalog’s standard placement policy.</p>
+  <p class="hint">Review a checkpoint’s capacity before approving it.</p>
   <ul class="catalog-models">
   {{range .Previews}}
     <li class="catalog-model">
@@ -217,13 +307,15 @@
           <p><strong>Layers {{.Start}}–{{.Last}}</strong> · {{.Host}} {{.OS}} {{.Runtime}}</p>
           <p class="hint">{{gib .Download}} download · {{gib .Memory}} estimated memory{{if .OfferedMemory}} of {{gib .OfferedMemory}} offered{{end}} · {{gib .Disk}} disk including scratch</p>
         {{end}}
+      {{end}}
+      {{if and .Model.Compatible (not .Failure)}}
         <form class="form-fields catalog-add-form" method="post" action="/catalog">
           <input type="hidden" name="token" value="{{$.Token}}">
           <input type="hidden" name="source" value="hub">
           <input type="hidden" name="manifest" value="{{.Model.Repo}}">
           <input type="hidden" name="revision" value="{{.Model.Revision}}">
           <label>Model ID <input name="alias" value="{{$.Alias}}" placeholder="Defaults to repository name"></label>
-          <div class="actions"><button>Approve this revision</button></div>
+          <div class="actions"><button name="action" value="full-context-preview">Check this revision at full context</button></div>
         </form>
       {{end}}
       {{if or .Model.Revision .Model.TemplateSources .Excluded}}

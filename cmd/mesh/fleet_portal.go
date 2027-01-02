@@ -39,7 +39,7 @@ func newFleetMonitor(author string, worker workerNode) *fleetMonitor {
 				return cached.stages
 			}
 		}
-		p := provisioner{rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: worker.stageCache, hybridText: true, qwenMoE: true}
+		p := provisioner{rank: -1, disk: math.MaxInt64, weights: math.MaxInt64, cache: worker.stageCache, hybridText: true, qwenMoE: true, metadataOnly: true}
 		var catalog cluster.Catalog
 		catalog.Body.Models = []cluster.Model{model}
 		stages, _ := p.downloadable(ctx, catalog)
@@ -49,7 +49,14 @@ func newFleetMonitor(author string, worker workerNode) *fleetMonitor {
 		return stages
 	}
 	lookup := freshStageLookup(worker.node)
-	return &fleetMonitor{current: worker.store.Current, wake: worker.node.WakeCachedStageOn,
+	return &fleetMonitor{current: worker.store.Current, wake: worker.node.WakeCachedStageOn, workerSnapshots: worker.node.WorkerSnapshots,
+		publishRound: func(revision uint64, next cluster.RoutePlacement) error {
+			if err := cluster.WriteRoutePlacement(author, revision, next); err != nil {
+				return err
+			}
+			worker.store.Refresh()
+			return nil
+		},
 		retire: func(ctx context.Context, source string, handoff cluster.StageHandoff) error {
 			return worker.node.RetireStage(ctx, author, worker.store.Descriptor, source, handoff)
 		},

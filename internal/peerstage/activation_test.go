@@ -3,7 +3,10 @@ package peerstage
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"math"
+	"math/rand"
 	"net"
 	"sync"
 	"testing"
@@ -101,4 +104,50 @@ func checkActivationWire(stream peerStream, legacy, packed bool, payload []byte)
 		return errors.New("sender sent the wrong activation encoding")
 	}
 	return writeFrame(stream, frame{Kind: "ack"}, nil)
+}
+
+func TestPrefillDeflateRoundTrip(t *testing.T) {
+	const count, hidden = 256, 5120
+	raw := make([]byte, 4*count*hidden)
+	rng := rand.New(rand.NewSource(11))
+	for i := 0; i < len(raw); i += 4 {
+		bf16 := math.Float32bits(float32(rng.NormFloat64())) & 0xffff0000
+		binary.LittleEndian.PutUint32(raw[i:], bf16)
+	}
+	packed, ok := packActivation(raw)
+	if !ok {
+		t.Fatal("test data failed BF16 packing")
+	}
+	encoded, ok := deflatePrefill(packed)
+	if !ok {
+		t.Fatal("expected BF16 fixture to compress")
+	}
+	t.Logf("packed %d bytes, compressed %d bytes (%.1f%% smaller)", len(packed), len(encoded), 100*(1-float64(len(encoded))/float64(len(packed))))
+	message := frame{Count: count, Prefill: true, Packed: true, PrefillDeflate: true}
+	decoded, err := decodePeerActivation(message, encoded, hidden)
+	if err != nil || !bytes.Equal(decoded, raw) {
+		t.Fatalf("prefill differs after decoding: %v", err)
+	}
+	for _, bad := range [][]byte{encoded[:len(encoded)-1], append(bytes.Clone(encoded), 0), encoded[:0]} {
+		if _, err := decodePeerActivation(message, bad, hidden); err == nil {
+			t.Fatal("accepted malformed payload")
+		}
+	}
+	if _, err := decodePeerActivation(message, encoded, hidden-1); err == nil {
+		t.Fatal("accepted an oversized expansion")
+	}
+	if _, err := decodePeerActivation(message, encoded, hidden+1); err == nil {
+		t.Fatal("accepted a short expansion")
+	}
+	message.Prefill = false
+	if _, err := decodePeerActivation(message, encoded, hidden); err == nil {
+		t.Fatal("accepted compressed decode activation")
+	}
+	for i := range packed {
+		packed[i] = byte(rng.Intn(256))
+	}
+	uncompressed, ok := deflatePrefill(packed)
+	if ok || !bytes.Equal(uncompressed, packed) {
+		t.Fatal("incompressible data should retain its original format")
+	}
 }

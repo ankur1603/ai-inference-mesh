@@ -51,6 +51,7 @@
       <div class="model-heading">
         <h2>{{.Model}}</h2>
         <span class="state{{if eq .State "Ready"}} ready{{end}}" data-model-state="{{.State}}">{{if eq .State "Missing coverage"}}Not ready{{else}}{{.State}}{{end}}</span>
+        {{if and (not .Kind) .Stages}}<a class="hint" href="?view=devices&amp;page={{$.Page}}">{{len .Stages}} stages · View by device</a>{{end}}
         {{if .Redundancy}}<span class="muted" title="Whether a complete route remains after losing any one device">{{.Redundancy}}</span>{{end}}
       </div>
       {{if and .CanStart (not .Kind.IsSpeech)}}
@@ -80,6 +81,7 @@
       <section class="coverage-stage" id="stage-{{$model.Model}}-{{.Rank}}" data-rank="{{.Rank}}" data-state="{{.State}}">
         <header class="coverage-stage-heading">
           <h3>{{if $model.Kind}}Whole model{{else}}Stage {{.Rank}}{{end}}</h3>
+          {{if not $model.Kind}}{{with extraStageCopies .Peers}}<span class="hint">{{.}} {{if eq . 1}}replica{{else}}replicas{{end}} on other devices</span>{{end}}{{end}}
           <span class="state{{if eq .State "Ready"}} ready{{end}}" data-stage-label>{{if eq .State "No providers found"}}Waiting for a worker{{else if eq .State "No compatible peer reachable"}}No ready provider found{{else}}{{.State}}{{end}}</span>
         </header>
         {{if and $.CanEdit $model.Bundle (not $model.Kind)}}<div data-transfer></div>{{end}}

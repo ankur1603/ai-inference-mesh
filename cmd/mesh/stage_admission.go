@@ -26,17 +26,25 @@ func stageAdmission(ctx context.Context, prepared *provisionedStage, backend str
 	})
 }
 
-func reserveStage(ctx context.Context, prepared *provisionedStage, backend string, reserve func(context.Context, int64, int64) (io.Closer, error)) (io.Closer, int, error) {
+func maxStageSessions(backend string) (int, error) {
 	maximum := 2
 	if raw := os.Getenv("MESH_MAX_STAGE_SESSIONS"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > 8 {
-			return nil, 0, fmt.Errorf("MESH_MAX_STAGE_SESSIONS must be between 1 and 8")
+			return 0, fmt.Errorf("MESH_MAX_STAGE_SESSIONS must be between 1 and 8")
 		}
 		maximum = parsed
 	}
 	if backend == "vllm" {
 		maximum = 1
+	}
+	return maximum, nil
+}
+
+func reserveStage(ctx context.Context, prepared *provisionedStage, backend string, reserve func(context.Context, int64, int64) (io.Closer, error)) (io.Closer, int, error) {
+	maximum, err := maxStageSessions(backend)
+	if err != nil {
+		return nil, 0, err
 	}
 	dir := filepath.Join(prepared.root, fmt.Sprintf("stage-%03d", prepared.stage.Rank))
 	config, err := os.ReadFile(filepath.Join(dir, "config.json"))
@@ -90,6 +98,26 @@ func reserveStage(ctx context.Context, prepared *provisionedStage, backend strin
 	native := backend == "llama.cpp" || backend == "vllm"
 	tokens = min(tokens, model.Context)
 	layers := partition.End - partition.Start
+
+	if prepared.model.ContextTokens > 0 {
+		if native || prepared.model.ContextTokens != model.Context || prepared.model.ContextSessions < 1 ||
+			prepared.model.ContextSessions > maximum {
+			return nil, 0, errors.New("worker cannot serve the signed full-context workload")
+		}
+		padded := (int64(model.Context) + 255) / 256 * 256
+		kv, recurrent := layers*kvPerToken*padded, int64(0)
+		if prepared.hybrid != nil {
+			perToken, recurrentBytes := prepared.hybrid.State(int(partition.Start), int(partition.End), 1)
+			kv, recurrent = perToken*padded, recurrentBytes
+		}
+		memory, disk := placement.StageCost(false, weights, 2*(kv+recurrent)*int64(prepared.model.ContextSessions))
+		lease, err := reserve(ctx, memory, disk)
+		if err != nil {
+			return nil, 0, err
+		}
+		prepared.contextLimit = model.Context
+		return lease, prepared.model.ContextSessions, nil
+	}
 
 	if !native {
 		recurrent := int64(0)
