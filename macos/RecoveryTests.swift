@@ -17,7 +17,11 @@ struct RecoveryTests {
         func refuse(_ mode: Recovery) {
             do { try mode.perform(device: device); fatalError("unsafe reset") } catch {}
         }
-        for name in ["owner/portal-owner.json", "joined/enrollment.json", "owner/model-cache/model", "managed-wireguard/lease.json",
+        let memberID = String(repeating: "a", count: 64)
+        let ownedID = String(repeating: "b", count: 64)
+        for name in ["hosted/owner/settings.json", "memberships/\(memberID)/joined/stage-cache/layer",
+                     "owned/\(ownedID)/owner/portal-owner.json", "active-mesh",
+                     "owner/portal-owner.json", "joined/enrollment.json", "owner/model-cache/model", "managed-wireguard/lease.json",
                      "joined/stage-cache/layer", "admin.token", "owner-backup/key", "../models/keep"] {
             try seed(name)
         }
@@ -39,8 +43,14 @@ struct RecoveryTests {
         try files.removeItem(at: path("joined"))
         try seed("joined/stage-cache/new")
         precondition(exists("managed-wireguard/lease.json"))
+        let nested = open(path("memberships/\(memberID)/.device-portal.lock").path, O_CREAT | O_RDWR, 0o600)
+        precondition(nested >= 0 && flock(nested, LOCK_EX) == 0)
+        refuse(.factory)
+        precondition(exists("hosted/owner/settings.json") && exists("active-mesh"))
+        close(nested)
         try Recovery.factory.perform(device: device)
         precondition(!exists("managed-wireguard"))
+        precondition(!exists("hosted") && !exists("memberships") && !exists("owned") && !exists("active-mesh"))
         precondition(!exists("owner") && !exists("joined") && !exists("admin.token"))
         precondition(exists("owner-backup/key") && exists("../models/keep"))
         try Recovery.factory.perform(device: device)

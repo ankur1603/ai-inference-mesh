@@ -17,7 +17,7 @@ enum Recovery: String, CaseIterable {
         switch self {
         case .layers: return "Delete cached layers and model downloads for active profiles. Workers may immediately download them again. Enrollment stays intact."
         case .leave: return "Delete this Mac’s joined profile, credentials and downloads. Rejoining requires a new enrollment. Remote membership records remain."
-        case .factory: return "Delete active owner and joined profiles, credentials, local cluster authority, cached downloads and app preferences. Other Macs may lose access permanently. Backups, separate model libraries, login settings and unrelated VPN settings stay intact."
+        case .factory: return "Delete all saved meshes, credentials, local cluster authority, cached downloads and app preferences. Other Macs may lose access permanently. Backups, separate model libraries, login settings and unrelated VPN settings stay intact."
         }
     }
 
@@ -56,40 +56,69 @@ enum Recovery: String, CaseIterable {
         }
         try lock(device.appendingPathComponent(".device-portal.lock"))
         var targets = [URL]()
-        for name in self == .leave ? ["joined"] : ["joined", "owner"] {
-            let profile = device.appendingPathComponent(name)
-            guard try exists(profile) else { continue }
-            for file in [".join-portal.lock", ".cluster.lock", ".issuer.lock", "host.lock"] {
-                try lock(profile.appendingPathComponent(file))
+        var profiles = [device]
+        if self == .factory {
+            let hosted = device.appendingPathComponent("hosted")
+            if try exists(hosted) {
+                profiles.append(hosted)
+                targets.append(hosted)
             }
-            if self == .layers {
-                for cache in ["stage-cache", "model-cache"] {
-                    let path = profile.appendingPathComponent(cache)
-                    if try exists(path) { targets.append(path) }
+            for collection in ["memberships", "owned"] {
+                let folder = device.appendingPathComponent(collection)
+                guard try exists(folder) else { continue }
+                let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                for entry in entries where entry.lastPathComponent != ".DS_Store" {
+                    let id = entry.lastPathComponent.utf8
+                    guard id.count == 64, id.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                          try exists(entry) else {
+                        throw Self.failure("Unexpected saved mesh at " + entry.path)
+                    }
+                    profiles.append(entry)
                 }
-            } else {
-                targets.append(profile)
+                targets.append(folder)
             }
         }
-        let token = device.appendingPathComponent("admin.token")
-        if self == .factory, try exists(token, directory: false) { targets.append(token) }
-        if self == .leave && targets.isEmpty { throw Self.failure("No joined profile on this Mac.") }
-        if self == .factory {
-            let managed = device.appendingPathComponent("managed-wireguard")
-            let account = managed.appendingPathComponent("account")
-            var keyName: String?
-            if try exists(managed) {
-                targets.append(managed)
-                if try exists(account, directory: false) {
-                    let name = try String(contentsOf: account, encoding: .utf8)
-                    guard name.utf8.count == 26 && name.utf8.allSatisfy({ (65...90).contains($0) || (50...55).contains($0) }) else {
-                        throw Self.failure("Invalid managed WireGuard Keychain reference.")
+        var authorityAccounts = Set<String>()
+        for profileRoot in profiles {
+            if profileRoot != device { try lock(profileRoot.appendingPathComponent(".device-portal.lock")) }
+            for name in self == .leave ? ["joined"] : ["joined", "owner"] {
+                let profile = profileRoot.appendingPathComponent(name)
+                guard try exists(profile) else { continue }
+                for file in [".join-portal.lock", ".cluster.lock", ".issuer.lock", "host.lock"] {
+                    try lock(profile.appendingPathComponent(file))
+                }
+                if self == .layers {
+                    for cache in ["stage-cache", "model-cache"] {
+                        let path = profile.appendingPathComponent(cache)
+                        if try exists(path) { targets.append(path) }
                     }
-                    keyName = name
+                } else if profileRoot == device {
+                    targets.append(profile)
                 }
             }
+            if self == .factory {
+                let managed = profileRoot.appendingPathComponent("managed-wireguard")
+                let account = managed.appendingPathComponent("account")
+                if try exists(managed) {
+                    if profileRoot == device { targets.append(managed) }
+                    if try exists(account, directory: false) {
+                        let name = try String(contentsOf: account, encoding: .utf8)
+                        guard name.utf8.count == 26, name.utf8.allSatisfy({ (65...90).contains($0) || (50...55).contains($0) }) else {
+                            throw Self.failure("Invalid managed WireGuard Keychain reference.")
+                        }
+                        authorityAccounts.insert(name)
+                    }
+                }
+            }
+        }
+        if self == .leave && targets.isEmpty { throw Self.failure("No joined profile on this Mac.") }
+        if self == .factory {
+            for name in ["admin.token", "active-mesh"] {
+                let file = device.appendingPathComponent(name)
+                if try exists(file, directory: false) { targets.append(file) }
+            }
             try removeTunnels()
-            if let name = keyName {
+            for name in authorityAccounts {
                 let query: [String: Any] = [
                     kSecClass as String: kSecClassGenericPassword,
                     kSecAttrService as String: "org.ai-inference-mesh.wireguard.authority",
