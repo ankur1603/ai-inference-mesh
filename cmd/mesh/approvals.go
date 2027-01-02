@@ -230,7 +230,7 @@ func (s *meshSwitcher) watchApprovals(ctx context.Context, inbox *approvalInbox)
 	for ctx.Err() == nil {
 		if s.mu.TryRLock() {
 			if d := s.current; d != nil {
-				renew := time.Since(lastRenew) >= 5*time.Minute
+				renew := time.Since(lastRenew) >= enrollment.GatewayRenewalInterval
 				scan, cancel := context.WithTimeout(ctx, 15*time.Second)
 				groups := d.collectApprovals(scan, renew)
 				cancel()

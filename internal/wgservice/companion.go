@@ -141,7 +141,7 @@ func (s Setup) CheckPeer(ctx context.Context, localIP string) error {
 		NetDialer: &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(localIP)}},
 		Config:    &tls.Config{RootCAs: roots, ServerName: s.PeerIP, MinVersion: tls.VersionTLS13},
 	}
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort(s.PeerIP, strconv.Itoa(s.PeerProbePort)))
 	if err != nil {

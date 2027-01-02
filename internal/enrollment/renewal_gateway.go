@@ -21,9 +21,12 @@ import (
 const renewalPath = "/v1/renewal"
 const renewalOwnerPath = "/v1/renewal/owner"
 
+// GatewayRenewalInterval leaves time in the recovery budget for the worker
+// to retrieve and install a grant after the owner signs it.
+const GatewayRenewalInterval = 4 * time.Minute
+
 const (
 	renewalBatchSize       = 8
-	renewalIdleInterval    = 5 * time.Minute
 	renewalBacklogInterval = 20 * time.Second
 )
 
@@ -166,7 +169,7 @@ func (i *Issuer) RunGatewayRenewals(ctx context.Context) {
 	var previousErr string
 	for ctx.Err() == nil {
 		fullBatch, err := i.pollGatewayRenewals(ctx)
-		interval := renewalIdleInterval
+		interval := GatewayRenewalInterval
 		if err != nil {
 			if ctx.Err() == nil && previousErr != err.Error() {
 				log.Printf("WireGuard grant recovery: %v", err)
